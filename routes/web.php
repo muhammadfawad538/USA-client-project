@@ -4,6 +4,7 @@ use App\Http\Controllers\Storefront\AccountController;
 use App\Http\Controllers\Storefront\BasketController;
 use App\Http\Controllers\Storefront\BlogController;
 use App\Http\Controllers\Storefront\CatalogueController;
+use App\Http\Controllers\Storefront\ProductRequestController;
 use App\Http\Controllers\Storefront\GiftCardController;
 use App\Http\Controllers\Storefront\PreorderController;
 use App\Http\Controllers\Storefront\SupportController;
@@ -32,6 +33,19 @@ Route::name('shop.')->group(function () {
     // What has just landed, and the picker for finding one thing among thousands.
     Route::get('/new-releases', [CatalogueController::class, 'newReleases'])->name('new-releases');
     Route::get('/picker', [CatalogueController::class, 'picker'])->name('picker');
+
+    /*
+     * Ask us for something we do not carry.
+     *
+     * Open to anyone, no account needed: somebody who cannot find what they came
+     * for is exactly the person least likely to register first. Throttled in the
+     * controller instead.
+     */
+    // Cheapest first, for shoppers who lead with price.
+    Route::get('/budget', [CatalogueController::class, 'budget'])->name('budget');
+
+    Route::get('/request-a-product', [ProductRequestController::class, 'create'])->name('request-product');
+    Route::post('/request-a-product', [ProductRequestController::class, 'store'])->name('request-product.store');
 
     Route::post('/region', [CatalogueController::class, 'chooseRegion'])->name('region');
     Route::post('/currency', [CatalogueController::class, 'chooseCurrency'])->name('currency');

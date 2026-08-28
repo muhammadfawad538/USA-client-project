@@ -47,6 +47,7 @@
 
                 <a href="{{ route('shop.new-releases') }}" class="dv-nav-link">New releases</a>
                 <a href="{{ route('shop.picker') }}" class="dv-nav-link">Picker</a>
+                <a href="{{ route('shop.budget') }}" class="dv-nav-link">Budget</a>
 
                 <form action="{{ route('shop.search') }}" method="GET" class="dv-search" role="search">
                     <input type="search" name="q" value="{{ $term ?? '' }}" placeholder="Search the vault"
@@ -117,6 +118,13 @@
         </div>
     </header>
 
+    {{-- The rotating banner. Slides come from the dashboard, so the client changes
+         what is spotlighted without a deploy. --}}
+    @include('storefront.partials.banner', [
+        'banners'     => $topBanners ?? collect(),
+        'bannerLabel' => 'Featured in the vault',
+    ])
+
     {{-- Running promotions. Shared by a view composer, so a banner cannot appear on
          five pages and be forgotten on the sixth. --}}
     @foreach (($promotions ?? collect()) as $promotion)
@@ -151,7 +159,24 @@
                 Verified digital keys, secure automated delivery, and real support when you need it.
             </p>
         </div>
+
+        {{-- Footer links, with "request a product" among them as the client asked on
+             28 Aug. Only pages that exist are listed: a footer full of dead links is
+             worse than a short one. --}}
+        <div class="dv-container dv-footer-links">
+            <nav aria-label="Footer">
+                @foreach ($navCategories as $key => $definition)
+                    <a href="{{ route('shop.category', $key) }}">{{ $definition['label'] }}</a>
+                @endforeach
+                <a href="{{ route('shop.new-releases') }}">New releases</a>
+                <a href="{{ route('shop.picker') }}">Picker</a>
+                <a href="{{ route('shop.budget') }}">Budget picks</a>
+                <a href="{{ route('shop.request-product') }}">Request a product</a>
+            </nav>
+        </div>
     </footer>
+    {{-- Only where a banner is on the page. Deferred, so it never delays paint. --}}
+    <script src="{{ asset('js/storefront-banner.js') }}" defer></script>
 </body>
 
 </html>

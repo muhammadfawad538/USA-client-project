@@ -50,6 +50,34 @@ Route::middleware(['auth', 'admin', 'readonly', 'preview'])
                 Route::post('{reference}/reply', 'reply')->name('support.reply');
                 Route::post('{reference}/assign', 'assign')->name('support.assign');
             });
+
+        /*
+         * What customers asked for and we did not carry.
+         *
+         * Grouped with support rather than trading: it is somebody reading messages
+         * from customers, which is exactly what a support account is for, and it
+         * gives away nothing about suppliers or pricing.
+         */
+        /*
+         * Rotating banners. Grouped with the other things a non-technical person
+         * edits, and outside the trading restriction because it reveals nothing
+         * about suppliers or margins.
+         */
+        Route::controller(\App\Http\Controllers\Admin\StoreBannersController::class)
+            ->prefix('banners')
+            ->group(function () {
+                Route::get('/', 'index')->name('banners.index');
+                Route::post('/', 'store')->name('banners.store');
+                Route::put('{banner}', 'update')->name('banners.update');
+                Route::delete('{banner}', 'destroy')->name('banners.destroy');
+            });
+
+        Route::controller(\App\Http\Controllers\Admin\ProductRequestsController::class)
+            ->prefix('product-requests')
+            ->group(function () {
+                Route::get('/', 'index')->name('product-requests.index');
+                Route::post('{productRequest}', 'update')->name('product-requests.update');
+            });
     });
 
 Route::middleware(['auth', 'admin', 'readonly', 'datatable'])
