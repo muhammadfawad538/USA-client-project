@@ -12,7 +12,17 @@
         </h1>
 
         @if ($term === '')
-            <p class="dv-empty">Type something into the search box to look through the vault.</p>
+            @include('storefront.partials.nothing-found', [
+                'title' => 'Search the vault',
+                'body'  => 'Type a game, a brand or a platform into the box above and we will look through everything we carry.',
+            ])
+        @elseif ($products->isEmpty())
+            @include('storefront.partials.nothing-found', [
+                'title' => 'Nothing matched that',
+                'body'  => $activeRegion
+                    ? 'We could not find "'.$term.'" in the vault. Try fewer words, or a different spelling.'
+                    : 'We could not find "'.$term.'". Some products only appear once you have chosen your country above.',
+            ])
         @elseif ($products->isEmpty())
             <p class="dv-empty">
                 Nothing matched "{{ $term }}".

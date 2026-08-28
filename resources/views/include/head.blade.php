@@ -1,6 +1,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
+{{-- Needed by any dashboard screen that saves over fetch rather than a form post. --}}
+<meta name="csrf-token" content="{{ csrf_token() }}">
+
 {{--
     Broadcasting settings, read at page load rather than compiled into the bundle.
 

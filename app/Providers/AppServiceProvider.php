@@ -79,6 +79,18 @@ class AppServiceProvider extends ServiceProvider
                 ->limit(2)
                 ->get());
 
+            /*
+             * The rotating banner across the top of the shop.
+             *
+             * Shared here rather than fetched per controller for the same reason as
+             * the promotions above: seven controllers render this layout and one of
+             * them would eventually be missed.
+             */
+            $view->with('topBanners', \App\Models\StoreBanner::running()
+                ->for(\App\Models\StoreBanner::PLACEMENT_TOP)
+                ->limit(6)
+                ->get());
+
         });
 
         /*

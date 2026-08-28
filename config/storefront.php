@@ -148,4 +148,17 @@ return [
         'trip.com',
     ],
 
+
+    /*
+     * How the top banner rotates.
+     *
+     * The client's words on 28 Aug: dynamic, but "configured correctly at slow
+     * speeds to not be distracting". Eight seconds is a slow read rather than a
+     * carousel that snatches attention, and it is a setting so it can be tuned
+     * without a deploy.
+     */
+    'banner' => [
+        'seconds_per_slide' => (int) env('STOREFRONT_BANNER_SECONDS', 8),
+    ],
+
 ];

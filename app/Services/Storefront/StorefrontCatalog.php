@@ -224,6 +224,54 @@ class StorefrontCatalog
             ->withQueryString();
     }
 
+    /**
+     * The cheapest things in the vault, for shoppers who lead with price.
+     *
+     * Ordered on the supplier's cost rather than the sell price, because the sell
+     * price is worked out per product from the markup rules and is not a column to
+     * sort on. The two run in the same direction, so cheapest by cost is cheapest on
+     * the shelf.
+     *
+     * A ceiling is applied against cost with the markup divided back out. That makes
+     * the band generous rather than exact, so the caller checks the real price of
+     * what comes back before showing it under a heading that promises a maximum.
+     */
+    public function budget(?string $region, array $filters, int $perPage = 40): LengthAwarePaginator
+    {
+        $ceiling = isset($filters['under']) ? (float) $filters['under'] : null;
+
+        /*
+         * The ceiling is on the sell price, and the query has only the cost, so the
+         * markup is divided back out of it. The *highest* markup in use is used, not
+         * the default: dividing by a smaller one lets products through that end up
+         * priced above the ceiling.
+         *
+         * Filtering afterwards was tried and is worse. It leaves whole pages empty
+         * while the pager still counts them, because the rows are dropped after the
+         * database has already sliced them.
+         */
+        $costCeiling = null;
+
+        if ($ceiling !== null && $ceiling > 0) {
+            $highestMarkup = (float) (\App\Models\MarkupRule::max('markup_percentage') ?: 0);
+            $highestMarkup = max($highestMarkup, 20.0);
+
+            $costCeiling = $ceiling / (1 + ($highestMarkup / 100));
+        }
+
+        return $this->visibleTo($region)
+            ->when(! empty($filters['category']), fn (Builder $q) => $q->where('store_category', $filters['category']))
+            ->when(
+                $costCeiling !== null,
+                fn (Builder $q) => $q->where('price_amount', '<=', $costCeiling)
+            )
+            ->where('price_amount', '>', 0)
+            ->reorder()
+            ->orderBy('price_amount')
+            ->paginate($perPage)
+            ->withQueryString();
+    }
+
     /** Platforms the shop actually has stock on, for the picker. */
     public function availablePlatforms(?string $region): array
     {

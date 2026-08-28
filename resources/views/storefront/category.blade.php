@@ -2,6 +2,17 @@
 @section('title', $definition['label'].' — DigVault')
 
 @section('content')
+    {{-- The gift card banner, on the card shelves only. The client asked for a
+         second moving banner highlighting popular gift card brands, and it would be
+         noise on a page of game keys. --}}
+    @if (in_array($category, [\App\Services\Catalog\StoreCategory::GIFT_CARDS, \App\Services\Catalog\StoreCategory::GAMING_GIFT_CARDS], true))
+        @include('storefront.partials.banner', [
+            'banners' => \App\Models\StoreBanner::running()
+                ->for(\App\Models\StoreBanner::PLACEMENT_GIFT_CARDS)->limit(6)->get(),
+            'bannerLabel' => 'Popular gift cards',
+        ])
+    @endif
+
     <section class="dv-container dv-section">
         <h1 class="dv-page-title">{{ $definition['label'] }}</h1>
 
@@ -12,16 +23,14 @@
         @if ($products->isEmpty())
             {{-- Named, not coded. "Nothing here yet for DE" is the same abbreviation
                  the client asked us to stop showing. --}}
-            <p class="dv-empty">
-                Nothing here yet for
-                {{ $activeRegion
-                    ? 'worldwide products or '.\App\Services\Catalog\Regions::name($activeRegion)
-                    : 'worldwide delivery' }}.
-                @unless ($activeRegion)
-                    Nearly everything in this category is sold country by country. Choose
-                    your country above to see it.
-                @endunless
-            </p>
+            @include('storefront.partials.nothing-found', [
+                'title' => $activeRegion
+                    ? 'Nothing here for '.\App\Services\Catalog\Regions::name($activeRegion).' yet'
+                    : 'Nothing here that ships worldwide',
+                'body' => $activeRegion
+                    ? 'This category has no stock for that country at the moment. Other categories may still have plenty.'
+                    : 'Nearly everything in this category is sold country by country. Choose your country above and it will fill up.',
+            ])
         @else
             <p class="dv-result-count">{{ number_format($products->total()) }} products</p>
 

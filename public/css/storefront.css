@@ -578,6 +578,17 @@ a { color: inherit; text-decoration: none; }
    cropped to fill its box loses the denomination printed on it.
    -------------------------------------------------------------------------- */
 
+/*
+ * The cover art, framed.
+ *
+ * The client's brief on 28 Aug: competitors use plain static cover art, and ours
+ * should carry the brand. So every cover gets a gold outline and a purple glow,
+ * from the palette in the assets portfolio rather than picked by eye.
+ *
+ * The frame is drawn with a ring and a shadow rather than a border, so it does not
+ * change the size of the image or shift the grid. Colour only, nothing that
+ * reflows.
+ */
 .dv-card-media {
   display: block;
   position: relative;
@@ -586,6 +597,32 @@ a { color: inherit; text-decoration: none; }
   overflow: hidden;
   background: linear-gradient(150deg, var(--dv-purple-shadow), #150826);
   margin: -4px 0 4px;
+  box-shadow:
+    0 0 0 1px rgba(241, 199, 74, 0.75),
+    0 0 0 3px rgba(42, 0, 62, 0.9),
+    0 0 18px -1px rgba(176, 92, 255, 0.6);
+  transition: box-shadow 0.18s ease;
+}
+
+/* Brighter on hover, the same two colours pushed up. */
+.dv-card:hover .dv-card-media,
+.dv-card:focus-visible .dv-card-media {
+  box-shadow:
+    0 0 0 1.5px var(--dv-gold-pale),
+    0 0 0 3px rgba(42, 0, 62, 0.9),
+    0 0 30px 0 rgba(176, 92, 255, 0.85);
+}
+
+/* The product page hero carries the same frame, a little stronger. */
+.dv-product-hero {
+  box-shadow:
+    0 0 0 1px rgba(179, 122, 8, 0.65),
+    0 0 26px -4px rgba(176, 92, 255, 0.5);
+}
+
+/* Somebody who prefers less motion still gets the frame, just no transition. */
+@media (prefers-reduced-motion: reduce) {
+  .dv-card-media { transition: none; }
 }
 
 /* Over the lettered tile, which is always there underneath. */
@@ -1033,4 +1070,331 @@ a { color: inherit; text-decoration: none; }
   .dv-page-title { font-size: 1.4rem; }
   .dv-hero-title { font-size: 2rem; }
   .dv-section { padding-top: 26px; padding-bottom: 26px; }
+}
+
+/* --------------------------------------------------- nothing found states */
+
+/*
+ * "No results" is where somebody decides whether to keep looking or leave, and
+ * the client asked for it to be something rather than a bare line of grey text.
+ * Same vault motif as the error pages, at a size that suits sitting inside a page.
+ */
+.dv-nothing {
+  text-align: center;
+  padding: 46px 22px;
+  border: 1px dashed rgba(159, 60, 255, 0.28);
+  border-radius: var(--dv-radius);
+  background: linear-gradient(170deg, rgba(47, 24, 86, 0.5), rgba(21, 8, 38, 0.5));
+}
+
+.dv-nothing-mark {
+  width: 84px;
+  height: 84px;
+  margin: 0 auto 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--dv-gold-bright);
+  background: radial-gradient(circle at 35% 30%, var(--dv-purple), var(--dv-purple-shadow) 70%);
+  box-shadow:
+    0 0 0 2px rgba(179, 122, 8, 0.6),
+    0 0 0 7px rgba(42, 0, 62, 0.8),
+    0 0 34px -6px rgba(176, 92, 255, 0.6);
+}
+
+.dv-nothing h2 {
+  margin: 0 0 8px;
+  font-size: 1.18rem;
+}
+
+.dv-nothing p {
+  margin: 0 auto 18px;
+  max-width: 420px;
+  color: var(--dv-text-muted);
+  font-size: 0.94rem;
+}
+
+.dv-nothing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  justify-content: center;
+}
+
+.dv-nothing-actions a {
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 0.88rem;
+  border: 1px solid rgba(159, 60, 255, 0.4);
+  color: var(--dv-text);
+}
+
+.dv-nothing-actions a:hover { background: rgba(159, 60, 255, 0.14); }
+
+.dv-nothing-actions a.is-primary {
+  background: linear-gradient(140deg, var(--dv-gold-bright), var(--dv-gold));
+  border-color: transparent;
+  color: var(--dv-purple-shadow);
+  font-weight: 600;
+}
+
+/* ------------------------------------------------- footer links and forms */
+
+.dv-footer-links {
+  padding-top: 16px;
+  margin-top: 16px;
+  border-top: 1px solid rgba(159, 60, 255, 0.16);
+}
+
+.dv-footer-links nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.dv-footer-links a {
+  font-size: 0.85rem;
+  color: var(--dv-text-muted);
+}
+
+.dv-footer-links a:hover { color: var(--dv-gold-pale); }
+
+/* A column narrow enough to read comfortably. */
+.dv-narrow { max-width: 640px; }
+
+.dv-form { display: flex; flex-direction: column; gap: 6px; margin-top: 22px; }
+
+.dv-form label {
+  font-size: 0.87rem;
+  color: var(--dv-text-muted);
+  margin-top: 10px;
+}
+
+.dv-form input,
+.dv-form textarea {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--dv-border);
+  border-radius: 10px;
+  color: var(--dv-text);
+  padding: 11px 13px;
+  font: inherit;
+  font-size: 0.94rem;
+}
+
+.dv-form input:focus,
+.dv-form textarea:focus {
+  outline: none;
+  border-color: rgba(241, 199, 74, 0.55);
+  box-shadow: 0 0 0 3px rgba(176, 92, 255, 0.18);
+}
+
+.dv-form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.dv-form-hint { font-size: 0.8rem; color: #8d80a8; margin: 6px 0 0; }
+
+.dv-button {
+  margin-top: 18px;
+  align-self: flex-start;
+  padding: 12px 22px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(140deg, var(--dv-gold-bright), var(--dv-gold));
+  color: var(--dv-purple-shadow);
+  font-weight: 700;
+  font-size: 0.94rem;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.dv-button:hover { transform: translateY(-1px); }
+
+.dv-form-notice {
+  margin: 18px 0 0;
+  padding: 13px 16px;
+  border-radius: 11px;
+  font-size: 0.92rem;
+  border-left: 3px solid;
+}
+
+.dv-form-notice-good {
+  border-color: var(--dv-gold-bright);
+  background: rgba(179, 122, 8, 0.14);
+  color: var(--dv-gold-pale);
+}
+
+.dv-form-notice-bad {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-button { transition: none; }
+}
+
+/* --------------------------------------------------------- price ceilings */
+
+.dv-bands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0 10px;
+}
+
+.dv-bands-quiet { margin-bottom: 22px; }
+
+.dv-band {
+  padding: 8px 15px;
+  border-radius: 999px;
+  font-size: 0.87rem;
+  color: var(--dv-text-muted);
+  border: 1px solid var(--dv-border);
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.dv-band:hover {
+  color: var(--dv-text);
+  background: rgba(159, 60, 255, 0.12);
+}
+
+.dv-band.is-on {
+  background: linear-gradient(140deg, var(--dv-gold-bright), var(--dv-gold));
+  border-color: transparent;
+  color: var(--dv-purple-shadow);
+  font-weight: 700;
+}
+
+.dv-bands-quiet .dv-band.is-on {
+  background: rgba(159, 60, 255, 0.2);
+  border-color: rgba(159, 60, 255, 0.5);
+  color: var(--dv-text);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-band { transition: none; }
+}
+
+/* ------------------------------------------------------- rotating banners */
+
+.dv-banner {
+  position: relative;
+  display: grid;
+  min-height: 260px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--dv-border);
+  background: linear-gradient(140deg, var(--dv-purple-deep), var(--dv-purple-shadow) 70%);
+}
+
+/* Slides stack, and only opacity changes. Nothing slides across, which is what
+   makes a banner distracting rather than decorative. */
+.dv-banner-slide {
+  grid-area: 1 / 1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 260px;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 1.1s ease;
+}
+
+.dv-banner-slide.is-on { opacity: 1; visibility: visible; }
+
+.dv-banner-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.42;
+}
+
+/* The copy sits over the art, with enough shadow behind it that the text stays
+   readable whatever artwork the client uploads. */
+.dv-banner-copy {
+  position: relative;
+  padding: 44px 22px;
+  max-width: var(--dv-max-width);
+  text-shadow: 0 2px 18px rgba(5, 4, 10, 0.85);
+}
+
+.dv-banner-headline {
+  margin: 0 0 8px;
+  font-size: clamp(1.5rem, 3.6vw, 2.4rem);
+  font-weight: 800;
+  letter-spacing: -0.4px;
+  background: linear-gradient(96deg, var(--dv-gold-pale), var(--dv-gold-bright) 45%, #d9b6ff);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dv-banner-subhead {
+  margin: 0 0 18px;
+  max-width: 520px;
+  color: #e6dcf7;
+  font-size: 1rem;
+}
+
+.dv-banner-cta {
+  display: inline-block;
+  padding: 11px 21px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.93rem;
+  background: linear-gradient(140deg, var(--dv-gold-bright), var(--dv-gold));
+  color: var(--dv-purple-shadow);
+  box-shadow: 0 0 22px -6px rgba(176, 92, 255, 0.8);
+}
+
+.dv-banner-dots {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  display: flex;
+  gap: 7px;
+  justify-content: center;
+}
+
+.dv-banner-dot {
+  width: 26px;
+  height: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 99px;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.28);
+  transition: background 0.25s ease;
+}
+
+.dv-banner-dot.is-on { background: var(--dv-gold-bright); }
+
+.dv-banner-dot:focus-visible {
+  outline: 2px solid var(--dv-gold-bright);
+  outline-offset: 3px;
+}
+
+@media (max-width: 560px) {
+  .dv-banner,
+  .dv-banner-slide { min-height: 210px; }
+  .dv-banner-copy { padding: 32px 22px 40px; }
+}
+
+/*
+ * Somebody who has asked for less motion gets the first slide and nothing else.
+ * The script checks the same preference, so the rotation does not merely become
+ * invisible, it stops.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .dv-banner-slide { transition: none; }
+  .dv-banner-dot { transition: none; }
 }
