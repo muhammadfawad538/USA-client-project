@@ -19,7 +19,8 @@ use Illuminate\Console\Command;
 class PruneOrphanProductsCommand extends Command
 {
     protected $signature = 'catalog:prune-orphans
-        {--stale : Also remove rows whose every offer is out of stock}
+        {--stale : Also remove rows abandoned by their supplier, see --stale-days}
+        {--stale-days=30 : How long a supplier must have stopped listing something}
         {--dry-run : Report what would go, and delete nothing}';
 
     protected $description = 'Delete catalogue rows that have no supplier offer behind them';
@@ -29,22 +30,28 @@ class PruneOrphanProductsCommand extends Command
         $dryRun = (bool) $this->option('dry-run');
 
         /*
-         * Two kinds of dead row.
+         * Two kinds of dead row, and only one of them is safely dead.
          *
-         * A row with no offer at all can never be sold. A row whose every offer is
-         * out of stock is the same in practice, and after an identity change it is
-         * usually the old row a product has moved off: BitDefender ended up with
-         * three rows apiece, one live and two left behind by earlier passes.
+         * A row with no offer at all can never be sold. These are what an identity
+         * change leaves behind: the offers moved to correctly keyed rows and the old
+         * row was left holding nothing.
          *
-         * The second kind is opt-in because retired offers are deliberately kept for
-         * order history, and deleting the product takes its offers with it. Only run
-         * it where that history does not exist or does not matter.
+         * A row whose offers are merely out of stock is a different thing entirely.
+         * "Out of stock" is not "gone": Amazon 100 GBP was out of stock and still
+         * being listed by Relograde the same day, and deleting it would have thrown
+         * away a real product that comes back the moment stock does. So --stale
+         * additionally requires that no supplier has listed the thing for a good
+         * while, which is what actually distinguishes abandoned from unavailable.
          */
+        $staleDays = max(1, (int) $this->option('stale-days'));
+
         $orphans = Product::query()
             ->where('is_edited', false)
             ->when(
                 $this->option('stale'),
-                fn ($q) => $q->whereDoesntHave('supplierOffers', fn ($o) => $o->where('stock_available', true)),
+                fn ($q) => $q
+                    ->whereDoesntHave('supplierOffers', fn ($o) => $o->where('stock_available', true))
+                    ->whereDoesntHave('supplierOffers', fn ($o) => $o->where('last_synced_at', '>', now()->subDays($staleDays))),
                 fn ($q) => $q->whereDoesntHave('supplierOffers'),
             );
 
@@ -56,7 +63,9 @@ class PruneOrphanProductsCommand extends Command
             return self::SUCCESS;
         }
 
-        $this->line($total.' product(s) have '.($this->option('stale') ? 'no sellable offer' : 'no supplier offer').'.');
+        $this->line($total.' product(s) have '.($this->option('stale')
+            ? 'no sellable offer and none listed by a supplier in '.$staleDays.' days'
+            : 'no supplier offer').'.');
         $this->newLine();
 
         foreach ($orphans->clone()->limit(5)->get() as $product) {

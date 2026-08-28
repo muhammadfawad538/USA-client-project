@@ -77,6 +77,66 @@ class CatalogueCorrectionsTest extends TestCase
         ];
     }
 
+    // --------------------------------------------------- software versus games
+
+    /**
+     * A game sold for a console or a games store is a game, whatever its title says.
+     *
+     * The software brand list matches on "windows", so Final Fantasy XV Windows
+     * Edition, Microsoft Flight Simulator and Age of Mythology were all filed under
+     * Software. The client found it. Nobody sells antivirus for an Xbox, so the
+     * platform is the stronger signal and is checked first.
+     */
+    #[DataProvider('gamesOnGamingPlatforms')]
+    public function test_a_game_on_a_gaming_platform_is_not_software(string $name, string $platform): void
+    {
+        $this->assertSame(
+            StoreCategory::GAME_KEYS,
+            StoreCategory::classify($this->supplierProduct($name, '', $platform)),
+        );
+    }
+
+    public static function gamesOnGamingPlatforms(): array
+    {
+        return [
+            'windows in the title'   => ['FINAL FANTASY XV WINDOWS EDITION Steam Key GLOBAL', 'Steam'],
+            'microsoft published'    => ['Microsoft Flight Simulator 2024 (Xbox Series X/S, Windows 10)', 'Xbox Live'],
+            'windows in the bracket' => ['Age of Mythology: Retold (Xbox Series X/S, Windows 10)', 'XBOX'],
+            'windows in the platform list' => ['Lies of P - Xbox One/Series/Windows EUROPE', 'Xbox Live'],
+
+            // Microsoft Store sells both Windows and Xbox titles, so the platform
+            // field cannot settle these. The console named in the title does.
+            'console named in the title' => ['Middle-earth: Shadow of War - Windows 11/Xbox One Key - GLOBAL', 'Microsoft Store'],
+            'console edition'            => ['Football Manager 26 Console Edition - Windows 11/Xbox Live Key', 'Microsoft Store'],
+            'platform list in the title' => ['Palworld Xbox One / Xbox Series X|S / Windows AR - ARGENTINA', 'Other'],
+        ];
+    }
+
+    /** And real software stays software. */
+    #[DataProvider('actualSoftware')]
+    public function test_real_software_is_still_software(string $name, string $platform): void
+    {
+        $this->assertSame(
+            StoreCategory::SOFTWARE,
+            StoreCategory::classify($this->supplierProduct($name, '', $platform)),
+        );
+    }
+
+    public static function actualSoftware(): array
+    {
+        return [
+            'office'    => ['Microsoft Office 2021 Professional Plus', 'PC'],
+            'antivirus' => ['Norton 360 Deluxe 1 Year', 'PC'],
+            'an os'     => ['Windows 11 Pro OEM Key', 'PC'],
+            'adobe'     => ['Adobe Photoshop 2024', 'PC'],
+            'on mobile' => ['BitDefender Total Security', 'MOBILE'],
+
+            // Windows really is software, and it is sold on Microsoft Store too.
+            'the os itself'  => ['Microsoft Windows 10 Pro Microsoft Key GLOBAL', 'Microsoft Store'],
+            'an oem licence' => ['Microsoft Windows 7 OEM Professional PC Key', 'Microsoft Store'],
+        ];
+    }
+
     // ------------------------------------------------------- naming a region
 
     /** The client asked for country names, and the suppliers send five spellings. */

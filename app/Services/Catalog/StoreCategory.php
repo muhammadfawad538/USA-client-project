@@ -87,6 +87,20 @@ final class StoreCategory
         return $platform !== '' && self::matches(strtolower($platform), self::GAMING_PLATFORMS);
     }
 
+    /**
+     * Whether this is a game rather than an application, despite the brand match.
+     *
+     * "Windows" is in the software brand list because Windows is software, but
+     * suppliers also use it to say which platforms a game runs on: "Middle-earth:
+     * Shadow of War - Windows 11/Xbox One Key" is a game. Naming a console or a
+     * games store settles it, and it settles the cases the platform field cannot,
+     * because Microsoft Store sells both Windows and Xbox titles.
+     */
+    private static function readsAsAGame(string $haystack, string $platform): bool
+    {
+        return self::isGamingPlatform($platform) || self::matches($haystack, self::GAMING_BRANDS);
+    }
+
     /** Brands that carry stored value for use across platforms rather than one store. */
     private const PAYMENT_BRANDS = [
         'paypal', 'rewarble', 'wise', 'flexepin', 'flexipin', 'paysafecard', 'mifinity',
@@ -353,7 +367,7 @@ final class StoreCategory
             // Keybin labels its whole catalogue "Game Key", so Norton and Office would
             // otherwise arrive as games and pick up the worldwide-only rule with them.
             str_contains($type, 'game key'), str_contains($type, 'cdkey'),
-            str_contains($type, 'cd key'), str_contains($type, 'gamekey')  => self::matches($haystack, self::SOFTWARE_BRANDS)
+            str_contains($type, 'cd key'), str_contains($type, 'gamekey')  => (self::matches($haystack, self::SOFTWARE_BRANDS) && ! self::readsAsAGame($haystack, $platform))
                 ? self::SOFTWARE
                 : self::GAME_KEYS,
             str_contains($type, 'gamecard'), str_contains($type, 'game card'),
@@ -375,8 +389,18 @@ final class StoreCategory
             return self::PAYMENT_CARDS;
         }
 
-        // 3. Software before gaming: an Office key is a key, not a game.
-        if (self::matches($haystack, self::SOFTWARE_BRANDS)) {
+        /*
+         * 3. Software before gaming: an Office key is a key, not a game.
+         *
+         * Unless it is sold for a games console or a games store, in which case it
+         * is a game whatever words are in its title. The brand list matches on
+         * "windows", and that put Final Fantasy XV Windows Edition, Microsoft Flight
+         * Simulator and Age of Mythology into Software. The client spotted it.
+         *
+         * Nobody sells antivirus for an Xbox. The platform is the stronger signal,
+         * so it is checked first.
+         */
+        if (self::matches($haystack, self::SOFTWARE_BRANDS) && ! self::readsAsAGame($haystack, $platform)) {
             return self::SOFTWARE;
         }
 
