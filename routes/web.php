@@ -1,0 +1,112 @@
+<?php
+
+use App\Http\Controllers\Storefront\AccountController;
+use App\Http\Controllers\Storefront\BasketController;
+use App\Http\Controllers\Storefront\BlogController;
+use App\Http\Controllers\Storefront\CatalogueController;
+use App\Http\Controllers\Storefront\GiftCardController;
+use App\Http\Controllers\Storefront\PreorderController;
+use App\Http\Controllers\Storefront\SupportController;
+use Illuminate\Support\Facades\Route;
+
+/*
+|--------------------------------------------------------------------------
+| Storefront — Phase 3
+|--------------------------------------------------------------------------
+|
+| DigVault's own shop, as opposed to the marketplaces we also sell on. The
+| commercial reason it exists: marketplace commission comes off every sale there,
+| the marketplace owns the customer, and the loyalty scheme, subscriptions and gift
+| cards in the brand portfolio are only possible on a site we control.
+|
+| The catalogue rules here are the client's and apply to this shop alone. Global
+| products always show; region-locked ones appear only for visitors in that region.
+| G2G, G2A and Eneba carry the whole catalogue and are unaffected by any of it.
+|
+*/
+
+Route::name('shop.')->group(function () {
+    Route::get('/', [CatalogueController::class, 'home'])->name('home');
+    Route::get('/search', [CatalogueController::class, 'search'])->name('search');
+
+    // What has just landed, and the picker for finding one thing among thousands.
+    Route::get('/new-releases', [CatalogueController::class, 'newReleases'])->name('new-releases');
+    Route::get('/picker', [CatalogueController::class, 'picker'])->name('picker');
+
+    Route::post('/region', [CatalogueController::class, 'chooseRegion'])->name('region');
+    Route::post('/currency', [CatalogueController::class, 'chooseCurrency'])->name('currency');
+
+    /*
+     * Built, tested, and held back until the client has been walked through it.
+     *
+     * Basket, accounts, DV Gold, support, gift cards, pre-orders and the blog. The
+     * 'preview' middleware answers 404 while they are unannounced, so a guessed URL
+     * does not reveal what a hidden menu link was meant to conceal.
+     */
+    Route::middleware('preview')->group(function () {
+        /*
+         * The basket.
+         *
+         * Available to guests: a shopper fills one and decides about registering
+         * afterwards, and signing in adopts what they already had. Requiring an account
+         * first is how a sale becomes an abandoned cart.
+         */
+        Route::get('/basket', [BasketController::class, 'show'])->name('basket');
+        Route::post('/basket/add/{slug}', [BasketController::class, 'add'])->name('basket.add');
+        Route::post('/basket/{item}', [BasketController::class, 'update'])->name('basket.update');
+        Route::delete('/basket/{item}', [BasketController::class, 'remove'])->name('basket.remove');
+
+        /*
+         * DV gift cards.
+         *
+         * Checking a balance is open to anyone holding a code, because a gift card is
+         * usually held by somebody who has never visited the site. Attaching one to an
+         * account is what needs a sign-in.
+         */
+        Route::get('/gift-cards', [GiftCardController::class, 'index'])->name('gift-cards');
+        Route::post('/gift-cards/check', [GiftCardController::class, 'check'])->name('gift-cards.check');
+        Route::post('/gift-cards/claim', [GiftCardController::class, 'claim'])
+            ->middleware('auth:customer')->name('gift-cards.claim');
+
+        // The blog. Only live posts are reachable, including by direct URL: serving a
+        // scheduled post because somebody knew the slug would make the date meaningless.
+        Route::get('/blog', [BlogController::class, 'index'])->name('blog');
+        Route::get('/blog/{slug}', [BlogController::class, 'show'])->name('blog.show');
+
+        /*
+         * Pre-orders. Browsing what is coming is open; reserving needs an account,
+         * because a reservation is a promise to a person at a price.
+         */
+        Route::get('/preorders', [PreorderController::class, 'index'])->name('preorders');
+        Route::middleware('auth:customer')->group(function () {
+            Route::post('/preorders/{slug}', [PreorderController::class, 'reserve'])->name('preorders.reserve');
+            Route::delete('/preorders/{reference}', [PreorderController::class, 'cancel'])->name('preorders.cancel');
+        });
+
+        // Shopper accounts, on their own guard. Nothing here touches the staff table.
+        Route::middleware('guest:customer')->group(function () {
+            Route::get('/register', [AccountController::class, 'showRegister'])->name('register');
+            Route::post('/register', [AccountController::class, 'register']);
+            Route::get('/login', [AccountController::class, 'showLogin'])->name('login');
+            Route::post('/login', [AccountController::class, 'login']);
+        });
+
+        Route::middleware('auth:customer')->group(function () {
+            Route::get('/account', [AccountController::class, 'dashboard'])->name('account');
+            Route::get('/account/dv-gold', [AccountController::class, 'loyalty'])->name('loyalty');
+            Route::post('/logout', [AccountController::class, 'logout'])->name('logout');
+
+            // Support. Signed in only, because a ticket is tied to a person and their
+            // orders, and an anonymous one has nobody to answer.
+            Route::get('/support', [SupportController::class, 'index'])->name('support');
+            Route::get('/support/new', [SupportController::class, 'create'])->name('support.create');
+            Route::post('/support', [SupportController::class, 'store'])->name('support.store');
+            Route::get('/support/{reference}', [SupportController::class, 'show'])->name('support.show');
+            Route::post('/support/{reference}/reply', [SupportController::class, 'reply'])->name('support.reply');
+        });
+    });
+
+    // Below the fixed paths, so a category can never shadow one of them.
+    Route::get('/c/{category}', [CatalogueController::class, 'category'])->name('category');
+    Route::get('/p/{slug}', [CatalogueController::class, 'product'])->name('product');
+});

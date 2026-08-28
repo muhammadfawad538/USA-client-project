@@ -1,0 +1,272 @@
+@extends('layouts.admin')
+@section('title', 'View G2G Order Detail')
+
+@section('content')
+    <div class="main-card">
+        @include('admin.partials.page-header', [
+            'icon' => 'bi bi-receipt-cutoff',
+            'title' => 'View G2G Order Detail',
+            'subtitle' => 'Detailed information registry and core metrics for G2G transaction logs',
+            'show_back' => true,
+            'back_url' => route('admin.g2g.orders.index'),
+        ])
+    </div>
+
+    @php
+        $statusConfig = \App\Helpers\Helper::g2gStatusConfig($order->order_status);
+
+        $productMapping = \App\Models\G2GProductMapping::where('g2g_product_id', $order->product_id)->first();
+        $supplierCostUnit = $productMapping ? (float) $productMapping->supplier_cost : 0.0;
+        $markupPercent = $productMapping ? $productMapping->markup_percentage_stored : '0';
+
+        $purchasedQty = (int) ($order->purchased_qty ?? 1);
+        $totalSupplierCost = $supplierCostUnit * $purchasedQty;
+
+        if ($supplierCostUnit == 0.0 && $markupPercent != '0' && $markupPercent != 'Custom') {
+            $supplierCostUnit = (float) $order->unit_price / (1 + (float) $markupPercent / 100);
+            $totalSupplierCost = $supplierCostUnit * $purchasedQty;
+        }
+
+        $netProfit = (float) $order->amount - $totalSupplierCost - (float) ($order->commission_fee ?? 0);
+        $profitMarginRate = $order->amount > 0 ? ($netProfit / $order->amount) * 100 : 0;
+    @endphp
+
+    <div class="ledger-terminal mt-4">
+        <div class="lt-hero">
+            <div class="lt-hero-glow"></div>
+            <div class="lt-hero-top">
+                <div class="lt-hero-id">
+                    <span class="lt-eyebrow">Order Identifier</span>
+                    <div class="d-flex align-items-center gap-2 mt-1 flex-wrap">
+                        <span class="lt-hero-number">#{{ $order->order_id }}</span>
+                        <span class="lt-status-pill"
+                            style="--pill-bg: {{ $statusConfig['badge_bg'] }}; --pill-fg: {{ $statusConfig['status_color'] }};">
+                            <i class="bi bi-record-fill"></i>{{ $statusConfig['display_name'] }}
+                        </span>
+                    </div>
+                </div>
+                <div class="lt-hero-amount text-md-end">
+                    <span class="lt-eyebrow">Gross Account Value</span>
+                    <div class="lt-hero-figure mt-1">
+                        {{ number_format($order->amount, 2) }}<span class="lt-hero-currency">{{ $order->currency }}</span>
+                    </div>
+                    <span class="lt-hero-sub">Indexed rate {{ number_format($order->unit_price, 2) }} / unit</span>
+                </div>
+            </div>
+
+            <div class="lt-hero-strip">
+                <div class="lt-strip-item">
+                    <i class="bi bi-box-seam"></i>
+                    <div>
+                        <span class="lt-strip-lbl">Inbound Qty</span>
+                        <span class="lt-strip-val">{{ number_format($order->purchased_qty) }} units</span>
+                    </div>
+                </div>
+                <div class="lt-strip-divider"></div>
+                <div class="lt-strip-item">
+                    <i class="bi bi-truck"></i>
+                    <div>
+                        <span class="lt-strip-lbl">Dispatched</span>
+                        <span class="lt-strip-val text-emerald">{{ number_format($order->delivered_qty) }} sent</span>
+                    </div>
+                </div>
+                <div class="lt-strip-divider"></div>
+                <div class="lt-strip-item">
+                    <i class="bi bi-graph-up-arrow"></i>
+                    <div>
+                        <span class="lt-strip-lbl">Markup Rate</span>
+                        <span class="lt-strip-val text-violet">+{{ $markupPercent }}%</span>
+                    </div>
+                </div>
+                <div class="lt-strip-divider"></div>
+                <div class="lt-strip-item">
+                    <i class="bi bi-credit-card-2-back"></i>
+                    <div>
+                        <span class="lt-strip-lbl">Payment</span>
+                        <span
+                            class="lt-strip-val">{{ str_replace('_', ' ', $order->order_payment_status ?? 'N/A') }}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="row g-4 mt-1">
+            {{-- MAIN STACK (LEFT) --}}
+            <div class="col-lg-8">
+
+                {{-- FINANCIAL SETTLEMENT LEDGER --}}
+                <div class="lt-card mb-4">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-wallet2"></i>Financial Settlement Ledger</span>
+                        <span class="lt-card-meta">Settled in {{ strtoupper($order->currency ?? 'USD') }}</span>
+                    </div>
+                    <div class="lt-card-body">
+                        <div class="lt-ledger-row">
+                            <span class="lt-ledger-lbl">Inbound Supplier Cost</span>
+                            <span class="lt-ledger-val">{{ number_format($totalSupplierCost, 2) }}</span>
+                        </div>
+                        <div class="lt-ledger-row">
+                            <span class="lt-ledger-lbl">G2G Gateway Fee
+                                <em>({{ $order->commission_fee_rate ?? 0 }}%)</em></span>
+                            <span
+                                class="lt-ledger-val text-rose">&minus;{{ number_format($order->commission_fee ?? 0, 2) }}</span>
+                        </div>
+                        <div class="lt-ledger-row lt-ledger-total">
+                            <span class="lt-ledger-lbl">Net Operating Yield</span>
+                            <span class="lt-ledger-val {{ $netProfit >= 0 ? 'text-emerald' : 'text-rose' }}">
+                                {{ $netProfit >= 0 ? '+' : '' }}{{ number_format($netProfit, 2) }}
+                            </span>
+                        </div>
+
+                        <div class="lt-retention mt-3">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <span class="lt-retention-lbl">Profit Retention Efficiency</span>
+                                <span class="lt-retention-val {{ $netProfit >= 0 ? 'text-emerald' : 'text-rose' }}">
+                                    {{ number_format($profitMarginRate, 1) }}%
+                                </span>
+                            </div>
+                            <div class="lt-retention-track">
+                                <div class="lt-retention-fill {{ $netProfit >= 0 ? 'is-positive' : 'is-negative' }}"
+                                    style="width: {{ max(0, min(100, abs($profitMarginRate))) }}%;"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {{-- CORE ASSET PIPELINE --}}
+                <div class="lt-card mb-4">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-diagram-3"></i>Marketplace Asset Infrastructure
+                            Mapping</span>
+                    </div>
+                    <div class="lt-card-body">
+                        <div class="lt-service-block">
+                            <span class="lt-eyebrow">Active Service Classification</span>
+                            <div class="lt-service-name mt-1">
+                                <i class="bi bi-cpu-fill"></i>
+                                {{ $order->offer_service_type ?? 'Digital Fulfillment Package Node' }}
+                            </div>
+                        </div>
+                        <div class="row g-2 mt-1">
+                            <div class="col-md-6">
+                                <div class="lt-mini-field">
+                                    <span class="lt-eyebrow">Product Node Identifier</span>
+                                    <span class="lt-mini-val">{{ $order->product_id ?? 'N/A' }}</span>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="lt-mini-field">
+                                    <span class="lt-eyebrow">Offer Sync Route Node</span>
+                                    <span class="lt-mini-val">{{ $order->offer_id ?? 'N/A' }}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {{-- FULFILLMENT ANOMALIES --}}
+                <div class="lt-card">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-shield-exclamation"></i>Fulfillment Anomalies Ingestion
+                            Logs</span>
+                    </div>
+                    <div class="lt-card-body">
+                        <div class="row g-3 text-center">
+                            <div class="col-4">
+                                <div class="lt-anomaly {{ $order->refunded_qty > 0 ? 'is-rose' : '' }}">
+                                    <i class="bi bi-arrow-counterclockwise"></i>
+                                    <span class="lt-anomaly-lbl">Total Refunded</span>
+                                    <span class="lt-anomaly-val">{{ number_format($order->refunded_qty) }}</span>
+                                </div>
+                            </div>
+                            <div class="col-4">
+                                <div class="lt-anomaly {{ $order->defected_qty > 0 ? 'is-amber' : '' }}">
+                                    <i class="bi bi-exclamation-triangle"></i>
+                                    <span class="lt-anomaly-lbl">Defect Flags</span>
+                                    <span class="lt-anomaly-val">{{ number_format($order->defected_qty) }}</span>
+                                </div>
+                            </div>
+                            <div class="col-4">
+                                <div class="lt-anomaly {{ $order->replacement_qty > 0 ? 'is-violet' : '' }}">
+                                    <i class="bi bi-arrow-repeat"></i>
+                                    <span class="lt-anomaly-lbl">Replacement Dispatches</span>
+                                    <span class="lt-anomaly-val">{{ number_format($order->replacement_qty) }}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+            {{-- SIDEBAR PANEL (RIGHT) --}}
+            <div class="col-lg-4">
+
+                {{-- DISTRIBUTED CLUSTER ENDPOINTS --}}
+                <div class="lt-card mb-4">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-hdd-network"></i>Distributed Cluster Endpoints</span>
+                    </div>
+                    <div class="lt-card-body">
+                        <div class="lt-endpoint mb-2">
+                            <span class="lt-eyebrow">Merchant Terminal Sync</span>
+                            <div class="d-flex align-items-center mt-2">
+                                <div class="lt-endpoint-icon"><i class="bi bi-shop"></i></div>
+                                <div class="overflow-hidden">
+                                    <strong
+                                        class="lt-endpoint-name">{{ $order->seller_store_name ?? 'API Profile Terminal' }}</strong>
+                                    <span class="lt-endpoint-uid">UID: {{ $order->seller_id }}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="lt-endpoint">
+                            <span class="lt-eyebrow">Client Terminal Endpoint</span>
+                            <div class="d-flex align-items-center mt-2">
+                                <div class="lt-endpoint-icon lt-endpoint-icon--verified"><i
+                                        class="bi bi-shield-check"></i></div>
+                                <div class="overflow-hidden">
+                                    <strong class="lt-endpoint-name">Verified User Node</strong>
+                                    <span class="lt-endpoint-uid">UID: {{ $order->buyer_id }}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {{-- INGESTION CHRONOLOGY LOG --}}
+                <div class="lt-card">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-clock-history"></i>Ingestion Chronology Log</span>
+                    </div>
+                    <div class="lt-card-body">
+                        <div class="lt-timeline">
+                            @if ($order->api_created_at)
+                                <div class="lt-timeline-item">
+                                    <span class="lt-timeline-dot"></span>
+                                    <div class="lt-timeline-title">Remote Marketplace Inception</div>
+                                    <div class="lt-timeline-time">{{ $order->api_created_at->format('d M Y, h:i A') }}
+                                    </div>
+                                </div>
+                            @endif
+                            @if ($order->api_updated_at)
+                                <div class="lt-timeline-item">
+                                    <span class="lt-timeline-dot"></span>
+                                    <div class="lt-timeline-title">Gateway Synchronization Event</div>
+                                    <div class="lt-timeline-time">{{ $order->api_updated_at->format('d M Y, h:i A') }}
+                                    </div>
+                                </div>
+                            @endif
+                            <div class="lt-timeline-item lt-timeline-item--active">
+                                <span class="lt-timeline-dot lt-timeline-dot--active"></span>
+                                <div class="lt-timeline-title text-emerald">Local Cluster Ingestion Commit</div>
+                                <div class="lt-timeline-time">{{ $order->created_at->format('d M Y, h:i A') }}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+@endsection

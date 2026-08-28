@@ -1,0 +1,14 @@
+# Never deploy these. bootstrap/cache holds a package manifest generated from a
+# dev install, so shipping it makes the target look for dev-only providers such
+# as Pail and Telescope and refuse to boot.
+node_modules
+vendor
+.env
+.env.backup*
+.git
+tests
+storage/logs/*
+storage/framework/cache/*
+storage/framework/sessions/*
+storage/framework/views/*
+bootstrap/cache/*

@@ -1,0 +1,184 @@
+<?php
+
+namespace App\Services\Fulfilment;
+
+use App\Models\MarketplaceOrder;
+use App\Services\AdminAlertService;
+use App\Services\Marketplaces\MarketplaceCurrency;
+use App\Services\Suppliers\AbstractSupplierConnector;
+use App\Services\Suppliers\SupplierRoutingEngine;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Buying an order from a supplier, from the checks to the delivery record.
+ *
+ * Lifted out of the G2G webhook so there is exactly one purchase path. Two callers
+ * need it and they must not diverge: the webhook, when an order first arrives, and
+ * an operator retrying an order that was held. A second implementation of "buy this"
+ * is how one of them quietly loses a safeguard the other has.
+ *
+ * The order of operations is deliberate and worth preserving:
+ *
+ *   1. preflight        is this the right product, at a sane quantity and price
+ *   2. currency         never guessed; an unstated one stops the purchase
+ *   3. claim            the last gate, atomic, so two deliveries buy once
+ *   4. route            cheapest supplier first, falling back on refusals only
+ *   5. record           what was delivered, against the order
+ *
+ * Steps 1 and 2 come before the claim on purpose: they fail for reasons an operator
+ * fixes and retries, so they must not burn it.
+ */
+class OrderFulfilment
+{
+    public function __construct(
+        private readonly PurchasePreflight $preflight,
+        private readonly SupplierRoutingEngine $routing,
+        private readonly DeliveryRecorder $deliveries,
+        private readonly AdminAlertService $alerts,
+    ) {}
+
+    /**
+     * @param  array  $orderData  the marketplace's order payload, or its stored equivalent
+     */
+    public function fulfil(string $marketplace, array $orderData): FulfilmentOutcome
+    {
+        $orderId = (string) ($orderData['order_id'] ?? '');
+
+        $preflight = $this->preflight->check($marketplace, $orderData);
+
+        if (! $preflight->approved) {
+            return $this->hold($marketplace, $orderId, $preflight->reason, $preflight->product);
+        }
+
+        $product  = $preflight->product;
+        $currency = MarketplaceCurrency::resolve($orderData);
+
+        if ($currency === null) {
+            return $this->hold(
+                $marketplace,
+                $orderId,
+                'The marketplace did not state which currency this order was paid in, so it cannot be '
+                .'purchased safely. Resolve the order currency before retrying.',
+                $product
+            );
+        }
+
+        $quantity       = max(1, (int) ($orderData['purchased_qty'] ?? 1));
+        $idempotencyKey = AbstractSupplierConnector::idempotencyKeyFor($marketplace, $orderId);
+
+        /*
+         * Claim the purchase.
+         *
+         * A conditional UPDATE is atomic in InnoDB, so of two concurrent deliveries
+         * for one order exactly one sees a non-zero row count. No supplier is named
+         * yet: which one fulfils is decided by routing a moment later, and writing a
+         * guess here would leave the wrong name on the order whenever the cheapest
+         * supplier declines.
+         */
+        $claimed = MarketplaceOrder::reference($marketplace, $orderId)
+            ->whereNull('fulfillment_claimed_at')
+            ->update([
+                'fulfillment_status'     => 'claimed',
+                'fulfillment_claimed_at' => now(),
+            ]);
+
+        if ($claimed === 0) {
+            Log::warning("[DOUBLE SPEND BLOCKED] Order {$orderId} already has a fulfilment claim.");
+
+            return FulfilmentOutcome::duplicate(
+                'This order has already been sent to a supplier, so no duplicate purchase was made.',
+                $product
+            );
+        }
+
+        $routing = $this->routing->fulfil($product->id, $quantity, $idempotencyKey, [
+            'marketplace'     => $marketplace,
+            'order_id'        => $orderId,
+            'currency'        => strtolower($currency),
+            'unit_price'      => $orderData['unit_price'] ?? null,
+            // Telecom top-ups deliver to a number rather than as a code.
+            'phone_number'    => $orderData['phone_number'] ?? null,
+            'recipient_email' => $orderData['buyer_email'] ?? null,
+        ]);
+
+        if ($routing->successful()) {
+            $reference = $routing->order?->reference;
+
+            MarketplaceOrder::reference($marketplace, $orderId)->update([
+                'fulfillment_status'    => 'purchased',
+                'fulfillment_supplier'  => $routing->supplierKey,
+                'fulfillment_reference' => $reference ?? $idempotencyKey,
+                'fulfillment_error'     => null,
+            ]);
+
+            /*
+             * Each connector parses its own supplier's response, so there is one
+             * reading of it per supplier rather than one here for all of them.
+             * Stored per item because an order can deliver several, and each may be
+             * a key, a redemption link or an account callback.
+             */
+            $this->deliveries->record(
+                marketplace: $marketplace,
+                orderReference: $orderId,
+                items: $routing->order?->deliveries ?? [],
+                supplierKey: $routing->supplierKey,
+                supplierReference: $reference,
+                productId: $product->id,
+            );
+
+            return FulfilmentOutcome::purchased($routing->supplierKey, $reference, $product, $routing->attempts);
+        }
+
+        /*
+         * Not fulfilled, and the two reasons must not be conflated.
+         *
+         * Silence from a supplier means the order may already exist there, so the
+         * claim stays and a person looks at it. Anything else means nothing was
+         * bought, and the claim is released so the order stays retryable.
+         */
+        if ($routing->needsReconciliation()) {
+            MarketplaceOrder::reference($marketplace, $orderId)->update([
+                'fulfillment_status'   => 'unknown',
+                'fulfillment_supplier' => $routing->supplierKey,
+                'fulfillment_error'    => $routing->message,
+            ]);
+
+            Log::critical('[ROUTING INDETERMINATE] '.$routing->message);
+
+            return FulfilmentOutcome::unknown($routing->supplierKey, $routing->message, $product, $routing->attempts);
+        }
+
+        return $this->hold($marketplace, $orderId, $routing->message, $product, $routing->attempts);
+    }
+
+    /**
+     * Stop before buying, and say why on the order itself.
+     *
+     * Deliberately releases any claim. Everything reaching here is something an
+     * operator fixes and retries, so the order has to stay purchasable; a claim left
+     * behind would make the retry look like a double spend and be refused.
+     */
+    private function hold(
+        string $marketplace,
+        string $orderId,
+        ?string $reason,
+        $product = null,
+        array $attempts = []
+    ): FulfilmentOutcome {
+        $reason ??= 'This order could not be fulfilled.';
+
+        Log::error('[FULFILMENT HELD] '.$reason);
+
+        if ($orderId !== '') {
+            MarketplaceOrder::reference($marketplace, $orderId)->update([
+                'fulfillment_status'     => 'held',
+                'fulfillment_claimed_at' => null,
+                'fulfillment_error'      => $reason,
+            ]);
+
+            $this->alerts->orderFailed($orderId, $reason, ['product_slug' => $product?->slug]);
+        }
+
+        return FulfilmentOutcome::held($reason, $product, $attempts);
+    }
+}

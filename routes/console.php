@@ -1,0 +1,129 @@
+<?php
+
+use Illuminate\Foundation\Inspiring;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
+
+Artisan::command('inspire', function () {
+    $this->comment(Inspiring::quote());
+})->purpose('Display an inspiring quote');
+
+/*
+|--------------------------------------------------------------------------
+| Scheduled work — plan Phase 2a Step 6
+|--------------------------------------------------------------------------
+|
+| Intervals are staggered rather than all landing on the hour. Firing every
+| supplier sync simultaneously is the fastest way to hit several rate limits at
+| once, and the plan asks specifically for staggered per-supplier schedules.
+|
+| These only run if the scheduler is running on the server:
+|
+|     * * * * * cd /path/to/app && php artisan schedule:run >> /dev/null 2>&1
+|
+| Nothing below is currently scheduled on the VPS. That crontab entry has to be
+| added when this is deployed, or the catalog quietly stops updating.
+|
+*/
+
+// Wallet balances. Checked often, because a wallet reaching zero stops fulfilment
+// for every order routed to that supplier.
+Schedule::command('suppliers:check-balances')
+    ->hourly()
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Catalog syncs, offset from each other and from the balance check.
+//
+// Written as raw cron on purpose. Chaining ->everyThreeHours()->at('00:20') does
+// not stagger a three-hourly job — at() overwrites the hour field and silently
+// turns it into a once-daily run at 00:20. The minute offset has to go in the cron
+// expression itself.
+Schedule::command('suppliers:sync --supplier=relograde')
+    ->cron('20 */3 * * *')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+Schedule::command('suppliers:sync --supplier=zendit')
+    ->cron('35 */3 * * *')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Supplier invoices, once a day and well clear of the catalog syncs.
+//
+// The window looks seven days back rather than one. Suppliers backdate invoices and
+// settle them late, so a window that starts where the last one ended misses whatever
+// arrived after we looked. Re-reading costs nothing — invoices are keyed by source
+// and external id, so a second sighting updates the row instead of double-counting.
+Schedule::command('suppliers:pull-invoices --days=7')
+    ->dailyAt('04:10')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+Schedule::command('suppliers:sync --supplier=reloadly')
+    ->cron('50 */3 * * *')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Keybin runs less often on purpose. Its catalogue is the largest by far and
+// Cloudflare sits in front of the API rate-limiting bursts, so this connector is
+// deliberately the gentlest of the set.
+Schedule::command('suppliers:sync --supplier=keybin')
+    ->cron('5 */6 * * *')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Classify anything that arrived without a storefront category.
+//
+// New products are classified as they are imported, so this only ever picks up
+// stragglers: rows created before a rule existed, or an import that failed partway.
+// Without it an unclassified product is simply invisible to the shop, which looks
+// like missing stock rather than missing data.
+Schedule::command('catalog:classify')
+    ->dailyAt('03:10')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Carry supplier price and stock changes out to the live listings.
+//
+// Offset from the catalogue syncs rather than chasing them, so it reads costs that
+// have settled rather than ones mid-import. Only listings that actually moved are
+// pushed, so the cost of this is proportional to what we sell, not what we hold.
+Schedule::command('listings:refresh')
+    ->cron('45 */4 * * *')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Release pre-orders the day they launch. Runs early so a title is on general sale
+// before anyone is awake to look for it.
+Schedule::command('preorders:release')
+    ->dailyAt('00:15')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// DV Gold expiry, daily. Points that have run out of time must stop being counted:
+// a balance that includes them sends a customer to checkout expecting a discount that
+// is not there.
+Schedule::command('loyalty:expire')
+    ->dailyAt('02:20')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Housekeeping. Sync entries accumulate continuously, so they are trimmed nightly
+// at a quiet hour. Failures are kept for ninety days because they are what anyone
+// actually goes back for; successes for fourteen.
+Schedule::command('sync-logs:prune')
+    ->dailyAt('03:40')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+/*
+| Still to add:
+|
+|   Schedule::command('suppliers:sync --supplier=codeswholesale')->cron('20 *\/6 * * *');
+|
+| CodesWholesale is left out until it connects: its sandbox has no client
+| registered and its live account is currently blocked at their end.
+|
+| Brolexy was removed from scope at the client's request on 6 Aug.
+*/
