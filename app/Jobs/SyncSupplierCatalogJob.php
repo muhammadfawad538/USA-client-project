@@ -427,8 +427,14 @@ class SyncSupplierCatalogJob implements ShouldQueue
                 'publisher'           => $product->publisher,
                 'release_date'        => $product->releaseDate ? substr($product->releaseDate, 0, 10) : null,
                 'is_preorder'         => $product->isPreorder,
-                'brand_slug'          => $product->brand ?: null,
-                'brand_name'          => $product->brand ?: $product->publisher,
+                /*
+                 * A card states its own brand even when the supplier does not send
+                 * one, so it is read from the name. A game's brand is its publisher,
+                 * which is left blank rather than guessed: "Risk of Rain 2 Steam Key"
+                 * is not a Steam product, it is a game delivered through Steam.
+                 */
+                'brand_slug'          => $product->brand ?: StoreCategory::brandFrom($product->name, $storeCategory),
+                'brand_name'          => $product->brand ?: ($product->publisher ?: StoreCategory::brandFrom($product->name, $storeCategory)),
                 'platform'            => $product->platform,
                 'region_code'         => $product->region,
                 'product_type'        => $product->productType,

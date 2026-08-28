@@ -88,6 +88,75 @@ final class StoreCategory
     }
 
     /**
+     * The brand a product's own name states, when the supplier gives none.
+     *
+     * Keybin sends a publisher for some products and nothing for others, so the
+     * dashboard showed a dash for ten thousand rows and the client asked about it.
+     * For a card the brand is not a guess: "Steam Gift Card 10 EUR" is Steam and
+     * says so. Only brands we already know are matched, so nothing is invented.
+     *
+     * Cards only, and that restriction is the whole point. "Steam Gift Card" is
+     * Steam credit, so Steam is the brand. "Risk of Rain 2 Steam Key" is a game
+     * that happens to be delivered through Steam, and calling its brand Steam
+     * would be wrong. A game's brand is its publisher, which the supplier either
+     * states or does not.
+     *
+     * Longest match wins, or "google play" would be found as "google".
+     */
+    public static function brandFrom(?string $name, ?string $storeCategory = null): ?string
+    {
+        $cardLike = in_array($storeCategory, [
+            self::GIFT_CARDS,
+            self::GAMING_GIFT_CARDS,
+            self::PAYMENT_CARDS,
+            self::TELECOMMUNICATIONS,
+        ], true);
+
+        if (! $cardLike) {
+            return null;
+        }
+
+        $haystack = strtolower(trim((string) $name));
+
+        if ($haystack === '') {
+            return null;
+        }
+
+        $known = array_unique(array_merge(
+            self::GAMING_BRANDS,
+            self::PAYMENT_BRANDS,
+            self::SOFTWARE_BRANDS,
+            array_values((array) config('storefront.gift_card_brands', [])),
+        ));
+
+        usort($known, fn ($a, $b) => strlen($b) <=> strlen($a));
+
+        foreach ($known as $brand) {
+            $brand = strtolower(trim((string) $brand));
+
+            if ($brand !== '' && str_contains($haystack, $brand)) {
+                return $brand;
+            }
+        }
+
+        /*
+         * Not a brand we know, so read the supplier's own naming instead.
+         *
+         * Cards are named brand first: "Media Markt Gift Card 50 EUR - GERMANY",
+         * "DoorDash Gift Card 50 USD", "BITSA CARD 25 EUR". Taking what comes before
+         * the card wording, or before the amount, gets the brand without inventing
+         * one. Safe here only because this method already refuses everything that is
+         * not a card.
+         */
+        $lead = preg_split('/\b(gift ?card|game ?card|e-?gift|voucher|top ?up|card)\b|\d/', $haystack, 2)[0] ?? '';
+        $lead = trim(preg_replace('/[^a-z0-9&.\s-]+/', ' ', $lead));
+        $lead = trim(preg_replace('/\s+/', ' ', $lead), " -.");
+
+        // Two characters is not a brand, and a whole sentence is not one either.
+        return (strlen($lead) >= 3 && str_word_count($lead) <= 5) ? $lead : null;
+    }
+
+    /**
      * Whether this is a game rather than an application, despite the brand match.
      *
      * "Windows" is in the software brand list because Windows is software, but

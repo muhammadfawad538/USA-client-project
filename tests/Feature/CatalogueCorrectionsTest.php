@@ -77,6 +77,59 @@ class CatalogueCorrectionsTest extends TestCase
         ];
     }
 
+    // ------------------------------------------------------------ brand names
+
+    /**
+     * A card states its own brand, so the dashboard should not show a dash.
+     *
+     * Suppliers send a brand for some products and nothing for others, which left
+     * around ten thousand rows blank and the client asked about it.
+     */
+    #[DataProvider('cardsThatNameTheirBrand')]
+    public function test_a_card_takes_the_brand_from_its_name(string $name, string $category, string $expected): void
+    {
+        $this->assertSame($expected, StoreCategory::brandFrom($name, $category));
+    }
+
+    public static function cardsThatNameTheirBrand(): array
+    {
+        return [
+            'steam credit' => ['Steam Gift Card 10 EUR - Steam Key - Europe', StoreCategory::GAMING_GIFT_CARDS, 'steam'],
+            'xbox'         => ['Xbox Live GOLD Subscription Card 3 Months', StoreCategory::GAMING_GIFT_CARDS, 'xbox'],
+            'playstation'  => ['PlayStation Network Gift Card 100 USD - PSN', StoreCategory::GAMING_GIFT_CARDS, 'playstation'],
+            'amazon'       => ['Amazon.co.uk 100 GBP', StoreCategory::GIFT_CARDS, 'amazon'],
+            'longest wins' => ['Google Play Gift Card 25 CHF', StoreCategory::GIFT_CARDS, 'google play'],
+
+            // Brands we do not keep a list of. Suppliers name a card brand first,
+            // so what comes before the card wording is the brand.
+            'unlisted brand'  => ['DoorDash Gift Card 50 USD - DoorDash Key', StoreCategory::GIFT_CARDS, 'doordash'],
+            'two word brand'  => ['Media Markt Gift Card 50 EUR - GERMANY', StoreCategory::GIFT_CARDS, 'media markt'],
+            'three word brand'=> ['Talk Home Mobile Gift Card 20 GBP', StoreCategory::GIFT_CARDS, 'talk home mobile'],
+            'card not gift'   => ['BITSA CARD 25 EUR - Bitsa Key - EUROPE', StoreCategory::PAYMENT_CARDS, 'bitsa'],
+        ];
+    }
+
+    /**
+     * A game is never given the brand of the store it is delivered through.
+     *
+     * "Risk of Rain 2 Steam Key" is not a Steam product. A game's brand is its
+     * publisher, and if the supplier does not say, blank is the honest answer.
+     */
+    #[DataProvider('gamesThatMustNotTakeAStoreName')]
+    public function test_a_game_never_takes_its_store_as_a_brand(string $name, string $category): void
+    {
+        $this->assertNull(StoreCategory::brandFrom($name, $category));
+    }
+
+    public static function gamesThatMustNotTakeAStoreName(): array
+    {
+        return [
+            'steam delivery'    => ['Risk of Rain 2 Steam Key GLOBAL', StoreCategory::GAME_KEYS],
+            'rockstar delivery' => ['Red Dead Redemption 2 (PC) - Rockstar Key', StoreCategory::GAME_KEYS],
+            'software'          => ['Microsoft Office 2021 Professional', StoreCategory::SOFTWARE],
+        ];
+    }
+
     // --------------------------------------------------- software versus games
 
     /**
