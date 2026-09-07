@@ -23,6 +23,31 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Storefront languages
+    |--------------------------------------------------------------------------
+    |
+    | The popular-languages list for the header language selector. Keyed by the
+    | locale code used for both the session value and the translation file in
+    | lang/{code}.json. 'native' is what that language calls itself, which is
+    | what a shopper who does not read English is looking for in the list.
+    |
+    */
+
+    'locales' => [
+        'en' => ['label' => 'English', 'native' => 'English', 'rtl' => false],
+        'es' => ['label' => 'Spanish', 'native' => 'Español', 'rtl' => false],
+        'fr' => ['label' => 'French', 'native' => 'Français', 'rtl' => false],
+        'de' => ['label' => 'German', 'native' => 'Deutsch', 'rtl' => false],
+        'ar' => ['label' => 'Arabic', 'native' => 'العربية', 'rtl' => true],
+        'zh' => ['label' => 'Chinese', 'native' => '中文', 'rtl' => false],
+        'pt' => ['label' => 'Portuguese', 'native' => 'Português', 'rtl' => false],
+        'it' => ['label' => 'Italian', 'native' => 'Italiano', 'rtl' => false],
+        'ja' => ['label' => 'Japanese', 'native' => '日本語', 'rtl' => false],
+        'ru' => ['label' => 'Russian', 'native' => 'Русский', 'rtl' => false],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Gift card brands sold on the storefront
     |--------------------------------------------------------------------------
     |
@@ -159,6 +184,26 @@ return [
      */
     'banner' => [
         'seconds_per_slide' => (int) env('STOREFRONT_BANNER_SECONDS', 8),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Homepage hero media
+    |--------------------------------------------------------------------------
+    |
+    | The cover-art collage next to the hero headline. `images` lets an operator
+    | pin specific artwork (a promo campaign, say) without a deploy; left empty,
+    | the homepage falls back to real cover art from the game keys currently
+    | featured there — actual supplier-provided product imagery already shown
+    | elsewhere on the site, rather than third-party platform logos or artwork
+    | this project has no rights to ship.
+    |
+    */
+
+    'hero' => [
+        'media_enabled' => true,
+        'media_limit'   => 5,
+        'images'        => [],
     ],
 
 ];

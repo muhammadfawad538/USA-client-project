@@ -341,10 +341,26 @@ class SyncSupplierCatalogJob implements ShouldQueue
         // The walk is done. Nothing to hand over, so the supplier is free again.
         $this->releaseAndStartNext($marker);
 
-        $retired = $walkedFromStart ? $this->retireOffersOutsideRun($runId) : 0;
+        /*
+         * A walk that saw nothing at all is not evidence the catalogue is empty — it
+         * is indistinguishable, from here, from a connector whose HTTP call failed
+         * outright. attempt() swallows that failure into null, and getCatalog() reads
+         * null the same as "no more pages", so a Cloudflare block or a dropped auth
+         * token looks exactly like a walk that finished having genuinely found
+         * nothing. That mistake retired every offer this supplier had — not once but
+         * several times across Keybin, Reloadly, Relograde and Zendit — because
+         * "finished, saw zero" was treated the same as "finished, walked the whole
+         * catalogue". A walk that imported nothing is required to leave stock alone;
+         * only one that actually saw at least one product may retire what it did not.
+         */
+        $sawAnything = ($importedBefore + $stats['total']) > 0;
+
+        $retired = ($walkedFromStart && $sawAnything) ? $this->retireOffersOutsideRun($runId) : 0;
 
         if (! $walkedFromStart) {
             Log::info("[SYNC] {$this->supplierKey} finished a walk that began partway through; nothing retired, since it never saw the earlier pages.");
+        } elseif (! $sawAnything) {
+            Log::warning("[SYNC] {$this->supplierKey} finished a walk that saw zero products; nothing retired, since that is far more likely a failed request than an empty catalogue.");
         }
 
         $this->finishLog(
@@ -379,7 +395,18 @@ class SyncSupplierCatalogJob implements ShouldQueue
      */
     private function upsert(SupplierProductData $product, CurrencyConverter $fx, array &$stats, string $runId): ?int
     {
-        $brand = $product->brand ?: $product->name;
+        $storeCategory = StoreCategory::classify($product);
+
+        /*
+         * A card's identity is its brand, so two suppliers naming the same brand
+         * differently ("Roblox" vs "Roblox Card") must still collide on the same
+         * unified_key. StoreCategory::brandFrom() reads the canonical brand off the
+         * title against the known-brand list rather than trusting each supplier's
+         * own free-text brand field. It only recognises card-like categories, so a
+         * game or piece of software falls straight through to the supplier's brand
+         * (or name) exactly as before.
+         */
+        $brand = StoreCategory::brandFrom($product->name, $storeCategory) ?: ($product->brand ?: $product->name);
 
         if (trim($brand) === '' || trim($product->supplierSku) === '') {
             $stats['skipped']++;
@@ -390,7 +417,6 @@ class SyncSupplierCatalogJob implements ShouldQueue
         // One catalogue row per real product. Two suppliers offering the same item
         // resolve to the same unified_key and therefore the same row; each gets its
         // own offer below.
-        $storeCategory = StoreCategory::classify($product);
         [$visibility, $visibilityNote] = StoreCategory::storefrontVisibility($storeCategory, $product->region, $product->brand ?: $product->name);
 
         $catalogProduct = Product::firstOrCreate(
@@ -415,7 +441,11 @@ class SyncSupplierCatalogJob implements ShouldQueue
                 // Slug must be unique and is generated from the name when absent,
                 // so it is left to the model rather than set from a supplier SKU
                 // that only means something to one supplier.
-                'name'                => $product->name,
+                //
+                // Some suppliers send a bare brand name with the amount only in
+                // the face-value columns below, never in the title itself — a
+                // shopper reading "Roblox" has no idea which card that is.
+                'name'                => Product::withDenomination($product->name, $product->faceValue, $product->faceValueCurrency),
                 // Imagery and copy for the storefront. Only what the supplier actually
                 // sent: a product without them still sells, it just shows as text.
                 'image_url'           => $product->imageUrl,
@@ -445,6 +475,13 @@ class SyncSupplierCatalogJob implements ShouldQueue
                 // locked is catalogued with the reason it cannot be listed rather
                 // than being silently dropped or quietly sold.
                 'store_category'        => $storeCategory,
+                // Vault Finder's Platform/Type facets — see ProductTagger for why
+                // this can't just read the `platform` column directly.
+                'tags'                  => \App\Services\Catalog\ProductTagger::tagsForAttributes(
+                    $product->platform,
+                    Product::withDenomination($product->name, $product->faceValue, $product->faceValueCurrency),
+                    $storeCategory
+                ),
                 // Storefront only. Nothing here restricts a marketplace listing —
                 // the client was explicit on 24 Aug that G2G, G2A and Eneba carry
                 // whatever we choose to sell there.
@@ -452,6 +489,11 @@ class SyncSupplierCatalogJob implements ShouldQueue
                 'storefront_note'       => $visibilityNote,
                 'face_value_amount'   => $product->faceValue,
                 'face_value_currency' => $product->faceValueCurrency,
+                // A range card's floor and ceiling — null/null/false for the
+                // ordinary fixed-value product, which is every card until Reloadly.
+                'face_value_min'      => $product->faceValueMin,
+                'face_value_max'      => $product->faceValueMax,
+                'is_selectable_value' => $product->isSelectableValue,
                 'price_amount'        => $product->costPrice,
                 'price_currency'      => $product->currency,
                 'is_stocked'          => $product->inStock,
@@ -509,6 +551,28 @@ class SyncSupplierCatalogJob implements ShouldQueue
                     // Where it came from, which is what says whether it meets the
                     // 4K brief or is a supplier thumbnail to be replaced later.
                     'media_source' => \App\Services\Catalog\MediaRequirements::SOURCE_SUPPLIER,
+                ])->saveQuietly();
+            }
+
+            /*
+             * The same backfill, for a range card's ceiling.
+             *
+             * A product row created before this column was populated — every
+             * Reloadly RANGE card imported before today — would otherwise carry its
+             * floor price forever and never pick up the real range, however many
+             * times it re-syncs, for the same reason the media above needed this.
+             */
+            if ($product->isSelectableValue && $catalogProduct->face_value_max === null) {
+                $catalogProduct->forceFill([
+                    'face_value_min'      => $product->faceValueMin,
+                    'face_value_max'      => $product->faceValueMax,
+                    'is_selectable_value' => true,
+                ])->saveQuietly();
+            }
+
+            if ($catalogProduct->tags === null) {
+                $catalogProduct->forceFill([
+                    'tags' => \App\Services\Catalog\ProductTagger::tagsFor($catalogProduct),
                 ])->saveQuietly();
             }
 

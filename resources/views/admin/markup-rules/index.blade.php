@@ -41,6 +41,10 @@
                             <span class="text-muted">Negative tier
                                 <strong class="text-dark">{{ $pricingSettings['negative_policy'] }}</strong>
                             </span>
+                            <span class="text-muted">Minimum listing price
+                                <strong
+                                    class="text-dark">{{ number_format($pricingSettings['minimum_retail_price'], 2) }}</strong>
+                            </span>
                         </div>
                     </div>
 

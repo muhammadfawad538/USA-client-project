@@ -3,6 +3,7 @@
 namespace App\Services\Storefront;
 
 use App\Models\Product;
+use App\Services\Catalog\ProductTagger;
 use App\Services\Catalog\StoreCategory;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
@@ -63,14 +64,45 @@ class StorefrontCatalog
             ->with(['supplierOffers' => fn ($offers) => $offers->routable()]);
     }
 
-    /** One category's products, newest first, for a visitor in this region. */
-    public function inCategory(string $category, ?string $region, int $perPage = 24): LengthAwarePaginator
+    /**
+     * One category's products, for a visitor in this region, narrowed by the
+     * category page's own filter toolbar. Filters stack, same as the picker.
+     */
+    public function inCategory(string $category, ?string $region, array $filters = [], int $perPage = 24): LengthAwarePaginator
     {
+        $term = trim((string) ($filters['q'] ?? ''));
+
+        $ceiling = isset($filters['under']) && $filters['under'] !== '' ? (float) $filters['under'] : null;
+        $costCeiling = $ceiling !== null && $ceiling > 0 ? $this->costCeilingFor($ceiling) : null;
+
         return $this->visibleTo($region)
             ->where('store_category', $category)
+            ->when($term !== '', fn (Builder $q) => $q->where(function (Builder $inner) use ($term) {
+                $inner->where('name', 'like', '%'.$term.'%')
+                    ->orWhere('brand_name', 'like', '%'.$term.'%')
+                    ->orWhere('publisher', 'like', '%'.$term.'%');
+            }))
+            ->when(! empty($filters['platform']), fn (Builder $q) => $q->where('platform', $filters['platform']))
+            ->when(! empty($filters['region']), fn (Builder $q) => $q->where('region_code', $filters['region']))
+            ->when($costCeiling !== null, fn (Builder $q) => $q->where('price_amount', '<=', $costCeiling))
             ->orderBy('name')
             ->paginate($perPage)
             ->withQueryString();
+    }
+
+    /**
+     * Turns a sell-price ceiling into the supplier-cost ceiling the query can
+     * actually filter on, dividing back out the highest markup in use. Shared
+     * with the budget shelf's own ceiling logic (see budget() below) — kept as
+     * a separate method there since that page also needs the real-price guard
+     * this one does not.
+     */
+    private function costCeilingFor(float $ceiling): float
+    {
+        $highestMarkup = (float) (\App\Models\MarkupRule::max('markup_percentage') ?: 0);
+        $highestMarkup = max($highestMarkup, 20.0);
+
+        return $ceiling / (1 + ($highestMarkup / 100));
     }
 
     /** A keyword search across everything the visitor may see. */
@@ -185,16 +217,22 @@ class StorefrontCatalog
     /**
      * Recently released titles.
      *
-     * Ordered by release date where a supplier gave one, and by when we first saw the
-     * product where they did not — which is the honest fallback: a product that
-     * appeared in the catalogue this week is new to the shop whether or not anyone
-     * told us when it launched.
+     * Filtered to this calendar year's release_date and ordered by it, descending.
+     *
+     * Not by when a sync first saw the row: that used created_at as a stand-in for
+     * "new" whenever a supplier gave no release date, which put an old title newly
+     * imported this week ahead of an actual current-year release. A shopper on this
+     * page wants what launched this year, not what the catalogue happened to pick up
+     * recently — so a product with no stated release_date, or one from an earlier
+     * year, does not belong here at all rather than being guessed into place.
      */
     public function newReleases(?string $region, int $perPage = 24): LengthAwarePaginator
     {
         return $this->visibleTo($region)
+            ->whereNotNull('release_date')
+            ->whereYear('release_date', now()->year)
             ->reorder()
-            ->orderByRaw('coalesce(release_date, date(created_at)) desc')
+            ->orderByDesc('release_date')
             ->paginate($perPage)
             ->withQueryString();
     }
@@ -219,9 +257,87 @@ class StorefrontCatalog
             ->when(! empty($filters['category']), fn (Builder $q) => $q->where('store_category', $filters['category']))
             ->when(! empty($filters['platform']), fn (Builder $q) => $q->where('platform', $filters['platform']))
             ->when(! empty($filters['region']), fn (Builder $q) => $q->where('region_code', $filters['region']))
+            // The Vault Finder banner's own facets — see ProductTagger. Distinct
+            // from the `platform` filter above, which reads the raw supplier
+            // column and misses ~90% of the catalogue that never sent one.
+            ->when(! empty($filters['tag_platform']), fn (Builder $q) => $q->where('tags->platform', $filters['tag_platform']))
+            ->when(! empty($filters['tag_type']), fn (Builder $q) => $q->where('tags->type', $filters['tag_type']))
+            ->when(! empty($filters['price_range']), function (Builder $q) use ($filters) {
+                [$min, $max] = $this->priceRangeToCostBounds($filters['price_range']);
+
+                $q->when($min !== null, fn (Builder $q) => $q->where('price_amount', '>=', $min))
+                    ->when($max !== null, fn (Builder $q) => $q->where('price_amount', '<', $max));
+            })
             ->orderBy('name')
             ->paginate($perPage)
             ->withQueryString();
+    }
+
+    /**
+     * The three named price bands the Vault Finder banner offers, converted from
+     * a sell-price band to the supplier-cost bounds the query can filter on —
+     * same technique as costCeilingFor(), divided out by the highest markup in
+     * use so the band stays generous rather than cutting off early.
+     *
+     * @return array{0: ?float, 1: ?float} [min, max) in supplier cost, either end nullable
+     */
+    private function priceRangeToCostBounds(string $band): array
+    {
+        $highestMarkup = (float) (\App\Models\MarkupRule::max('markup_percentage') ?: 0);
+        $highestMarkup = max($highestMarkup, 20.0);
+        $divisor = 1 + ($highestMarkup / 100);
+
+        return match ($band) {
+            'under_10' => [null, 10 / $divisor],
+            '10_50'    => [10 / $divisor, 50 / $divisor],
+            '50_plus'  => [50 / $divisor, null],
+            default    => [null, null],
+        };
+    }
+
+    /**
+     * Live option counts for the Vault Finder banner's three dropdowns, for this
+     * visitor's region. Small, targeted counts rather than one grouped query per
+     * facet: there are at most five platforms, four types and three price bands,
+     * so this is a dozen cheap indexed counts rather than a materially cheaper
+     * grouped one — and it keeps each facet's counting logic (JSON tag vs. cost
+     * band) next to the filter it mirrors in pick() above.
+     *
+     * @return array{platforms: array<string, array{label: string, count: int}>, types: array<string, array{label: string, count: int}>, price_ranges: array<string, array{label: string, count: int}>}
+     */
+    public function vaultFinderFacets(?string $region): array
+    {
+        $base = fn () => $this->visibleTo($region)->reorder();
+
+        $platforms = collect(ProductTagger::platformLabels())->map(
+            fn (string $label, string $tag) => [
+                'label' => $label,
+                'count' => $base()->where('tags->platform', $tag)->count(),
+            ]
+        )->all();
+
+        $types = collect(ProductTagger::typeLabels())->map(
+            fn (string $label, string $tag) => [
+                'label' => $label,
+                'count' => $base()->where('tags->type', $tag)->count(),
+            ]
+        )->all();
+
+        $priceRangeLabels = ['under_10' => 'Under $10', '10_50' => '$10 - $50', '50_plus' => '$50+'];
+
+        $priceRanges = collect($priceRangeLabels)->map(function (string $label, string $band) use ($base) {
+            [$min, $max] = $this->priceRangeToCostBounds($band);
+
+            return [
+                'label' => $label,
+                'count' => $base()
+                    ->when($min !== null, fn (Builder $q) => $q->where('price_amount', '>=', $min))
+                    ->when($max !== null, fn (Builder $q) => $q->where('price_amount', '<', $max))
+                    ->count(),
+            ];
+        })->all();
+
+        return ['platforms' => $platforms, 'types' => $types, 'price_ranges' => $priceRanges];
     }
 
     /**
@@ -272,11 +388,12 @@ class StorefrontCatalog
             ->withQueryString();
     }
 
-    /** Platforms the shop actually has stock on, for the picker. */
-    public function availablePlatforms(?string $region): array
+    /** Platforms the shop actually has stock on, for the picker, or one category's toolbar. */
+    public function availablePlatforms(?string $region, ?string $category = null): array
     {
         return $this->visibleTo($region)
             ->reorder()
+            ->when($category !== null, fn (Builder $q) => $q->where('store_category', $category))
             ->whereNotNull('platform')
             ->distinct()
             ->orderBy('platform')
@@ -289,6 +406,16 @@ class StorefrontCatalog
     {
         return $this->visibleTo($region)
             ->inRandomOrder()
+            ->limit($limit)
+            ->get();
+    }
+
+    /** A short preview row for one category's home page section. */
+    public function categoryPreview(string $category, ?string $region, int $limit = 6)
+    {
+        return $this->visibleTo($region)
+            ->where('store_category', $category)
+            ->orderBy('name')
             ->limit($limit)
             ->get();
     }

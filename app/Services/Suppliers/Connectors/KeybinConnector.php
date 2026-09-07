@@ -161,7 +161,16 @@ class KeybinConnector extends AbstractSupplierConnector
     {
         $type = strtolower((string) ($product['type'] ?? 'key'));
 
-        return in_array($type, ['key', 'giftcard', 'gift_card'], true);
+        /*
+         * Configurable rather than hardcoded, per config('services.keybin.
+         * allowed_product_types') — that setting existed already but was never
+         * actually read here, which meant it could be edited with no effect. The
+         * default keeps every type this connector has ever actually seen qualify
+         * ('key', 'giftcard', 'gift_card') plus the two the config previously
+         * declared alone ('cd_key', 'pin'), so widening the config cannot narrow
+         * what already imports.
+         */
+        return in_array($type, $this->config('allowed_product_types', ['key', 'giftcard', 'gift_card']), true);
     }
 
     /**

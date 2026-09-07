@@ -56,6 +56,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'preview'  => \App\Http\Middleware\HidesUnannouncedModules::class,
             'datatable' => \App\Http\Middleware\EnsureDataTablePaging::class,
             'check2fa' => \App\Http\Middleware\Check2FA::class,
+            'storefront.locale' => \App\Http\Middleware\SetLocale::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

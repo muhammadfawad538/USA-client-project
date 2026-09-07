@@ -321,7 +321,7 @@ return [
         'min_merchant_rating'   => (float) env('KEYBIN_MIN_MERCHANT_RATING', 4.5),
         'min_merchant_orders'   => (int) env('KEYBIN_MIN_MERCHANT_ORDERS', 100),
         'max_bad_keys_percent'  => (float) env('KEYBIN_MAX_BAD_KEYS_PERCENT', 2),
-        'allowed_product_types' => ['cd_key', 'pin'],
+        'allowed_product_types' => ['key', 'giftcard', 'gift_card', 'cd_key', 'pin'],
 
         /*
          * Keybin has no separate sandbox host. These specific products settle with

@@ -37,9 +37,22 @@
 
 body {
   margin: 0;
+  /* Ambient brand glow: purple and gold radial washes near the top, middle and
+     bottom of the page. Vertical positions are percentages of body's own
+     rendered height rather than fixed pixel offsets on purpose — a fixed
+     offset (the previous version of this) only appears once a page scrolls
+     past that pixel mark, so anything shorter than ~1400px (most of the
+     storefront outside the long product grids) never reached the lower glows
+     and read as flat black. Percentages scale to whatever height the page
+     actually is, short or long, so every template gets top/middle/bottom
+     coverage from the same three rules. Opacity is kept to 0.15–0.25 across
+     all four layers so the glow stays atmosphere behind cards and copy, never
+     competing with them. */
   background:
-    radial-gradient(1100px 600px at 12% -10%, rgba(101, 23, 168, 0.55), transparent 60%),
-    radial-gradient(900px 500px at 92% 0%, rgba(179, 122, 8, 0.18), transparent 55%),
+    radial-gradient(1100px 600px at 12% 0%, rgba(101, 23, 168, 0.25), transparent 60%),
+    radial-gradient(900px 500px at 92% 4%, rgba(179, 122, 8, 0.18), transparent 55%),
+    radial-gradient(900px 520px at 6% 50%, rgba(159, 60, 255, 0.2), transparent 60%),
+    radial-gradient(850px 480px at 96% 94%, rgba(241, 199, 74, 0.16), transparent 58%),
     var(--dv-black);
   color: var(--dv-text);
   font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
@@ -84,44 +97,74 @@ a { color: inherit; text-decoration: none; }
 
 /* ------------------------------------------------------------------ header */
 
-.dv-header {
-  border-bottom: 1px solid var(--dv-border);
-  background: rgba(5, 5, 5, 0.72);
-  backdrop-filter: blur(10px);
+/* This is the sticky container itself (the <header> tag), not a wrapper
+   around it: a `position: sticky` element only stays pinned for as long as
+   its own parent box is still on screen. Nesting it one level down inside a
+   near-content-height header — the previous structure — gave the sticky
+   element a containing block barely taller than itself, so it scrolled away
+   again almost immediately. .dv-subbar now lives above this in the markup,
+   as its own top-level block, so it is not part of that containing block at
+   all and simply scrolls off normally. */
+.dv-header-sticky {
   position: sticky;
   top: 0;
-  z-index: 10;
+  z-index: 50;
+  background-color: #0d0d0d;
+  border-bottom: 1px solid var(--dv-border);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
 }
 
 .dv-header-inner {
   display: flex;
-  align-items: center;
-  gap: 24px;
+  flex-direction: column;
+  gap: 12px;
   padding-top: 14px;
   padding-bottom: 14px;
+}
+
+/* Logo, search and account links — the row search now leads. */
+.dv-header-top {
+  display: flex;
+  align-items: center;
+  gap: 20px;
   flex-wrap: wrap;
 }
 
-.dv-logo { display: inline-flex; align-items: center; gap: 10px; }
+.dv-logo { display: inline-flex; align-items: center; gap: 10px; flex: none; }
 
 .dv-logo-mark {
   display: inline-grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
+  /* ~25% larger than the original 38px, per the client's "increase the size a
+     bit" feedback — enough presence to notice, not so large it crowds the nav
+     row beneath it. */
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
   background: linear-gradient(140deg, var(--dv-gold-bright), var(--dv-gold));
-  color: var(--dv-purple-shadow);
+  /* --dv-purple, the same rich purple the region/currency selectors are filled
+     with (see `select { background-color: var(--dv-purple) }` below) — not
+     --dv-purple-bright, which reads as a light, washed-out pastel against the
+     gold and doesn't match those badges. This is the site's actual accent, not
+     an approximation of it. */
+  color: var(--dv-purple);
   font-weight: 800;
+  font-size: 1.2rem;
   letter-spacing: 0.5px;
 }
 
-.dv-logo-text { font-weight: 700; letter-spacing: 0.3px; }
+.dv-logo-text {
+  color: var(--dv-text);
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  /* ~22px — sized against the 48px .dv-logo-mark badge next to it (.dv-logo's
+     own align-items: center keeps them level), not picked in isolation. */
+  font-size: 1.35rem;
+}
 
 .dv-nav {
   display: flex;
   gap: 6px;
-  flex: 1;
   flex-wrap: wrap;
 }
 
@@ -147,27 +190,71 @@ a { color: inherit; text-decoration: none; }
   background: rgba(179, 122, 8, 0.14);
 }
 
-.dv-search { display: flex; gap: 6px; }
+/* Sign in is the account CTA, so it gets a filled pill instead of the plain
+   text-link treatment the other nav items use — it needs to read as a button. */
+.dv-signin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 18px;
+  border-radius: 999px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--dv-text);
+  background: rgba(101, 23, 168, 0.4);
+  border: 1px solid rgba(159, 60, 255, 0.5);
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dv-signin-btn:hover,
+.dv-signin-btn:focus-visible {
+  border-color: var(--dv-gold-pale);
+  box-shadow: 0 0 0 2px rgba(241, 199, 74, 0.25);
+  outline: none;
+}
+
+.dv-signin-btn svg { flex: none; }
+
+/* The primary search bar. Given the lead spot in the top row, so it takes the
+   space freed up by moving the category nav to its own row underneath. */
+/* The pill shape lives on the wrapper, not the input, so the input and the
+   button can butt flush against each other and still read as one seamless
+   pill — overflow: hidden clips both children to the wrapper's own rounded
+   corners rather than needing the button's radius hand-matched to it. */
+.dv-search {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 260px;
+  max-width: 420px;
+  border: 1px solid var(--dv-border);
+  border-radius: 999px;
+  overflow: hidden;
+}
 
 .dv-search input {
   background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--dv-border);
-  border-radius: 999px;
-  padding: 8px 14px;
+  border: none;
+  padding: 13px 18px;
   color: var(--dv-text);
-  min-width: 190px;
+  font-size: 1rem;
+  width: 100%;
+  min-width: 0;
 }
 
 .dv-search input::placeholder { color: var(--dv-text-muted); }
 
-.dv-search button {
+/* Flush to the pill's own right edge — no gap, no margin, no radius of its
+   own; the wrapper's overflow: hidden is what rounds this corner to match. */
+.dv-search-submit {
+  display: inline-grid;
+  place-items: center;
+  width: 46px;
+  flex: none;
   border: none;
-  border-radius: 999px;
-  padding: 8px 16px;
-  font-weight: 600;
   cursor: pointer;
   background: linear-gradient(140deg, var(--dv-gold-bright), var(--dv-gold));
-  color: var(--dv-purple-shadow);
+  /* Matches the "DV" logo mark's purple exactly — see .dv-logo-mark above. */
+  color: var(--dv-purple);
 }
 
 /* ----------------------------------------------------------------- subbar */
@@ -191,12 +278,62 @@ a { color: inherit; text-decoration: none; }
 .dv-chooser-right { margin-left: auto; }
 .dv-chooser label { color: var(--dv-text-muted); }
 
-.dv-chooser select {
-  background: rgba(255, 255, 255, 0.06);
+/* Every dropdown across the shop, brand purple with a gold hover/focus ring.
+   `color-scheme: dark` is what actually fixes the native option popup a
+   browser renders for a <select> — that popup ignores the element's own
+   background, and defaults to a white one otherwise; this tells the browser
+   to draw its own controls (including that popup, and its scrollbar in
+   Firefox) in dark mode instead. The explicit `option` background/color
+   below is the same fix for browsers that need it stated directly rather
+   than inferred from color-scheme. */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  color-scheme: dark;
+  scrollbar-color: var(--dv-gold-pale) var(--dv-purple-shadow);
+  background-color: var(--dv-purple);
   border: 1px solid var(--dv-border);
   color: var(--dv-text);
   border-radius: 8px;
-  padding: 5px 9px;
+  padding: 6px 10px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+select:hover,
+select:focus-visible {
+  border-color: var(--dv-gold-pale);
+  box-shadow: 0 0 0 2px rgba(241, 199, 74, 0.25);
+  outline: none;
+}
+
+select option {
+  background-color: var(--dv-purple-shadow);
+  color: var(--dv-text);
+}
+
+/* No fixed or minimum width was actually set on these anywhere — a native
+   <select> already shrinks to its own content — but making that explicit
+   stops it depending on browser default behaviour, so "Belize" stays tight
+   and "Central African Republic" still gets the room it needs. */
+.dv-chooser select {
+  width: auto;
+  min-width: 0;
+  padding: 7px 18px;
+  font-weight: 600;
+  border-radius: 999px;
+  background-color: rgba(101, 23, 168, 0.4);
+  border-color: rgba(159, 60, 255, 0.5);
+}
+
+/* .dv-chooser select's own border-color above matches select:hover's
+   specificity and comes later in the file, so without this it silently wins
+   even while hovered/focused — the pill never showed its gold ring. */
+.dv-chooser select:hover,
+.dv-chooser select:focus-visible {
+  border-color: var(--dv-gold-pale);
+  box-shadow: 0 0 0 2px rgba(241, 199, 74, 0.25);
+  outline: none;
 }
 
 .dv-region-note { color: var(--dv-text-muted); }
@@ -212,8 +349,32 @@ a { color: inherit; text-decoration: none; }
 /* -------------------------------------------------------------------- hero */
 
 .dv-hero {
+  position: relative;
   padding: 62px 0 46px;
   border-bottom: 1px solid var(--dv-border);
+  /* Clips the glow below to the hero's own box, so it can be sized generously
+     for a soft edge without ever pushing the page wider than the viewport. */
+  overflow: hidden;
+}
+
+/* A layered purple-and-gold glow behind the hero copy. A pseudo-element rather
+   than another body-level gradient so it stays anchored to the hero specifically,
+   whatever else is above it on a given page. */
+.dv-hero::before {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(38% 55% at 22% 30%, rgba(159, 60, 255, 0.25), transparent 70%),
+    radial-gradient(32% 50% at 82% 15%, rgba(241, 199, 74, 0.18), transparent 72%);
+  filter: blur(60px);
+}
+
+.dv-hero > .dv-container {
+  position: relative;
+  z-index: 1;
 }
 
 .dv-hero-title {
@@ -233,6 +394,124 @@ a { color: inherit; text-decoration: none; }
   font-size: 1.03rem;
 }
 
+/* Headline left, cover-art collage right. Copy keeps its own max-width so a
+   wide viewport doesn't stretch the text past a comfortable line length just
+   because the media column is empty. */
+.dv-hero-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 48px;
+}
+
+.dv-hero-copy { flex: 1 1 380px; max-width: 560px; }
+
+/* Fixed width rather than flex-grow, and pinned to the right with its own
+   margin: a flexible column here is what let the cluster's left edge drift
+   toward the headline as the copy column shrank. Fixed and right-anchored,
+   the gap above is a floor the cards can never close. */
+.dv-hero-media {
+  position: relative;
+  flex: 0 0 auto;
+  width: 360px;
+  height: 170px;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* A large, two-tone glow behind the collage — purple and gold, the same pair
+   the rest of the brand pairs everywhere else — sized well past the tiles
+   themselves so there is no bare dark gap around the cluster. */
+.dv-hero-media::before {
+  content: "";
+  position: absolute;
+  inset: -45%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(55% 55% at 42% 45%, rgba(159, 60, 255, 0.4), transparent 70%),
+    radial-gradient(45% 45% at 68% 55%, rgba(241, 199, 74, 0.22), transparent 72%);
+  filter: blur(55px);
+}
+
+.dv-hero-media-tile {
+  --ty: 0px;
+  --rot: 0deg;
+  --sc: 1;
+  position: relative;
+  display: block;
+  flex: none;
+  cursor: pointer;
+  /* A fixed pixel size rather than a percentage of the column now that the
+     column itself is a fixed width — scaled down again here so five cards
+     sit as a neat, self-contained accent on the right rather than a large
+     cluster competing with the (now two-line) headline. */
+  width: 100px;
+  aspect-ratio: 3 / 4;
+  border-radius: 12px;
+  overflow: hidden;
+  background: linear-gradient(150deg, var(--dv-purple-shadow), #150826);
+  box-shadow:
+    0 0 0 1px rgba(241, 199, 74, 0.45),
+    0 0 26px -6px rgba(176, 92, 255, 0.55),
+    0 20px 34px -14px rgba(0, 0, 0, 0.65);
+  transform: translateY(var(--ty)) rotate(var(--rot)) scale(var(--sc));
+  animation: dv-hero-tile-float 5.5s ease-in-out infinite;
+  animation-delay: var(--float-delay, 0s);
+  transition: transform 0.25s ease, box-shadow 0.25s ease, z-index 0s;
+}
+
+.dv-hero-media-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* A fan of exactly five, centred on the third tile as the forward, largest
+   focal point, symmetric rotation falling off to either side. Heavy overlap
+   by design at this smaller size — the point is a compact fanned hand of
+   cards, not five separated thumbnails — kept inside its fixed-width column
+   rather than spreading toward the copy next to it. */
+.dv-hero-media-tile:nth-child(1) { --ty: 18px; --rot: -14deg; --sc: 0.86; z-index: 1; --float-delay: 0s; }
+.dv-hero-media-tile:nth-child(2) { --ty: -4px; --rot: -6deg; --sc: 0.95; z-index: 2; margin-left: -36px; --float-delay: 0.5s; }
+.dv-hero-media-tile:nth-child(3) { --ty: -14px; --rot: 0deg; --sc: 1.04; z-index: 4; margin-left: -36px; --float-delay: 1s; }
+.dv-hero-media-tile:nth-child(4) { --ty: -4px; --rot: 6deg; --sc: 0.95; z-index: 3; margin-left: -36px; --float-delay: 1.5s; }
+.dv-hero-media-tile:nth-child(5) { --ty: 18px; --rot: 14deg; --sc: 0.86; z-index: 1; margin-left: -36px; --float-delay: 2s; }
+
+/* Lifts, straightens and steps to the front on hover — a deliberate "picked
+   up out of the pile" gesture rather than a plain zoom. Paused rather than
+   cancelled, so it resumes the same drifting cycle on mouse-out instead of
+   snapping back. */
+.dv-hero-media-tile:hover,
+.dv-hero-media-tile:focus-visible {
+  transform: translateY(calc(var(--ty) - 16px)) rotate(0deg) scale(calc(var(--sc) + 0.08));
+  z-index: 10;
+  animation-play-state: paused;
+  box-shadow:
+    0 0 0 1.5px var(--dv-gold-pale),
+    0 0 34px -4px rgba(176, 92, 255, 0.75),
+    0 24px 40px -14px rgba(0, 0, 0, 0.7);
+}
+
+@keyframes dv-hero-tile-float {
+  0%, 100% { transform: translateY(var(--ty)) rotate(var(--rot)) scale(var(--sc)); }
+  50% { transform: translateY(calc(var(--ty) - 10px)) rotate(var(--rot)) scale(var(--sc)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-hero-media-tile { animation: none; transition: none; }
+}
+
+/* The media column is a bonus, not the point of the hero — dropped below
+   ~860px rather than squeezed into a column too narrow for box art. */
+@media (max-width: 860px) {
+  .dv-hero-inner { flex-direction: column; align-items: flex-start; }
+  .dv-hero-media { display: none; }
+}
+
 /* ---------------------------------------------------------------- sections */
 
 /* Longhand on purpose. The shorthand also set left and right to zero, and
@@ -245,6 +524,41 @@ a { color: inherit; text-decoration: none; }
   font-size: 1.18rem;
   margin: 0 0 18px;
   letter-spacing: 0.2px;
+}
+
+.dv-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.dv-section-head .dv-section-title { margin-bottom: 0; }
+
+.dv-view-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--dv-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--dv-gold-pale);
+  text-decoration: none;
+  font-size: 0.85rem;
+  font-weight: 600;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.dv-view-all::after { content: "\2192"; }
+
+.dv-view-all:hover,
+.dv-view-all:focus-visible {
+  background: rgba(179, 122, 8, 0.18);
+  border-color: var(--dv-gold-pale);
+  transform: translateX(2px);
 }
 
 .dv-page-title { font-size: 1.7rem; margin: 0 0 8px; }
@@ -273,9 +587,25 @@ a { color: inherit; text-decoration: none; }
 /* ------------------------------------------------------------- categories */
 
 .dv-category-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: 14px;
+}
+
+/* A quiet gold-and-purple wash behind the featured category tiles — sits
+   underneath the grid (z-index below the tiles), so it adds depth without
+   ever sitting on top of a tile's own text or border. */
+.dv-category-grid::before {
+  content: "";
+  position: absolute;
+  inset: -12% -6%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(45% 70% at 15% 40%, rgba(241, 199, 74, 0.16), transparent 70%),
+    radial-gradient(40% 65% at 85% 60%, rgba(159, 60, 255, 0.2), transparent 70%);
+  filter: blur(50px);
 }
 
 .dv-category-tile {
@@ -297,6 +627,128 @@ a { color: inherit; text-decoration: none; }
 
 .dv-category-name { font-weight: 650; }
 .dv-category-count { color: var(--dv-text-muted); font-size: 0.8rem; }
+
+/* The Vault Finder banner, the page's closing prompt right above the footer.
+   A deliberately louder, "storefront hero" treatment — diagonal purple-to-
+   gold-tinted gradient, a soft glow accent bottom-right — rather than the
+   flat card used elsewhere, so it reads as a premium closing feature rather
+   than one more shelf. */
+.dv-vault-finder {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 32px;
+  border-radius: 20px;
+  background: linear-gradient(120deg, var(--dv-purple-shadow) 0%, #171018 55%, rgba(74, 10, 117, 0.8) 100%);
+  border: 1px solid rgba(159, 60, 255, 0.3);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+  margin-bottom: 12px;
+}
+
+.dv-vault-finder-glow {
+  position: absolute;
+  right: -60px;
+  bottom: -60px;
+  width: 260px;
+  height: 260px;
+  border-radius: 50%;
+  background: rgba(241, 199, 74, 0.12);
+  filter: blur(70px);
+  pointer-events: none;
+}
+
+.dv-vault-finder-head { position: relative; max-width: 620px; }
+
+.dv-vault-finder-title {
+  margin: 0 0 8px;
+  font-size: 1.6rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: linear-gradient(90deg, #ffffff 0%, var(--dv-gold-pale) 55%, var(--dv-gold-bright) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dv-vault-finder-note {
+  color: var(--dv-text-muted);
+  font-size: 0.92rem;
+  margin: 0;
+}
+
+.dv-vault-finder-form {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr) auto;
+  gap: 14px;
+  align-items: end;
+}
+
+.dv-vault-finder-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dv-vault-finder-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dv-gold-pale);
+}
+
+.dv-vault-finder-form input[type="search"],
+.dv-vault-finder-form select {
+  width: 100%;
+  background: rgba(5, 5, 5, 0.8);
+  border: 1px solid rgba(159, 60, 255, 0.4);
+  border-radius: 12px;
+  padding: 12px 14px;
+  color: var(--dv-text-muted);
+  transition: border-color 0.15s ease;
+}
+
+.dv-vault-finder-form input[type="search"]:focus,
+.dv-vault-finder-form select:focus-visible {
+  border-color: var(--dv-gold-bright);
+  outline: none;
+}
+
+.dv-vault-finder-submit {
+  border: none;
+  border-radius: 12px;
+  padding: 13px 26px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  background: linear-gradient(90deg, var(--dv-gold-bright), var(--dv-gold));
+  color: var(--dv-purple-shadow);
+  box-shadow: 0 8px 20px rgba(241, 199, 74, 0.2);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dv-vault-finder-submit:hover,
+.dv-vault-finder-submit:focus-visible {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(241, 199, 74, 0.3);
+}
+
+@media (max-width: 900px) {
+  .dv-vault-finder-form { grid-template-columns: repeat(2, 1fr); }
+  .dv-vault-finder-submit { grid-column: 1 / -1; }
+}
+
+@media (max-width: 560px) {
+  .dv-vault-finder { padding: 22px; }
+  .dv-vault-finder-form { grid-template-columns: 1fr; }
+}
 
 /* ---------------------------------------------------------------- products */
 
@@ -480,14 +932,21 @@ a { color: inherit; text-decoration: none; }
   background: rgba(42, 0, 62, 0.4);
 }
 
-.dv-footer-inner {
-  display: flex;
-  justify-content: space-between;
-  gap: 20px;
-  flex-wrap: wrap;
+.dv-footer-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr 1.2fr;
+  gap: 28px;
 }
 
-.dv-footer-brand { margin: 0; font-weight: 700; }
+@media (max-width: 860px) {
+  .dv-footer-grid { grid-template-columns: 1fr 1fr; }
+}
+
+@media (max-width: 540px) {
+  .dv-footer-grid { grid-template-columns: 1fr; }
+}
+
+.dv-footer-brand { margin: 0; font-weight: 700; color: #fff; }
 
 .dv-footer-tagline {
   margin: 2px 0 0;
@@ -496,10 +955,45 @@ a { color: inherit; text-decoration: none; }
 }
 
 .dv-footer-note {
-  margin: 0;
-  max-width: 46ch;
+  margin: 10px 0 0;
+  max-width: 40ch;
   color: var(--dv-text-muted);
   font-size: 0.84rem;
+}
+
+.dv-footer-col-title {
+  margin: 0 0 10px;
+  color: #fff;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.dv-footer-col-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dv-footer-col-links a {
+  font-size: 0.85rem;
+  color: var(--dv-text-muted);
+}
+
+.dv-footer-col-links a:hover { color: var(--dv-gold-pale); }
+
+.dv-footer-legal-card {
+  border: 1px solid rgba(159, 60, 255, 0.25);
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: rgba(159, 60, 255, 0.06);
+}
+
+.dv-footer-bottom {
+  margin-top: 26px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(159, 60, 255, 0.16);
 }
 
 /* ------------------------------------------------------- region signalling
@@ -530,6 +1024,13 @@ a { color: inherit; text-decoration: none; }
   background: rgba(159, 60, 255, 0.16);
   border: 1px solid rgba(159, 60, 255, 0.4);
   color: var(--dv-purple-glow);
+}
+
+.dv-badge-outofstock {
+  background: rgba(255, 107, 107, 0.12);
+  border: 1px solid rgba(255, 107, 107, 0.4);
+  color: #ff8f8f;
+  align-self: auto;
 }
 
 .dv-card-platform {
@@ -625,13 +1126,23 @@ a { color: inherit; text-decoration: none; }
   .dv-card-media { transition: none; }
 }
 
-/* Over the lettered tile, which is always there underneath. */
+/*
+ * Over the lettered tile, which is always there underneath.
+ *
+ * `cover` rather than `contain`: portrait box art (the tall, narrow cover a
+ * game key ships with) used to sit letterboxed inside this landscape frame,
+ * leaving dead purple bands down both sides. Filling the frame crops the
+ * edges instead, which reads as a normal product thumbnail rather than a
+ * picture floating in empty space — the same trade every storefront with
+ * mixed portrait and landscape artwork makes.
+ */
 .dv-card-media img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
+  object-position: center;
   display: block;
   background: linear-gradient(150deg, var(--dv-purple-shadow), #150826);
 }
@@ -658,7 +1169,10 @@ a { color: inherit; text-decoration: none; }
 .dv-product-hero img {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  /* Same reasoning as the card cover: fills the frame instead of letterboxing
+     portrait box art with dead space on both sides. */
+  object-fit: cover;
+  object-position: center;
   display: block;
 }
 
@@ -677,6 +1191,56 @@ a { color: inherit; text-decoration: none; }
   text-decoration: underline;
 }
 
+.dv-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.dv-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(159, 60, 255, 0.4);
+  background: rgba(101, 23, 168, 0.25);
+  color: var(--dv-text);
+  text-decoration: none;
+  font-size: 0.8rem;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.dv-filter-chip:hover,
+.dv-filter-chip:focus-visible {
+  border-color: var(--dv-gold-pale);
+  background: rgba(179, 122, 8, 0.16);
+}
+
+.dv-filter-chip span { color: var(--dv-gold-pale); font-weight: 700; }
+
+.dv-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 9px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--dv-border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--dv-text-muted);
+  text-decoration: none;
+  font-size: 0.85rem;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.dv-filter-clear:hover,
+.dv-filter-clear:focus-visible {
+  color: var(--dv-gold-pale);
+  border-color: var(--dv-gold-pale);
+  background: rgba(179, 122, 8, 0.1);
+}
+
 .dv-detail-list {
   white-space: pre-wrap;
   font-family: inherit;
@@ -691,18 +1255,41 @@ a { color: inherit; text-decoration: none; }
 
 .dv-gallery {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
   margin-bottom: 8px;
 }
 
 .dv-gallery img {
   width: 100%;
-  aspect-ratio: 16 / 10;
+  /* Gameplay screenshots are landscape already, close to 16:9 as supplied —
+     contain keeps the whole shot visible rather than cropping it for a
+     thumbnail, unlike the portrait-prone cover art on cards and the hero. */
+  aspect-ratio: 16 / 9;
   object-fit: contain;
   border-radius: 10px;
   border: 1px solid var(--dv-border);
   background: var(--dv-purple-shadow);
+}
+
+/* The trailer embed, framed the same as the gallery images next to it —
+   same radius, border and shadow-toned background — so it reads as part of
+   the same set of media rather than a foreign widget dropped on the page. */
+.dv-trailer {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  border: 1px solid var(--dv-border);
+  background: var(--dv-purple-shadow);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.dv-trailer iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
 }
 
 /* ------------------------------------------------------------ basket & forms */
@@ -715,7 +1302,12 @@ a { color: inherit; text-decoration: none; }
   white-space: nowrap;
 }
 
-.dv-account-nav { display: flex; gap: 6px; }
+/* Pinned to the row's right edge regardless of how much room the search bar
+   actually fills — without this, shrinking .dv-search's max-width just left
+   free space trailing after these links instead of before them, since a flex
+   row with no grow/auto-margin on anything after the search bar packs
+   everything to the start. */
+.dv-account-nav { display: flex; gap: 6px; margin-left: auto; }
 
 .dv-narrow { max-width: 560px; }
 
@@ -849,6 +1441,12 @@ a { color: inherit; text-decoration: none; }
   font-size: 0.92rem;
 }
 
+/* The rule above is shared with .dv-form textarea, which keeps its own
+   translucent background — only the select gets the brand-purple one. */
+select.dv-select {
+  background-color: var(--dv-purple);
+}
+
 .dv-ticket-line { grid-template-columns: 1fr auto; }
 
 .dv-thread { display: flex; flex-direction: column; gap: 10px; margin-bottom: 26px; }
@@ -948,11 +1546,8 @@ a { color: inherit; text-decoration: none; }
 }
 
 .dv-picker select {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid var(--dv-border);
   border-radius: 999px;
   padding: 9px 13px;
-  color: var(--dv-text);
 }
 
 .dv-picker button {
@@ -968,22 +1563,19 @@ a { color: inherit; text-decoration: none; }
 
 /* -------------------------------------------------------------- the menu */
 
-/* Off desktop this wrapper does not exist as far as layout is concerned, so the
-   header above the breakpoint is unchanged by its being here. */
-.dv-header-menu { display: contents; }
+/* The category nav row. Search and the account links live in .dv-header-top
+   above and stay visible at every width; only this row collapses on mobile. */
+.dv-header-menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 
 .dv-menu-toggle,
 .dv-menu-button { display: none; }
 
 @media (max-width: 900px) {
-  .dv-header-inner {
-    /* Wrapping, so the panel below can take a row of its own. It was nowrap, which
-       squeezed the open menu into the logo's row and pushed it off the screen. */
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
   .dv-logo { flex: none; }
 
   /* Focusable, so the button works from the keyboard, but never drawn. */
@@ -1022,35 +1614,27 @@ a { color: inherit; text-decoration: none; }
     outline-offset: 2px;
   }
 
+  /* Search and the account links stay visible; only the category/nav row
+     hides behind the toggle. .dv-header-top holds the checkbox, so :has()
+     reaches across to its sibling rather than the old adjacent-sibling chain. */
   .dv-header-menu {
     display: none;
-    order: 3;
     width: 100%;
-    flex-basis: 100%;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-    padding-bottom: 14px;
-  }
-
-  .dv-menu-toggle:checked + .dv-menu-button + .dv-header-menu { display: flex; }
-
-  .dv-nav,
-  .dv-account-nav {
     flex-direction: column;
     align-items: stretch;
     gap: 2px;
+    padding-bottom: 14px;
   }
 
-  .dv-account-nav {
-    border-top: 1px solid var(--dv-border);
-    padding-top: 10px;
-  }
+  .dv-header-top:has(.dv-menu-toggle:checked) + .dv-header-menu { display: flex; }
+
+  .dv-nav { flex-direction: column; align-items: stretch; gap: 2px; }
 
   .dv-nav-link { padding: 10px 12px; font-size: 0.95rem; }
 
-  .dv-search { width: 100%; }
-  .dv-search input { flex: 1; min-width: 0; }
+  .dv-account-nav { flex-wrap: wrap; }
+
+  .dv-search { flex-basis: 100%; max-width: none; order: 10; }
 
   /* The region and currency controls stack rather than crushing together. */
   .dv-subbar-inner {
@@ -1140,26 +1724,28 @@ a { color: inherit; text-decoration: none; }
   font-weight: 600;
 }
 
-/* ------------------------------------------------- footer links and forms */
+/* ------------------------------------------------------------ footer forms */
 
-.dv-footer-links {
-  padding-top: 16px;
-  margin-top: 16px;
-  border-top: 1px solid rgba(159, 60, 255, 0.16);
-}
-
-.dv-footer-links nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 18px;
-}
-
-.dv-footer-links a {
-  font-size: 0.85rem;
+.dv-footer-legal-company {
+  margin: 0 0 4px;
   color: var(--dv-text-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
 }
 
-.dv-footer-links a:hover { color: var(--dv-gold-pale); }
+.dv-footer-legal-detail {
+  margin: 0 0 2px;
+  color: var(--dv-text-muted);
+  font-size: 0.78rem;
+  opacity: 0.85;
+}
+
+.dv-footer-copyright {
+  margin: 10px 0 0;
+  color: var(--dv-text-muted);
+  font-size: 0.76rem;
+  opacity: 0.7;
+}
 
 /* A column narrow enough to read comfortably. */
 .dv-narrow { max-width: 640px; }
@@ -1397,4 +1983,108 @@ a { color: inherit; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   .dv-banner-slide { transition: none; }
   .dv-banner-dot { transition: none; }
+}
+
+/* Floating mascot. Fixed to the viewport, not the page, so it stays put
+   through scrolling; the outer box is unclickable so it never steals a tap
+   over the content beneath it, and only the avatar/close button opt back in. */
+.dv-mascot {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 50;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.dv-mascot-bubble {
+  pointer-events: auto;
+  max-width: 220px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--dv-purple-shadow);
+  border: 1px solid rgba(241, 199, 74, 0.35);
+  color: var(--dv-text);
+  font-size: 0.85rem;
+  line-height: 1.35;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.dv-mascot-avatar-wrap {
+  position: relative;
+  pointer-events: auto;
+}
+
+.dv-mascot-avatar {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  border: none;
+  padding: 0;
+  background: rgba(101, 23, 168, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 0 0 2px rgba(241, 199, 74, 0.35), 0 8px 24px rgba(0, 0, 0, 0.4);
+  animation: dv-mascot-float 3.5s ease-in-out infinite;
+}
+
+.dv-mascot-avatar:hover,
+.dv-mascot-avatar:focus-visible {
+  box-shadow: 0 0 0 3px rgba(241, 199, 74, 0.6), 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+.dv-mascot-close {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(241, 199, 74, 0.4);
+  background: var(--dv-purple-shadow);
+  color: var(--dv-text);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.dv-mascot-close:hover,
+.dv-mascot-close:focus-visible {
+  transform: scale(1.1);
+  background: #3a0f14;
+  border-color: #ff6b6b;
+  color: #ff8f8f;
+}
+
+.dv-mascot-hidden {
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 0.3s ease, transform 0.3s ease;
+  pointer-events: none;
+}
+
+@keyframes dv-mascot-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-mascot-avatar { animation: none; }
+}
+
+@media (max-width: 480px) {
+  .dv-mascot { right: 12px; bottom: 12px; }
+  .dv-mascot-bubble { display: none; }
+  .dv-mascot-avatar { width: 46px; height: 46px; }
+  .dv-mascot-avatar svg { width: 32px; height: 32px; }
 }

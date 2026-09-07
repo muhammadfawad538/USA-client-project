@@ -3,6 +3,8 @@
 namespace App\Services\Storefront;
 
 use App\Services\CurrencyConverter;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 
 /**
@@ -23,8 +25,35 @@ class StorefrontVisitor
 {
     private const REGION_KEY   = 'storefront.region';
     private const CURRENCY_KEY = 'storefront.currency';
+    private const LOCALE_KEY   = 'storefront.locale';
 
-    public function __construct(private readonly CurrencyConverter $fx) {}
+    /**
+     * A coarse guess from the country subtag in a browser's Accept-Language header
+     * to the currency that country trades in. Only the storefront's largest markets
+     * are worth guessing at; anything unmapped — or without a live rate — falls back
+     * to the retail currency rather than inventing one. This never touches region:
+     * the client's rule there is chosen, not guessed, because a wrong region guess
+     * can show a customer a key that will not redeem where they live. A currency
+     * guess only changes how a price is displayed, so it carries none of that risk.
+     */
+    private const LOCALE_CURRENCIES = [
+        'US' => 'USD', 'GB' => 'GBP', 'CA' => 'CAD', 'AU' => 'AUD', 'NZ' => 'NZD',
+        'DE' => 'EUR', 'FR' => 'EUR', 'ES' => 'EUR', 'IT' => 'EUR', 'NL' => 'EUR',
+        'IE' => 'EUR', 'PT' => 'EUR', 'BE' => 'EUR', 'AT' => 'EUR', 'FI' => 'EUR',
+        'GR' => 'EUR', 'PL' => 'PLN', 'SE' => 'SEK', 'NO' => 'NOK', 'DK' => 'DKK',
+        'CH' => 'CHF', 'CZ' => 'CZK', 'HU' => 'HUF', 'RO' => 'RON', 'TR' => 'TRY',
+        'RU' => 'RUB', 'UA' => 'UAH', 'IN' => 'INR', 'PK' => 'PKR', 'BD' => 'BDT',
+        'CN' => 'CNY', 'JP' => 'JPY', 'KR' => 'KRW', 'HK' => 'HKD', 'SG' => 'SGD',
+        'MY' => 'MYR', 'TH' => 'THB', 'PH' => 'PHP', 'ID' => 'IDR', 'VN' => 'VND',
+        'AE' => 'AED', 'SA' => 'SAR', 'IL' => 'ILS', 'ZA' => 'ZAR', 'NG' => 'NGN',
+        'EG' => 'EGP', 'BR' => 'BRL', 'MX' => 'MXN', 'AR' => 'ARS', 'CL' => 'CLP',
+        'CO' => 'COP',
+    ];
+
+    public function __construct(
+        private readonly CurrencyConverter $fx,
+        private readonly Request $request,
+    ) {}
 
     /** The region this visitor is shopping from, or null for the global catalogue. */
     public function region(): ?string
@@ -53,9 +82,45 @@ class StorefrontVisitor
     {
         $currency = Session::get(self::CURRENCY_KEY);
 
-        return is_string($currency) && $currency !== ''
-            ? strtoupper($currency)
-            : $this->retailCurrency();
+        if (is_string($currency) && $currency !== '') {
+            return strtoupper($currency);
+        }
+
+        return $this->detectCurrency() ?? $this->retailCurrency();
+    }
+
+    /**
+     * A first-visit default for a shopper who has never chosen a currency here.
+     *
+     * A signed-in customer's own stored preference (set from whatever they were
+     * seeing when they registered — see AccountController) wins over a locale
+     * guess. Either is only used when we hold a real rate for it; an unknown or
+     * unmapped currency falls through to the retail default rather than guessing.
+     */
+    private function detectCurrency(): ?string
+    {
+        $customer = Auth::guard('customer')->user();
+
+        if ($customer && $customer->currency && $this->fx->knows($customer->currency)) {
+            return strtoupper($customer->currency);
+        }
+
+        $guessed = $this->currencyFromAcceptLanguage();
+
+        return $guessed && $this->fx->knows($guessed) ? $guessed : null;
+    }
+
+    private function currencyFromAcceptLanguage(): ?string
+    {
+        $header = (string) $this->request->header('Accept-Language', '');
+
+        // The browser's top preference; "en-GB" carries a country subtag, "en"
+        // alone does not and is left unmapped rather than guessed at.
+        $primary = strtolower(trim(explode(',', $header)[0] ?? ''));
+        $parts   = preg_split('/[-_]/', $primary) ?: [];
+        $country = strtoupper($parts[1] ?? '');
+
+        return self::LOCALE_CURRENCIES[$country] ?? null;
     }
 
     /**
@@ -92,5 +157,61 @@ class StorefrontVisitor
     public function isShowingRegionalStock(): bool
     {
         return $this->region() !== null;
+    }
+
+    /**
+     * The language the storefront is shown in.
+     *
+     * Chosen, same as currency: an unmapped language falls back to the app default
+     * rather than showing a page half in a language nobody selected.
+     */
+    public function locale(): string
+    {
+        $locale = Session::get(self::LOCALE_KEY);
+
+        if (is_string($locale) && array_key_exists($locale, $this->availableLocales())) {
+            return $locale;
+        }
+
+        return array_key_exists($this->guessLocale(), $this->availableLocales())
+            ? $this->guessLocale()
+            : config('app.locale', 'en');
+    }
+
+    /**
+     * Change the display language, but only to one the storefront actually offers.
+     */
+    public function setLocale(?string $locale): bool
+    {
+        $locale = $locale ? strtolower(trim($locale)) : null;
+
+        if (! $locale || ! array_key_exists($locale, $this->availableLocales())) {
+            return false;
+        }
+
+        Session::put(self::LOCALE_KEY, $locale);
+
+        return true;
+    }
+
+    /** @return array<string, array{label: string, native: string, rtl: bool}> */
+    public function availableLocales(): array
+    {
+        return (array) config('storefront.locales', []);
+    }
+
+    public function isRtl(): bool
+    {
+        return (bool) ($this->availableLocales()[$this->locale()]['rtl'] ?? false);
+    }
+
+    /** A first-visit guess from the browser, same reasoning as currency: cosmetic only. */
+    private function guessLocale(): string
+    {
+        $header  = (string) $this->request->header('Accept-Language', '');
+        $primary = strtolower(trim(explode(',', $header)[0] ?? ''));
+        $lang    = preg_split('/[-_]/', $primary)[0] ?? '';
+
+        return $lang !== '' ? $lang : config('app.locale', 'en');
     }
 }

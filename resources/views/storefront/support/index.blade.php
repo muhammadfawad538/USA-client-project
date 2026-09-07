@@ -1,14 +1,14 @@
 @extends('storefront.layout')
-@section('title', 'Support — DigVault')
+@section('title', __('Support — DigVault'))
 
 @section('content')
     <section class="dv-container dv-section dv-narrow">
-        <h1 class="dv-page-title">Support</h1>
+        <h1 class="dv-page-title">{{ __('Support') }}</h1>
 
-        <p><a class="dv-form-submit" href="{{ route('shop.support.create') }}">Open a ticket</a></p>
+        <p><a class="dv-form-submit" href="{{ route('shop.support.create') }}">{{ __('Open a ticket') }}</a></p>
 
         @if ($tickets->isEmpty())
-            <p class="dv-empty">No tickets yet. If something goes wrong with an order, open one and we will pick it up.</p>
+            <p class="dv-empty">{{ __('No tickets yet. If something goes wrong with an order, open one and we will pick it up.') }}</p>
         @else
             <div class="dv-basket">
                 @foreach ($tickets as $ticket)

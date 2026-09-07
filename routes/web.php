@@ -26,7 +26,7 @@ use Illuminate\Support\Facades\Route;
 |
 */
 
-Route::name('shop.')->group(function () {
+Route::name('shop.')->middleware('storefront.locale')->group(function () {
     Route::get('/', [CatalogueController::class, 'home'])->name('home');
     Route::get('/search', [CatalogueController::class, 'search'])->name('search');
 
@@ -49,6 +49,7 @@ Route::name('shop.')->group(function () {
 
     Route::post('/region', [CatalogueController::class, 'chooseRegion'])->name('region');
     Route::post('/currency', [CatalogueController::class, 'chooseCurrency'])->name('currency');
+    Route::post('/language', [CatalogueController::class, 'chooseLocale'])->name('locale');
 
     /*
      * Built, tested, and held back until the client has been walked through it.

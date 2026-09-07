@@ -54,10 +54,10 @@ class Preorder extends Model
     public function statusLabel(): string
     {
         return match ($this->status) {
-            self::STATUS_READY     => 'Released, ready to complete',
-            self::STATUS_FULFILLED => 'Delivered',
-            self::STATUS_CANCELLED => 'Cancelled',
-            default                => 'Reserved',
+            self::STATUS_READY     => __('Released, ready to complete'),
+            self::STATUS_FULFILLED => __('Delivered'),
+            self::STATUS_CANCELLED => __('Cancelled'),
+            default                => __('Reserved'),
         };
     }
 }

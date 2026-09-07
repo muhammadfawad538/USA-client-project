@@ -74,9 +74,9 @@ class SupportTicket extends Model
     public function statusLabel(): string
     {
         return match ($this->status) {
-            self::STATUS_WAITING  => 'Waiting on you',
-            self::STATUS_RESOLVED => 'Resolved',
-            default               => 'Open',
+            self::STATUS_WAITING  => __('Waiting on you'),
+            self::STATUS_RESOLVED => __('Resolved'),
+            default               => __('Open'),
         };
     }
 }

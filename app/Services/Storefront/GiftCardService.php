@@ -92,7 +92,7 @@ class GiftCardService
                 'balance'  => null,
                 'currency' => null,
                 'status'   => 'unknown',
-                'message'  => 'We could not find a card with that code.',
+                'message'  => __('We could not find a card with that code.'),
             ];
         }
 
@@ -102,7 +102,7 @@ class GiftCardService
                 'balance'  => (float) $card->balance,
                 'currency' => $card->currency,
                 'status'   => 'expired',
-                'message'  => 'This card expired on '.$card->expires_at->format('j M Y').'.',
+                'message'  => __('This card expired on :date.', ['date' => $card->expires_at->format('j M Y')]),
             ];
         }
 
@@ -112,8 +112,11 @@ class GiftCardService
             'currency' => $card->currency,
             'status'   => $card->status,
             'message'  => (float) $card->balance > 0
-                ? 'This card has '.number_format((float) $card->balance, 2).' '.$card->currency.' remaining.'
-                : 'This card has been fully spent.',
+                ? __('This card has :amount :currency remaining.', [
+                    'amount'   => number_format((float) $card->balance, 2),
+                    'currency' => $card->currency,
+                ])
+                : __('This card has been fully spent.'),
         ];
     }
 

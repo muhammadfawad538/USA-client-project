@@ -1,37 +1,36 @@
 @extends('storefront.layout')
-@section('title', 'Budget picks — DigVault')
-@section('description', 'The cheapest keys, cards and top-ups in the vault, cheapest first.')
+@section('title', __('Budget picks — DigVault'))
+@section('description', __('The cheapest keys, cards and top-ups in the vault, cheapest first.'))
 
 @section('content')
     <section class="dv-container dv-section">
-        <h1 class="dv-page-title">Stretch it further</h1>
+        <h1 class="dv-page-title">{{ __('Stretch it further') }}</h1>
         <p class="dv-page-note">
-            Everything in the vault, cheapest first. Set a ceiling and we will only show
-            what comes in under it.
+            {{ __('Everything in the vault, cheapest first. Set a ceiling and we will only show what comes in under it.') }}
         </p>
 
         {{-- Price ceilings. The amounts are in the shop's own currency, and the check
              below makes sure nothing shown breaks the promise in the heading. --}}
-        <div class="dv-bands" role="group" aria-label="Price ceiling">
+        <div class="dv-bands" role="group" aria-label="{{ __('Price ceiling') }}">
             <a href="{{ route('shop.budget', array_filter(['category' => $category])) }}"
-                class="dv-band {{ $under ? '' : 'is-on' }}">Any price</a>
+                class="dv-band {{ $under ? '' : 'is-on' }}">{{ __('Any price') }}</a>
 
             @foreach ($bands as $band)
                 <a href="{{ route('shop.budget', array_filter(['under' => $band, 'category' => $category])) }}"
                     class="dv-band {{ (string) $under === (string) $band ? 'is-on' : '' }}">
-                    Under {{ $band }}
+                    {{ __('Under :amount', ['amount' => $band]) }}
                 </a>
             @endforeach
         </div>
 
-        <div class="dv-bands dv-bands-quiet" role="group" aria-label="Category">
+        <div class="dv-bands dv-bands-quiet" role="group" aria-label="{{ __('Category') }}">
             <a href="{{ route('shop.budget', array_filter(['under' => $under])) }}"
-                class="dv-band {{ $category ? '' : 'is-on' }}">Everything</a>
+                class="dv-band {{ $category ? '' : 'is-on' }}">{{ __('Everything') }}</a>
 
             @foreach ($navCategories as $key => $definition)
                 @continue(($counts[$key] ?? 0) === 0)
                 <a href="{{ route('shop.budget', array_filter(['under' => $under, 'category' => $key])) }}"
-                    class="dv-band {{ $category === $key ? 'is-on' : '' }}">{{ $definition['label'] }}</a>
+                    class="dv-band {{ $category === $key ? 'is-on' : '' }}">{{ __($definition['label']) }}</a>
             @endforeach
         </div>
 
@@ -55,14 +54,14 @@
 
         @if ($shown->isEmpty())
             @include('storefront.partials.nothing-found', [
-                'title' => $under ? 'Nothing under '.$under.' here yet' : 'Nothing to show yet',
+                'title' => $under ? __('Nothing under :amount here yet', ['amount' => $under]) : __('Nothing to show yet'),
                 'body'  => $under
-                    ? 'Try lifting the ceiling a little, or a different category. Prices move as suppliers restock.'
-                    : 'Choose your country above and the shelves will fill up.',
+                    ? __('Try lifting the ceiling a little, or a different category. Prices move as suppliers restock.')
+                    : __('Choose your country above and the shelves will fill up.'),
             ])
         @else
             <p class="dv-result-count">
-                {{ $shown->count() }} shown, cheapest first
+                {{ __(':count shown, cheapest first', ['count' => $shown->count()]) }}
             </p>
 
             <div class="dv-product-grid">
