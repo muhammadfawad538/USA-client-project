@@ -15,7 +15,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class SupportTicketMessage extends Model
 {
-    protected $fillable = ['support_ticket_id', 'customer_id', 'user_id', 'body', 'is_internal'];
+    protected $fillable = ['support_ticket_id', 'customer_id', 'user_id', 'agent_name', 'body', 'is_internal'];
 
     protected $casts = ['is_internal' => 'boolean'];
 
@@ -30,6 +30,10 @@ class SupportTicketMessage extends Model
             return $this->relationLoaded('customer')
                 ? (string) $this->customer?->name
                 : (string) Customer::find($this->customer_id)?->name;
+        }
+
+        if ($this->agent_name) {
+            return $this->agent_name;
         }
 
         return $this->user_id ? (string) User::find($this->user_id)?->name : 'DigVault';

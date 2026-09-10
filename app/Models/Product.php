@@ -61,6 +61,7 @@ class Product extends Model
         'is_variable_product',
         'in_scope',
         'image_url',
+        'card_image_url',
         'gallery',
         'video_url',
         'description',
@@ -481,6 +482,19 @@ class Product extends Model
                 'The balance or content is applied to your account immediately.',
             ],
         };
+    }
+
+    /**
+     * The thumbnail for a grid/card, not the product page hero.
+     *
+     * `card_image_url` is only ever set by the supplier sync jobs (see
+     * ImageOrientation) when a landscape alternative to image_url was found
+     * in the product's gallery. Most products have none, so this falls back
+     * to the plain image_url — same image the product page hero uses.
+     */
+    public function getCardImageUrlAttribute(): ?string
+    {
+        return $this->attributes['card_image_url'] ?? $this->attributes['image_url'] ?? null;
     }
 
     public function brand(): BelongsTo

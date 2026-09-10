@@ -19,8 +19,12 @@
              without this the card showed a broken-image icon instead. --}}
         <span class="dv-card-fallback" aria-hidden="true">{{ strtoupper(mb_substr($cardName, 0, 1)) }}</span>
 
-        @if ($product->image_url)
-            <img src="{{ $product->image_url }}" alt="{{ $cardName }}" loading="lazy" decoding="async"
+        {{-- card_image_url prefers a landscape image from the product's gallery
+             (see ImageOrientation), falling back to the plain image_url when no
+             landscape alternative exists — most products, since it's set only
+             when the sync job actually found one. --}}
+        @if ($product->card_image_url)
+            <img src="{{ $product->card_image_url }}" alt="{{ $cardName }}" loading="lazy" decoding="async"
                 onerror="this.remove()">
         @endif
     </span>

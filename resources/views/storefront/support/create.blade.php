@@ -19,7 +19,7 @@
             <label for="category">{{ __('What is this about?') }}</label>
             <select id="category" name="category" class="dv-select">
                 @foreach ($categories as $value => $label)
-                    <option value="{{ $value }}" @selected(old('category') === $value)>{{ __($label) }}</option>
+                    <option value="{{ $value }}" @selected((old('category') ?? request('category')) === $value)>{{ __($label) }}</option>
                 @endforeach
             </select>
 

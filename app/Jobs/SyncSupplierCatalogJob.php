@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\SupplierProductOffer;
 use App\Models\SyncLog;
 use App\Models\Product;
+use App\Services\Catalog\ImageOrientation;
 use App\Services\Catalog\StoreCategory;
 use App\Services\AdminAlertService;
 use App\Services\CurrencyConverter;
@@ -419,6 +420,14 @@ class SyncSupplierCatalogJob implements ShouldQueue
         // own offer below.
         [$visibility, $visibilityNote] = StoreCategory::storefrontVisibility($storeCategory, $product->region, $product->brand ?: $product->name);
 
+        // Null when image_url itself is already landscape, or no landscape
+        // alternative exists in the gallery — the card partial falls back to
+        // image_url in that case, so there's nothing to store.
+        $cardImageUrl = ImageOrientation::firstLandscape(
+            array_filter([$product->imageUrl, ...$product->gallery])
+        );
+        $cardImageUrl = $cardImageUrl === $product->imageUrl ? null : $cardImageUrl;
+
         $catalogProduct = Product::firstOrCreate(
             [
                 /*
@@ -449,6 +458,7 @@ class SyncSupplierCatalogJob implements ShouldQueue
                 // Imagery and copy for the storefront. Only what the supplier actually
                 // sent: a product without them still sells, it just shows as text.
                 'image_url'           => $product->imageUrl,
+                'card_image_url'      => $cardImageUrl,
                 'gallery'             => $product->gallery ?: null,
                 'video_url'           => $product->videoUrl,
                 'description'         => $product->description,
@@ -537,14 +547,22 @@ class SyncSupplierCatalogJob implements ShouldQueue
 
         if (! $catalogProduct->wasRecentlyCreated && ! $catalogProduct->is_edited) {
             $media = array_filter([
-                'image_url'    => $product->imageUrl,
-                'gallery'      => $product->gallery ?: null,
-                'video_url'    => $product->videoUrl,
-                'description'  => $product->description,
-                'requirements' => $product->requirements,
-                'restrictions' => $product->restrictions,
-                'publisher'    => $product->publisher,
+                'image_url'       => $product->imageUrl,
+                'gallery'         => $product->gallery ?: null,
+                'video_url'       => $product->videoUrl,
+                'description'     => $product->description,
+                'requirements'    => $product->requirements,
+                'restrictions'    => $product->restrictions,
+                'publisher'       => $product->publisher,
             ], fn ($value, $field) => $value !== null && blank($catalogProduct->{$field}), ARRAY_FILTER_USE_BOTH);
+
+            // Checked against the raw column, not the card_image_url accessor: the
+            // accessor falls back to image_url whenever the column itself is blank,
+            // so blank($catalogProduct->card_image_url) would never be true once a
+            // product has any image_url at all, and this backfill would never run.
+            if ($cardImageUrl !== null && blank($catalogProduct->getRawOriginal('card_image_url'))) {
+                $media['card_image_url'] = $cardImageUrl;
+            }
 
             if ($media !== []) {
                 $catalogProduct->forceFill($media + [

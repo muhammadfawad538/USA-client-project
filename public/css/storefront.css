@@ -512,6 +512,284 @@ select option {
   .dv-hero-media { display: none; }
 }
 
+/* ----------------------------------------------------- secondary hero banner
+
+   Between the main hero and the category grid. Same gradient/glow/gold-ring
+   language as the hero and product cards elsewhere on this page, so it reads
+   as one more piece of this page rather than a bolted-on promo block.
+   -------------------------------------------------------------------------- */
+
+.dv-vault-banner-section { padding-top: 8px; }
+
+.dv-vault-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 40px;
+  overflow: hidden;
+  padding: 40px 44px;
+  border-radius: var(--dv-radius);
+  border: 1px solid var(--dv-border);
+  background: linear-gradient(135deg, var(--dv-purple-deep), var(--dv-purple-shadow) 65%, var(--dv-black));
+  box-shadow:
+    0 0 0 1px rgba(241, 199, 74, 0.18),
+    0 30px 60px -30px rgba(0, 0, 0, 0.7);
+}
+
+/* A soft two-tone wash behind everything, the same pairing the hero collage
+   glow uses, just calmer — this section is a promo strip, not the page's
+   main focal point. */
+.dv-vault-banner::before {
+  content: "";
+  position: absolute;
+  inset: -30%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(40% 60% at 15% 30%, rgba(159, 60, 255, 0.35), transparent 70%),
+    radial-gradient(35% 55% at 85% 70%, rgba(241, 199, 74, 0.16), transparent 72%);
+  filter: blur(60px);
+}
+
+.dv-vault-banner-copy {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 380px;
+  max-width: 520px;
+}
+
+.dv-vault-banner-eyebrow {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--dv-gold-pale);
+}
+
+.dv-vault-banner-title {
+  margin: 0 0 12px;
+  font-size: clamp(1.5rem, 3vw, 2.1rem);
+  font-weight: 800;
+  letter-spacing: -0.3px;
+  color: var(--dv-text);
+}
+
+.dv-vault-banner-text {
+  margin: 0 0 22px;
+  color: var(--dv-text-muted);
+  line-height: 1.6;
+}
+
+.dv-vault-banner-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 22px;
+  border-radius: 999px;
+  background: linear-gradient(140deg, var(--dv-gold-bright), var(--dv-gold));
+  color: var(--dv-purple-shadow);
+  font-weight: 750;
+  text-decoration: none;
+  box-shadow: 0 14px 30px -12px rgba(241, 199, 74, 0.45);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.dv-vault-banner-cta:hover,
+.dv-vault-banner-cta:focus-visible {
+  transform: translateY(-2px);
+  box-shadow: 0 18px 34px -12px rgba(241, 199, 74, 0.6);
+}
+
+.dv-vault-banner-cta svg { transition: transform 0.18s ease; }
+.dv-vault-banner-cta:hover svg { transform: translateX(3px); }
+
+/* ---- the vault showcase: a placeholder built to look finished on its own */
+
+.dv-vault-stage {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  width: 300px;
+  height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dv-vault-glow {
+  position: absolute;
+  inset: 10%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(241, 199, 74, 0.35), transparent 75%);
+  filter: blur(18px);
+  animation: dv-vault-pulse 3.2s ease-in-out infinite;
+}
+
+@keyframes dv-vault-pulse {
+  0%, 100% { opacity: 0.7; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+
+/* Positions the door in the stage; kept separate from .dv-vault-door itself
+   so a later swap-in (video/Lottie/3D canvas) only has to replace what's
+   inside this wrapper. */
+.dv-vault-mechanism {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+}
+
+/* The door: a metallic gold rim (bevelled via layered box-shadows) framing a
+   slowly turning wheel, standing in for a vault mechanism until a real 3D
+   render/Lottie replaces this whole stage. */
+.dv-vault-door {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  /* Read by .dv-vault-bolt's transform below, so the rivet ring shrinks with
+     the door at the smaller breakpoints instead of overshooting the rim. */
+  --dv-bolt-radius: 58px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  /* A brushed-metal ring rather than a flat purple disc: a conic sweep of
+     gold tones gives the rim itself some texture before the wheel and
+     sheen are even layered on top. */
+  background:
+    radial-gradient(circle at 35% 28%, var(--dv-surface-raised), var(--dv-purple-shadow) 72%),
+    conic-gradient(from 200deg, var(--dv-bronze), var(--dv-gold-bright), var(--dv-gold), var(--dv-gold-pale), var(--dv-bronze));
+  background-blend-mode: soft-light, normal;
+  box-shadow:
+    /* Bevelled edge: a bright highlight top-left, a dark shadow bottom-right. */
+    inset 2px 3px 4px rgba(255, 240, 200, 0.55),
+    inset -3px -4px 8px rgba(0, 0, 0, 0.6),
+    0 0 0 3px rgba(122, 82, 0, 0.9),
+    0 0 0 4px rgba(241, 199, 74, 0.5),
+    0 0 40px -6px rgba(176, 92, 255, 0.6);
+}
+
+/* Small raised rivets around the rim, evenly spaced via the inline
+   --dv-bolt-angle custom property set per @for iteration in the partial. */
+.dv-vault-bolt {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff3d4, var(--dv-gold-bright) 45%, var(--dv-bronze) 100%);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  transform: rotate(var(--dv-bolt-angle)) translate(var(--dv-bolt-radius)) rotate(calc(-1 * var(--dv-bolt-angle)));
+}
+
+/* A soft diagonal glare sweeping across the door on a slow loop, the way
+   light catches polished metal. */
+.dv-vault-door-sheen {
+  position: absolute;
+  inset: -20%;
+  z-index: 1;
+  background: linear-gradient(115deg, transparent 40%, rgba(255, 255, 255, 0.35) 50%, transparent 60%);
+  animation: dv-vault-sheen 5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes dv-vault-sheen {
+  0%, 100% { transform: translateX(-40%); opacity: 0; }
+  15% { opacity: 0.8; }
+  50% { transform: translateX(40%); opacity: 0; }
+}
+
+.dv-vault-wheel {
+  position: relative;
+  z-index: 2;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.55));
+  animation: dv-vault-spin 22s linear infinite;
+}
+
+@keyframes dv-vault-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Positioning layer for the floating cards, sized to the stage so each
+   card's top/left/right/bottom offsets below are relative to the stage
+   itself rather than to .dv-vault-mechanism's own (smaller) box. */
+.dv-vault-cards {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* Real cover art drifting out of the vault, each on its own float cycle —
+   the same float animation the hero collage tiles use, retimed per card.
+   A plain block, not the product-card partial: this is a small decorative
+   thumbnail, not a full price/stock card. */
+.dv-vault-card {
+  position: absolute;
+  display: block;
+  width: 64px;
+  height: 88px;
+  border-radius: 8px;
+  overflow: hidden;
+  pointer-events: auto;
+  background: linear-gradient(150deg, var(--dv-purple-shadow), #150826);
+  box-shadow:
+    0 0 0 1px rgba(241, 199, 74, 0.5),
+    0 14px 26px -10px rgba(0, 0, 0, 0.6);
+  animation: dv-vault-tile-float 5s ease-in-out infinite;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.dv-vault-card img {
+  width: 100%;
+  height: 100%;
+  /* Same reasoning as the product card cover: contain keeps the whole cover
+     (and any text/denomination near its edge) visible in this small frame. */
+  object-fit: contain;
+  display: block;
+}
+
+.dv-vault-card:hover {
+  transform: translateY(-6px) scale(1.06);
+  box-shadow:
+    0 0 0 1.5px var(--dv-gold-pale),
+    0 18px 30px -10px rgba(0, 0, 0, 0.7);
+}
+
+.dv-vault-card-1 { top: 6%; left: -6%; transform: rotate(-10deg); animation-delay: 0s; }
+.dv-vault-card-2 { top: 34%; right: -10%; transform: rotate(8deg); animation-delay: 0.8s; }
+.dv-vault-card-3 { bottom: 2%; left: 18%; transform: rotate(-4deg); animation-delay: 1.6s; }
+
+@keyframes dv-vault-tile-float {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dv-vault-glow,
+  .dv-vault-wheel,
+  .dv-vault-door-sheen,
+  .dv-vault-card { animation: none; }
+}
+
+@media (max-width: 860px) {
+  .dv-vault-banner { flex-direction: column; text-align: center; padding: 32px 26px; }
+  .dv-vault-banner-copy { max-width: none; }
+  .dv-vault-banner-cta { margin: 0 auto; }
+  .dv-vault-stage { width: 240px; height: 180px; }
+}
+
+@media (max-width: 480px) {
+  .dv-vault-stage { width: 200px; height: 160px; }
+  .dv-vault-door { width: 108px; height: 108px; --dv-bolt-radius: 47px; }
+  .dv-vault-wheel { width: 70px; height: 70px; }
+  .dv-vault-card { width: 46px; height: 64px; }
+}
+
 /* ---------------------------------------------------------------- sections */
 
 /* Longhand on purpose. The shorthand also set left and right to zero, and
@@ -934,7 +1212,7 @@ select option {
 
 .dv-footer-grid {
   display: grid;
-  grid-template-columns: 1.4fr 1fr 1fr 1.2fr;
+  grid-template-columns: 1.4fr 1fr 1fr 1fr 1.2fr;
   gap: 28px;
 }
 
@@ -1129,19 +1407,19 @@ select option {
 /*
  * Over the lettered tile, which is always there underneath.
  *
- * `cover` rather than `contain`: portrait box art (the tall, narrow cover a
- * game key ships with) used to sit letterboxed inside this landscape frame,
- * leaving dead purple bands down both sides. Filling the frame crops the
- * edges instead, which reads as a normal product thumbnail rather than a
- * picture floating in empty space — the same trade every storefront with
- * mixed portrait and landscape artwork makes.
+ * `contain`, not `cover`: a gift card cropped to fill this frame loses the
+ * denomination printed near its edge, and box art with logo/text close to
+ * the border gets cut off the same way — both reported by the client on the
+ * staging review. Portrait covers (a tall, narrow game-key cover) letterbox
+ * with dead purple bands down the sides as a result; that's the accepted
+ * trade here, since cropped-off text read as more broken than empty space.
  */
 .dv-card-media img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   object-position: center;
   display: block;
   background: linear-gradient(150deg, var(--dv-purple-shadow), #150826);
@@ -1169,9 +1447,10 @@ select option {
 .dv-product-hero img {
   width: 100%;
   height: 100%;
-  /* Same reasoning as the card cover: fills the frame instead of letterboxing
-     portrait box art with dead space on both sides. */
-  object-fit: cover;
+  /* Same reasoning as the card cover above: contain keeps the full art and
+     any text/denomination near its edge visible, at the cost of letterboxing
+     portrait box art. */
+  object-fit: contain;
   object-position: center;
   display: block;
 }

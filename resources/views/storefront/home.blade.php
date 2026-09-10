@@ -33,6 +33,8 @@
         </div>
     </section>
 
+    @include('storefront.partials.vault-banner')
+
     <section class="dv-container dv-section">
         <h2 class="dv-section-title">{{ __('Browse the vault') }}</h2>
 

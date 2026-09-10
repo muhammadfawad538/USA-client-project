@@ -36,6 +36,21 @@ return [
     ],
 
     /*
+     * Support tickets are mirrored to Freshdesk on creation (see
+     * SupportController::syncToFreshdesk). Left unset in an environment with
+     * no Freshdesk account — the sync is skipped rather than attempted.
+     */
+    'freshdesk' => [
+        'domain'         => env('FRESHDESK_DOMAIN'),
+        'api_key'        => env('FRESHDESK_API_KEY'),
+
+        // Shared secret sent back as a custom header by the Freshdesk automation
+        // rule that posts agent replies to /api/webhooks/freshdesk — see
+        // FreshdeskWebhookController::secretIsValid.
+        'webhook_secret' => env('FRESHDESK_WEBHOOK_SECRET'),
+    ],
+
+    /*
     |--------------------------------------------------------------------------
     | Live API guard
     |--------------------------------------------------------------------------

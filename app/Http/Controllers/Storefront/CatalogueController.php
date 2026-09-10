@@ -44,13 +44,46 @@ class CatalogueController extends Controller
         );
 
         return view('storefront.home', [
-            'categories'  => StoreCategory::storefrontCategories(),
-            'counts'      => $this->catalogue->categoryCounts($region),
-            'anywhere'    => $this->catalogue->categoryCountsAnywhere(),
-            'previews'    => $previews,
-            'heroMedia'   => $this->heroMedia($previews),
-            'vaultFinder' => $this->catalogue->vaultFinderFacets($region),
+            'categories'     => StoreCategory::storefrontCategories(),
+            'counts'         => $this->catalogue->categoryCounts($region),
+            'anywhere'       => $this->catalogue->categoryCountsAnywhere(),
+            'previews'       => $previews,
+            'heroMedia'      => $this->heroMedia($previews),
+            'vaultShowcase'  => $this->vaultShowcase($previews),
+            'vaultFinder'    => $this->catalogue->vaultFinderFacets($region),
         ] + $this->shared());
+    }
+
+    /**
+     * Real cover art for the secondary hero banner's "cards flying out of the
+     * vault" visual, one per shelf so the client's brief (a game key, a
+     * gaming top-up, a gift card) is represented rather than three of the
+     * same category. Reuses the previews already fetched for the page —
+     * no extra queries — and a shelf with nothing to show (out of stock,
+     * or no product there has a usable image) is simply skipped rather than
+     * filled with a placeholder, the same rule heroMedia() follows above.
+     *
+     * @return array<int, array{title: string, image: string, url: string}>
+     */
+    private function vaultShowcase($previews): array
+    {
+        $shelves = [
+            StoreCategory::GAME_KEYS,
+            StoreCategory::GAMING_GIFT_CARDS,
+            StoreCategory::GIFT_CARDS,
+        ];
+
+        return collect($shelves)
+            ->map(fn (string $shelf) => ($previews[$shelf] ?? collect())
+                ->first(fn (Product $product) => $product->card_image_url))
+            ->filter()
+            ->map(fn (Product $product) => [
+                'title' => $product->displayName(),
+                'image' => $product->card_image_url,
+                'url'   => route('shop.product', $product->slug),
+            ])
+            ->values()
+            ->all();
     }
 
     /**

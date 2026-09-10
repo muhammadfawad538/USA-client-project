@@ -7,6 +7,12 @@
     <title>@yield('title', __('DigVault — One Vault. Everything Digital.'))</title>
     <meta name="description" content="@yield('description', __('Game keys, gaming top-ups, gift cards and software licences. Instant digital delivery.'))">
     <link rel="stylesheet" href="{{ asset('css/storefront.css') }}">
+
+    {{-- The floating Freshworks/Freshchat widget (fw-cdn.com) has been removed:
+         support now runs entirely through our own Help Center / ticket system,
+         backed by the Freshdesk API on the server side (see SupportController)
+         rather than a customer-facing chat embed. The mascot below links
+         straight to that ticket system instead of opening a chat popup. --}}
 </head>
 
 <body>
@@ -239,6 +245,16 @@
             </div>
 
             <div class="dv-footer-col">
+                <p class="dv-footer-col-title">{{ __('Customer Service') }}</p>
+                <nav class="dv-footer-col-links" aria-label="{{ __('Customer Service') }}">
+                    <a href="{{ auth('customer')->check() ? route('shop.support') : route('shop.login') }}">{{ __('Support / Help Center') }}</a>
+                    <a href="{{ auth('customer')->check() ? route('shop.support.create', ['category' => 'not_received']) : route('shop.login') }}">{{ __('Order Help') }}</a>
+                    <a href="{{ auth('customer')->check() ? route('shop.support.create', ['category' => 'refund']) : route('shop.login') }}">{{ __('Refund Request') }}</a>
+                    <a href="{{ auth('customer')->check() ? route('shop.support.create', ['category' => 'question']) : route('shop.login') }}">{{ __('General Inquiries') }}</a>
+                </nav>
+            </div>
+
+            <div class="dv-footer-col">
                 {{-- The client's own registered operator details, for the legal/
                      company disclosure every storefront of this kind carries — who
                      is actually running it and where they are registered. --}}
@@ -265,7 +281,8 @@
     {{-- Dismissed state lives in localStorage only (see script below), so the
          widget still renders here on first paint / with JS disabled, and a
          returning visitor who closed it never sees it flash back in. --}}
-    <div class="dv-mascot" id="dv-mascot" role="complementary" aria-label="{{ __('DigVault assistant') }}">
+    <div class="dv-mascot" id="dv-mascot" role="complementary" aria-label="{{ __('DigVault assistant') }}"
+        data-support-url="{{ auth('customer')->check() ? route('shop.support') : route('shop.login') }}">
         <div class="dv-mascot-bubble">
             {{ __('Welcome to DigVault! 🎮 Need help finding a deal?') }}
         </div>
@@ -306,6 +323,23 @@
                 mascot.classList.add('dv-mascot-hidden');
                 try { localStorage.setItem('mascot_dismissed', 'true'); } catch (e) {}
                 setTimeout(function () { mascot.remove(); }, 300);
+            });
+
+            // The mascot avatar and its welcome tooltip now link straight to
+            // our own Help Center / ticket form instead of opening a chat
+            // widget — the Freshworks embed has been removed entirely.
+            // Bound to the avatar and the bubble specifically, not the
+            // outer #dv-mascot container: the dismiss (×) button also lives
+            // inside that container, and a container-level listener would
+            // navigate away on every click meant to dismiss the mascot
+            // instead.
+            document.querySelectorAll('.dv-mascot-avatar, .dv-mascot-bubble').forEach(function (el) {
+                el.style.cursor = 'pointer';
+                el.addEventListener('click', function (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    window.location.href = mascot.dataset.supportUrl;
+                });
             });
         })();
     </script>
