@@ -49,41 +49,81 @@ class CatalogueController extends Controller
             'anywhere'       => $this->catalogue->categoryCountsAnywhere(),
             'previews'       => $previews,
             'heroMedia'      => $this->heroMedia($previews),
-            'vaultShowcase'  => $this->vaultShowcase($previews),
+            'vaultShowcase'  => $this->vaultShowcase($region),
             'vaultFinder'    => $this->catalogue->vaultFinderFacets($region),
         ] + $this->shared());
     }
 
     /**
+     * The brands the client wants leading the secondary hero banner when
+     * they're in stock — recognisable names over whatever happens to sort
+     * first alphabetically. Matched against `brand_name` with LIKE, so
+     * "PlayStation Network" and "PSN" both match the "PlayStation" /  "PSN"
+     * entries here.
+     */
+    private const VAULT_SHOWCASE_PRIORITY_BRANDS = [
+        'Steam', 'Xbox', 'PlayStation', 'PSN', 'Rockstar',
+        'Amazon', 'Google Play', 'Apple', 'Razer Gold', 'Walmart',
+    ];
+
+    /**
      * Real cover art for the secondary hero banner's "cards flying out of the
      * vault" visual, one per shelf so the client's brief (a game key, a
-     * gaming top-up, a gift card) is represented rather than three of the
-     * same category. Reuses the previews already fetched for the page —
-     * no extra queries — and a shelf with nothing to show (out of stock,
-     * or no product there has a usable image) is simply skipped rather than
-     * filled with a placeholder, the same rule heroMedia() follows above.
+     * gaming top-up, a gift card, a software licence) is represented rather
+     * than several of the same category. Runs its own query per shelf
+     * (rather than reusing the home page's 6-deep, alphabetical preview
+     * rows) since the priority brand it's after may not be among the first
+     * six names in that category. A shelf with nothing to show is simply
+     * skipped rather than filled with a placeholder, the same rule
+     * heroMedia() follows above.
+     *
+     * Picking within a shelf, in order — see vaultShowcasePick(): priority
+     * brand, newest release first; then any product, newest release.
+     * card_image_url is deliberately NOT used here: that column only ever
+     * holds a landscape alternative (see Product::getCardImageUrlAttribute()),
+     * and .dv-vault-card's frame is portrait (taller than wide — see
+     * storefront.css), the same shape as the plain image_url cover most
+     * products already have. The regular product card and product page
+     * keep using card_image_url as-is, unaffected by this.
      *
      * @return array<int, array{title: string, image: string, url: string}>
      */
-    private function vaultShowcase($previews): array
+    private function vaultShowcase(?string $region): array
     {
         $shelves = [
             StoreCategory::GAME_KEYS,
             StoreCategory::GAMING_GIFT_CARDS,
             StoreCategory::GIFT_CARDS,
+            StoreCategory::SOFTWARE,
         ];
 
         return collect($shelves)
-            ->map(fn (string $shelf) => ($previews[$shelf] ?? collect())
-                ->first(fn (Product $product) => $product->card_image_url))
+            ->map(fn (string $shelf) => $this->vaultShowcasePick($shelf, $region))
             ->filter()
             ->map(fn (Product $product) => [
                 'title' => $product->displayName(),
-                'image' => $product->card_image_url,
+                'image' => $product->image_url,
                 'url'   => route('shop.product', $product->slug),
             ])
             ->values()
             ->all();
+    }
+
+    /** One shelf's pick for vaultShowcase() above: priority brand first, newest release either way. */
+    private function vaultShowcasePick(string $shelf, ?string $region): ?Product
+    {
+        $base = fn () => $this->catalogue->visibleTo($region)
+            ->where('store_category', $shelf)
+            ->whereNotNull('image_url');
+
+        $withPriorityBrand = fn ($query) => $query->where(function ($inner) {
+            foreach (self::VAULT_SHOWCASE_PRIORITY_BRANDS as $brand) {
+                $inner->orWhere('brand_name', 'like', "%{$brand}%");
+            }
+        });
+
+        return $withPriorityBrand($base())->orderByDesc('release_date')->first()
+            ?? $base()->orderByDesc('release_date')->first();
     }
 
     /**

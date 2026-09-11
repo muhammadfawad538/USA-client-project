@@ -6,12 +6,14 @@ use App\Http\Controllers\Controller;
 use App\Models\Customer;
 use App\Services\Catalog\StoreCategory;
 use App\Services\Storefront\BasketService;
+use App\Services\Storefront\CustomerOtpService;
 use App\Services\Storefront\LoyaltyLedger;
 use App\Services\Storefront\StorefrontPrice;
 use App\Services\Storefront\StorefrontVisitor;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
@@ -29,6 +31,7 @@ class AccountController extends Controller
         private readonly StorefrontVisitor $visitor,
         private readonly StorefrontPrice $prices,
         private readonly LoyaltyLedger $loyalty,
+        private readonly CustomerOtpService $otp,
     ) {}
 
     public function showRegister(): View
@@ -49,13 +52,9 @@ class AccountController extends Controller
             'currency' => $this->visitor->currency(),
         ]);
 
-        Auth::guard('customer')->login($customer);
-        $request->session()->regenerate();
-
-        // Whatever they had in the basket before signing up comes with them.
-        $this->basket->adoptSessionCart($customer);
-
-        return redirect()->route('shop.account')->with('storefront_notice', 'Welcome to DigVault.');
+        // Not logged in yet: the account exists but sits unverified until the
+        // OTP just emailed is confirmed at /verify-2fa — see TwoFactorController.
+        return $this->startTwoFactorChallenge($request, $customer, CustomerOtpService::PURPOSE_REGISTRATION, false);
     }
 
     public function showLogin(): View
@@ -70,17 +69,50 @@ class AccountController extends Controller
             'password' => 'required|string',
         ]);
 
-        if (! Auth::guard('customer')->attempt($validated, $request->boolean('remember'))) {
-            // One message for both a wrong password and an unknown address, so this
-            // form cannot be used to find out who has an account here.
+        $customer = Customer::where('email', $validated['email'])->first();
+
+        // One message for both a wrong password and an unknown address, so this
+        // form cannot be used to find out who has an account here. Checked with
+        // Hash::check rather than Auth::attempt(), since attempt() would log the
+        // session in immediately — every valid login now has to clear the OTP
+        // step first.
+        if (! $customer || ! Hash::check($validated['password'], $customer->password)) {
             throw ValidationException::withMessages(['email' => 'Those details do not match an account.']);
         }
 
+        return $this->startTwoFactorChallenge($request, $customer, CustomerOtpService::PURPOSE_LOGIN, $request->boolean('remember'));
+    }
+
+    /**
+     * Common tail of register()/login(): stash the pending customer id/
+     * purpose/remember-me flag in the session, email the OTP, and send the
+     * visitor to /verify-2fa — actually signing in happens only once
+     * TwoFactorController::verify() confirms the code.
+     */
+    private function startTwoFactorChallenge(Request $request, Customer $customer, string $purpose, bool $remember): RedirectResponse
+    {
+        // New authority (a pending sign-in) is about to live in this session,
+        // so it gets a fresh id first — the same reasoning Auth::login()
+        // itself regenerates on, just one step earlier here.
         $request->session()->regenerate();
 
-        $this->basket->adoptSessionCart(Auth::guard('customer')->user());
+        $request->session()->put([
+            'customer_2fa.customer_id' => $customer->id,
+            'customer_2fa.purpose'     => $purpose,
+            'customer_2fa.remember'    => $remember,
+        ]);
 
-        return redirect()->route('shop.account');
+        try {
+            $this->otp->send($customer, $purpose);
+        } catch (\RuntimeException) {
+            // The 60-second resend cooldown is per-customer, not per-purpose
+            // (e.g. a password-reset code was just requested seconds ago) —
+            // rather than fail the login/registration outright, send them to
+            // /verify-2fa anyway; the resend button there is already built
+            // to respect whatever cooldown remains.
+        }
+
+        return redirect()->route('shop.2fa.verify');
     }
 
     public function logout(Request $request): RedirectResponse

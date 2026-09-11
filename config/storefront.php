@@ -206,4 +206,27 @@ return [
         'images'        => [],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Bottom-left homepage mascot (the gold vault character)
+    |--------------------------------------------------------------------------
+    |
+    | The client's sketch: a 3D gold vault character with arms/legs, holding a
+    | wrench, coins spilling from an open door. That asset isn't ready yet, so
+    | this ships with a hand-drawn SVG/CSS fallback and a container built to
+    | accept the real thing later without touching the Blade/CSS again.
+    |
+    | media_type: 'fallback' (default; the SVG/CSS built here), 'video' (webm
+    | or mp4, set media_path to its URL), or 'lottie' (set media_path to the
+    | JSON URL). Swapping media_type/media_path is the whole update — no
+    | deploy of new markup required for that step.
+    |
+    */
+
+    'left_mascot' => [
+        'enabled'    => env('STOREFRONT_LEFT_MASCOT', true),
+        'media_type' => env('STOREFRONT_LEFT_MASCOT_TYPE', 'fallback'),
+        'media_path' => env('STOREFRONT_LEFT_MASCOT_PATH'),
+    ],
+
 ];

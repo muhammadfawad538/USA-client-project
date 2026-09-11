@@ -2,11 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Mail\AccountVerificationOtp;
+use App\Mail\LoginOtp;
 use App\Models\Customer;
 use App\Models\Product;
 use App\Models\SupplierProductOffer;
 use App\Services\Catalog\StoreCategory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
 
 /**
@@ -209,26 +212,44 @@ class StorefrontBasketTest extends TestCase
 
     // ---------------------------------------------------------- accounts
 
-    public function test_a_shopper_can_register_and_is_signed_in(): void
+    /**
+     * Registering no longer signs a shopper straight in — see
+     * AccountController::startTwoFactorChallenge(). A valid submission emails
+     * a 6-digit code and holds the session pending until /verify-2fa confirms
+     * it, at which point the account is authenticated (and, being a fresh
+     * registration, marked verified and handed a set of recovery codes).
+     */
+    public function test_a_shopper_can_register_and_must_verify_a_code_before_being_signed_in(): void
     {
+        Mail::fake();
+
         $this->post(route('shop.register'), [
             'name'                  => 'Sam Shopper',
             'email'                 => 'sam@example.test',
             'password'              => 'a-long-enough-password',
             'password_confirmation' => 'a-long-enough-password',
-        ])->assertRedirect(route('shop.account'));
+        ])->assertRedirect(route('shop.2fa.verify'));
+
+        $this->assertGuest('customer');
+
+        $this->post(route('shop.2fa.verify'), ['code' => $this->capturedOtpCode(AccountVerificationOtp::class)])
+            ->assertRedirect(route('shop.account.recovery-codes'));
 
         $this->assertAuthenticatedAs(Customer::first(), 'customer');
+        $this->assertNotNull(Customer::first()->email_verified_at);
     }
 
     /**
      * The basket comes with them.
      *
      * Someone fills a basket, then registers to pay. Losing it at that moment is the
-     * most expensive place to lose it.
+     * most expensive place to lose it. Adoption now happens once 2FA clears, not at
+     * the register() submission itself.
      */
     public function test_registering_keeps_the_basket_that_was_already_filled(): void
     {
+        Mail::fake();
+
         $this->product();
         $this->post(route('shop.basket.add', 'amazon-50-eur'));
 
@@ -239,21 +260,42 @@ class StorefrontBasketTest extends TestCase
             'password_confirmation' => 'a-long-enough-password',
         ]);
 
+        $this->post(route('shop.2fa.verify'), ['code' => $this->capturedOtpCode(AccountVerificationOtp::class)]);
+
         $this->assertSame(1, \App\Models\CartItem::count());
         $this->assertNotNull(\App\Models\Cart::whereNotNull('customer_id')->first());
     }
 
     public function test_signing_in_adopts_a_guest_basket(): void
     {
+        Mail::fake();
+
         Customer::create(['name' => 'Sam', 'email' => 'sam@example.test', 'password' => 'a-long-enough-password']);
 
         $this->product();
         $this->post(route('shop.basket.add', 'amazon-50-eur'));
 
         $this->post(route('shop.login'), ['email' => 'sam@example.test', 'password' => 'a-long-enough-password'])
+            ->assertRedirect(route('shop.2fa.verify'));
+
+        $this->post(route('shop.2fa.verify'), ['code' => $this->capturedOtpCode(LoginOtp::class)])
             ->assertRedirect(route('shop.account'));
 
         $this->assertSame(1, \App\Models\Cart::whereNotNull('customer_id')->first()->items()->count());
+    }
+
+    /** Pulls the plaintext code off the one Mailable of this class that Mail::fake() captured. */
+    private function capturedOtpCode(string $mailableClass): string
+    {
+        $code = null;
+
+        Mail::assertSent($mailableClass, function ($mail) use (&$code) {
+            $code = $mail->code;
+
+            return true;
+        });
+
+        return $code;
     }
 
     /**

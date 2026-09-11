@@ -278,9 +278,9 @@
             </p>
         </div>
     </footer>
-    {{-- Dismissed state lives in localStorage only (see script below), so the
-         widget still renders here on first paint / with JS disabled, and a
-         returning visitor who closed it never sees it flash back in. --}}
+    {{-- Dismissal is in-memory only (see script below) — no storage used, so
+         the widget always renders here on first paint / with JS disabled,
+         and any refresh brings it back even if it was just closed. --}}
     <div class="dv-mascot" id="dv-mascot" role="complementary" aria-label="{{ __('DigVault assistant') }}"
         data-support-url="{{ auth('customer')->check() ? route('shop.support') : route('shop.login') }}">
         <div class="dv-mascot-bubble">
@@ -311,17 +311,11 @@
             var mascot = document.getElementById('dv-mascot');
             if (!mascot) return;
 
-            var dismissed = false;
-            try { dismissed = localStorage.getItem('mascot_dismissed') === 'true'; } catch (e) {}
-
-            if (dismissed) {
-                mascot.remove();
-                return;
-            }
-
+            // Dismissal is in-memory only, for the current page view — no
+            // storage of any kind, so a refresh (hard or soft) always shows
+            // the mascot again.
             document.getElementById('dv-mascot-close')?.addEventListener('click', function () {
                 mascot.classList.add('dv-mascot-hidden');
-                try { localStorage.setItem('mascot_dismissed', 'true'); } catch (e) {}
                 setTimeout(function () { mascot.remove(); }, 300);
             });
 

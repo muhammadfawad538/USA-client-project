@@ -4,6 +4,8 @@
 @section('content')
     <section class="dv-hero">
         <div class="dv-container dv-hero-inner">
+            @include('storefront.partials.hero-vault')
+
             <div class="dv-hero-copy">
                 {{-- Two lines by design, kept as its own pair of keys rather than
                      splitting the shared "One Vault. Everything Digital." string
@@ -13,6 +15,15 @@
                 <p class="dv-hero-text">
                     {{ __('Game keys, gaming top-ups, gift cards and software licences. Delivered instantly, priced without the nonsense.') }}
                 </p>
+                {{-- Reuses .dv-vault-banner-cta's pill styling rather than a
+                     second copy of the same button CSS. --}}
+                <a href="{{ route('shop.picker') }}" class="dv-vault-banner-cta">
+                    {{ __('Start Shopping') }}
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 12h14" /><path d="m13 6 6 6-6 6" />
+                    </svg>
+                </a>
             </div>
 
             {{-- Real cover art from the vault itself, not stock imagery — see
@@ -142,4 +153,6 @@
             </form>
         </div>
     </section>
+
+    @include('storefront.partials.partners-ticker')
 @endsection

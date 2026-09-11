@@ -14,19 +14,40 @@ use Illuminate\Console\Command;
  */
 class BackfillCardImagesCommand extends Command
 {
-    protected $signature = 'catalog:backfill-card-images';
+    protected $signature = 'catalog:backfill-card-images
+        {--category= : Only products in this store_category (e.g. game_keys)}
+        {--brand= : Only products whose brand_name contains this (e.g. Steam)}';
     protected $description = 'Backfill products.card_image_url from image_url/gallery/description for every existing product';
 
     public function handle(): int
     {
-        $total = Product::query()
-            ->where(function ($query) {
-                $query->whereNotNull('image_url')->orWhereNotNull('gallery');
-            })
-            ->count();
+        $category = $this->option('category');
+        $brand    = $this->option('brand');
+
+        $scope = function ($query) use ($category, $brand) {
+            $query->where(function ($q) {
+                $q->whereNotNull('image_url')->orWhereNotNull('gallery');
+            });
+
+            // Scoping flags so this can be run fast against just the
+            // shelves/brands a specific feature (e.g. the vault banner)
+            // needs, rather than waiting on a full-catalogue pass — every
+            // image candidate here is measured over HTTP (see
+            // ImageOrientation), so a full run against a large catalogue
+            // can take a while.
+            if ($category !== null) {
+                $query->where('store_category', $category);
+            }
+
+            if ($brand !== null) {
+                $query->where('brand_name', 'like', "%{$brand}%");
+            }
+        };
+
+        $total = Product::query()->where($scope)->count();
 
         if ($total === 0) {
-            $this->info('No products with any image data — nothing to backfill.');
+            $this->info('No matching products with any image data — nothing to backfill.');
 
             return self::SUCCESS;
         }
@@ -38,9 +59,7 @@ class BackfillCardImagesCommand extends Command
         $checked = 0;
 
         Product::query()
-            ->where(function ($query) {
-                $query->whereNotNull('image_url')->orWhereNotNull('gallery');
-            })
+            ->where($scope)
             ->select(['id', 'image_url', 'gallery', 'description', 'card_image_url'])
             ->chunkById(200, function ($products) use (&$updated, &$checked, $bar) {
                 foreach ($products as $product) {

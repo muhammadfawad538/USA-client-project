@@ -4,10 +4,12 @@ use App\Http\Controllers\Storefront\AccountController;
 use App\Http\Controllers\Storefront\BasketController;
 use App\Http\Controllers\Storefront\BlogController;
 use App\Http\Controllers\Storefront\CatalogueController;
+use App\Http\Controllers\Storefront\PasswordResetController;
 use App\Http\Controllers\Storefront\ProductRequestController;
 use App\Http\Controllers\Storefront\GiftCardController;
 use App\Http\Controllers\Storefront\PreorderController;
 use App\Http\Controllers\Storefront\SupportController;
+use App\Http\Controllers\Storefront\TwoFactorController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -104,11 +106,37 @@ Route::name('shop.')->middleware('storefront.locale')->group(function () {
             Route::post('/register', [AccountController::class, 'register']);
             Route::get('/login', [AccountController::class, 'showLogin'])->name('login');
             Route::post('/login', [AccountController::class, 'login']);
+
+            /*
+             * Email 2FA. A valid register()/login() submission lands here rather
+             * than an authenticated session directly — see
+             * AccountController::startTwoFactorChallenge(). Gated by
+             * customer.2fa.pending so these only render mid-flow, not cold.
+             */
+            Route::middleware('customer.2fa.pending')->group(function () {
+                Route::get('/verify-2fa', [TwoFactorController::class, 'show'])->name('2fa.verify');
+                Route::post('/verify-2fa', [TwoFactorController::class, 'verify']);
+                Route::post('/verify-2fa/resend', [TwoFactorController::class, 'resend'])->name('2fa.resend');
+                Route::get('/verify-recovery-code', [TwoFactorController::class, 'showRecovery'])->name('2fa.recovery');
+                Route::post('/verify-recovery-code', [TwoFactorController::class, 'verifyRecovery']);
+            });
+
+            // Forgot/reset password — OTP-verified, same as above: the new-password
+            // form is only reachable once PasswordResetController::verify() has
+            // confirmed the emailed code.
+            Route::get('/forgot-password', [PasswordResetController::class, 'showForgot'])->name('password.forgot');
+            Route::post('/forgot-password', [PasswordResetController::class, 'sendOtp']);
+            Route::get('/reset-password/verify', [PasswordResetController::class, 'showVerify'])->name('password.verify');
+            Route::post('/reset-password/verify', [PasswordResetController::class, 'verify']);
+            Route::post('/reset-password/resend', [PasswordResetController::class, 'resend'])->name('password.resend');
+            Route::get('/reset-password', [PasswordResetController::class, 'showReset'])->name('password.reset');
+            Route::post('/reset-password', [PasswordResetController::class, 'reset']);
         });
 
         Route::middleware('auth:customer')->group(function () {
             Route::get('/account', [AccountController::class, 'dashboard'])->name('account');
             Route::get('/account/dv-gold', [AccountController::class, 'loyalty'])->name('loyalty');
+            Route::get('/account/recovery-codes', [TwoFactorController::class, 'showRecoveryCodesOnce'])->name('account.recovery-codes');
             Route::post('/logout', [AccountController::class, 'logout'])->name('logout');
 
             // Support. Signed in only, because a ticket is tied to a person and their

@@ -27,6 +27,10 @@
         </form>
 
         <p class="dv-form-alt">
+            <a class="dv-detail-link" href="{{ route('shop.password.forgot') }}">{{ __('Forgot your password?') }}</a>
+        </p>
+
+        <p class="dv-form-alt">
             {{ __('No account yet?') }} <a class="dv-detail-link" href="{{ route('shop.register') }}">{{ __('Create one') }}</a>.
         </p>
     </section>

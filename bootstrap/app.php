@@ -57,6 +57,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'datatable' => \App\Http\Middleware\EnsureDataTablePaging::class,
             'check2fa' => \App\Http\Middleware\Check2FA::class,
             'storefront.locale' => \App\Http\Middleware\SetLocale::class,
+            'customer.2fa.pending' => \App\Http\Middleware\EnsurePendingCustomerTwoFactor::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
