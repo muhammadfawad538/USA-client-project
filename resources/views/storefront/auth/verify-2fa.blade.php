@@ -1,10 +1,14 @@
+@php
+    $isRegistration = $context === \App\Services\Storefront\CustomerOtpService::PURPOSE_REGISTRATION;
+    $heading = $isRegistration ? __('Verify your email') : __("Verify it's you");
+@endphp
 @extends('storefront.layout')
-@section('title', __('Verify it\'s you — DigVault'))
+@section('title', $heading.' — DigVault')
 
 @section('content')
     <section class="dv-container dv-section dv-narrow">
-        <h1 class="dv-page-title">{{ __('Verify it\'s you') }}</h1>
-        <p class="dv-form-alt">{{ __('Enter the 6-digit code we just emailed you. It expires in 10 minutes.') }}</p>
+        <h1 class="dv-page-title">{{ $heading }}</h1>
+        <p class="dv-form-alt">{{ __('Enter the 6-digit code sent to :email. It expires in 10 minutes.', ['email' => $maskedEmail]) }}</p>
 
         @if ($errors->any())
             <div class="dv-region-warning" role="alert">

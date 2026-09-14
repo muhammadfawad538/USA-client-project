@@ -266,4 +266,43 @@ class CustomerTwoFactorAuthTest extends TestCase
         $response->assertRedirect(route('shop.password.verify'));
         Mail::assertNothingSent();
     }
+
+    // --------------------------------------------------- account security UI
+
+    public function test_the_account_page_shows_2fa_status_and_recovery_code_count(): void
+    {
+        $customer = Customer::create(['name' => 'Sam', 'email' => 'sam@example.test', 'password' => 'a-long-enough-password']);
+        app(\App\Services\Storefront\CustomerOtpService::class)->generateRecoveryCodes($customer);
+
+        $this->actingAs($customer, 'customer')
+            ->get(route('shop.account'))
+            ->assertOk()
+            ->assertSee('Enabled via Email OTP')
+            ->assertSee('8 of 8 unused');
+    }
+
+    public function test_regenerating_recovery_codes_invalidates_the_old_set_and_issues_a_new_one(): void
+    {
+        $customer = Customer::create(['name' => 'Sam', 'email' => 'sam@example.test', 'password' => 'a-long-enough-password']);
+        $oldCodes = app(\App\Services\Storefront\CustomerOtpService::class)->generateRecoveryCodes($customer);
+
+        $this->actingAs($customer, 'customer')
+            ->post(route('shop.account.recovery-codes.regenerate'))
+            ->assertRedirect(route('shop.account.recovery-codes'));
+
+        $newCodes = session('recovery_codes_once');
+        $this->assertIsArray($newCodes);
+        $this->assertCount(8, $newCodes);
+        $this->assertEmpty(array_intersect($oldCodes, $newCodes), 'A regenerated set must not reuse any old code.');
+
+        // The old code no longer works, since regenerating replaced the whole set.
+        $this->assertFalse(
+            app(\App\Services\Storefront\CustomerOtpService::class)->verifyRecoveryCode($customer->fresh(), $oldCodes[0]),
+        );
+    }
+
+    public function test_recovery_code_regeneration_requires_a_signed_in_shopper(): void
+    {
+        $this->post(route('shop.account.recovery-codes.regenerate'))->assertRedirect(route('shop.login'));
+    }
 }

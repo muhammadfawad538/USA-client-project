@@ -63,7 +63,52 @@
                             {{ __('Vault') }}{{ isset($cart) && $cart->itemCount() ? ' ('.$cart->itemCount().')' : '' }}
                         </a>
                         @auth('customer')
-                            <a href="{{ route('shop.account') }}" class="dv-nav-link {{ request()->routeIs('shop.account') ? 'is-active' : '' }}">{{ __('Account') }}</a>
+                            @php
+                                $dvCustomerName = auth('customer')->user()->name;
+                                $dvNameParts    = array_values(array_filter(explode(' ', $dvCustomerName)));
+                                $dvFirstName    = $dvNameParts[0] ?? $dvCustomerName;
+                                $dvInitials     = mb_strtoupper(mb_substr($dvNameParts[0] ?? '', 0, 1).mb_substr($dvNameParts[1] ?? '', 0, 1));
+                            @endphp
+                            <div class="dv-user-menu" id="dv-user-menu">
+                                <button type="button" class="dv-user-trigger {{ request()->routeIs('shop.account*') ? 'is-active' : '' }}"
+                                    id="dv-user-trigger" aria-haspopup="true" aria-expanded="false" aria-controls="dv-user-dropdown">
+                                    <span class="dv-avatar-badge" aria-hidden="true">{{ $dvInitials }}</span>
+                                    <span class="dv-user-name">{{ $dvFirstName }}</span>
+                                    <svg class="dv-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
+                                        stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="m6 9 6 6 6-6" />
+                                    </svg>
+                                </button>
+
+                                <div class="dv-user-dropdown" id="dv-user-dropdown" role="menu" aria-label="{{ __('Account menu') }}">
+                                    <a href="{{ route('shop.account') }}" class="dv-user-dropdown-link" role="menuitem">
+                                        <svg class="dv-user-dropdown-icon dv-user-dropdown-icon-gold" viewBox="0 0 24 24" width="15" height="15"
+                                            fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M20 21a8 8 0 0 0-16 0" />
+                                            <circle cx="12" cy="8" r="5" />
+                                        </svg>
+                                        {{ __('Profile') }}
+                                    </a>
+                                    <a href="{{ route('shop.account') }}#security" class="dv-user-dropdown-link" role="menuitem">
+                                        <span aria-hidden="true">🔑</span> {{ __('Security') }}
+                                    </a>
+                                    <a href="{{ route('shop.basket') }}" class="dv-user-dropdown-link" role="menuitem">
+                                        <span aria-hidden="true">📦</span> {{ __('Vault') }}
+                                    </a>
+                                    <form method="POST" action="{{ route('shop.logout') }}" class="dv-user-dropdown-form">
+                                        @csrf
+                                        <button type="submit" class="dv-user-dropdown-link dv-user-dropdown-signout" role="menuitem">
+                                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+                                                stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                                                <path d="m16 17 5-5-5-5" />
+                                                <path d="M21 12H9" />
+                                            </svg>
+                                            {{ __('Sign Out') }}
+                                        </button>
+                                    </form>
+                                </div>
+                            </div>
                         @else
                             <a href="{{ route('shop.login') }}" class="dv-signin-btn {{ request()->routeIs('shop.login') ? 'is-active' : '' }}">
                                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="8" r="5"/></svg>
@@ -334,6 +379,37 @@
                     e.stopPropagation();
                     window.location.href = mascot.dataset.supportUrl;
                 });
+            });
+        })();
+    </script>
+
+    {{-- The header user dropdown: click the trigger to open, click anywhere
+         outside (or press Escape) to close. Deliberately click-only, not
+         :hover — a hover-open menu can't offer either of those. --}}
+    <script>
+        (function () {
+            var menu = document.getElementById('dv-user-menu');
+            if (!menu) return;
+
+            var trigger = document.getElementById('dv-user-trigger');
+
+            function closeMenu() {
+                menu.classList.remove('is-open');
+                trigger.setAttribute('aria-expanded', 'false');
+            }
+
+            trigger.addEventListener('click', function (e) {
+                e.stopPropagation();
+                var open = menu.classList.toggle('is-open');
+                trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+            });
+
+            document.addEventListener('click', function (e) {
+                if (!menu.contains(e.target)) closeMenu();
+            });
+
+            document.addEventListener('keydown', function (e) {
+                if (e.key === 'Escape') closeMenu();
             });
         })();
     </script>

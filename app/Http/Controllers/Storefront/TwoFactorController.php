@@ -33,9 +33,11 @@ class TwoFactorController extends Controller
         $customer = $this->pendingCustomer($request);
 
         return view('storefront.auth.verify-2fa', [
-            'resendIn'  => $this->otp->secondsUntilResendAllowed($customer),
-            'locked'    => $this->otp->isLocked($customer),
-            'lockedFor' => $this->otp->lockedSecondsRemaining($customer),
+            'resendIn'    => $this->otp->secondsUntilResendAllowed($customer),
+            'locked'      => $this->otp->isLocked($customer),
+            'lockedFor'   => $this->otp->lockedSecondsRemaining($customer),
+            'context'     => $request->session()->get('customer_2fa.purpose'),
+            'maskedEmail' => CustomerOtpService::maskEmail($customer->email),
         ] + $this->chrome());
     }
 
@@ -97,6 +99,22 @@ class TwoFactorController extends Controller
     public function showRecoveryCodesOnce(): View
     {
         return view('storefront.account.recovery-codes', $this->chrome());
+    }
+
+    /**
+     * Issued from the account page's Security & 2FA section. Replaces the
+     * whole set — every old code stops working, the same as
+     * completeVerification() does for a fresh registration — and reuses the
+     * one-time display view, since a regenerated code is just as unrepeatable
+     * as the original set.
+     */
+    public function regenerateRecoveryCodes(Request $request): RedirectResponse
+    {
+        $customer = $request->user('customer');
+
+        $request->session()->flash('recovery_codes_once', $this->otp->generateRecoveryCodes($customer));
+
+        return redirect()->route('shop.account.recovery-codes');
     }
 
     private function pendingCustomer(Request $request): Customer

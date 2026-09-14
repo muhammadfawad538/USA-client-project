@@ -168,11 +168,23 @@
                     'text_id' => 'media-filter-text',
                     'menu_id' => 'mediaFilter',
                     'placeholder' => 'Images & copy',
-                    'search' => false,
+                    /*
+                     * 'search' => true, not false: the plain Bootstrap dropdown branch
+                     * this partial renders for `search: false` has no data-menu-id, so
+                     * vsGetValue('mediaFilter') below (used to build the ajax request)
+                     * never finds a value, and nothing here ever triggered a reload on
+                     * selection — the same generic wiring that reloads on selection only
+                     * ever bound to #statusFilterMenu/#typeFilterMenu specifically, not
+                     * this menu. The .vs-dropdown branch (used by brandFilter,
+                     * categoryFilter etc. below) already does both correctly, including
+                     * for a short static list like this one with no real search need.
+                     */
+                    'search' => true,
                     'options' => [
                         ['label' => 'Ready to show', 'value' => 'ready'],
                         ['label' => 'Needs more assets', 'value' => 'partial'],
                         ['label' => 'No assets', 'value' => 'missing'],
+                        ['label' => 'Low-resolution cover', 'value' => 'low_resolution'],
                     ],
                 ],
                 [

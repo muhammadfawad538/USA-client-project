@@ -8,24 +8,42 @@
 @php($cardPrice = $priceFormatter->forDisplay($product, $activeCurrency))
 @php($cardName = $product->displayName())
 @php($inStock = $product->hasLiveSupply())
+{{--
+    Game keys read as a poster (2:3, tall box art); every other storefront
+    category (gaming/plain gift cards, payment cards, software) reads as a
+    landscape card face (16:9) — the client's split.
+
+    card_image_url prefers a landscape image from the product's gallery (see
+    ImageOrientation), falling back to the plain image_url when no landscape
+    alternative exists. That's exactly right for the landscape categories,
+    but wrong for game keys: forcing a landscape override into a 2:3 poster
+    frame would defeat the point of showing the actual (usually portrait)
+    box art, so game keys read from image_url first instead.
+--}}
+@php($isPortrait = $product->store_category === \App\Services\Catalog\StoreCategory::GAME_KEYS)
+@php($cardImage = $isPortrait ? ($product->image_url ?: $product->card_image_url) : $product->card_image_url)
 
 <a href="{{ route('shop.product', $product->slug) }}" class="dv-card">
     {{-- Supplier CDN artwork, lazily loaded and never stretched. Products from
          suppliers that send no imagery fall back to a lettered tile rather than a
          broken image or an empty space. --}}
-    <span class="dv-card-media">
+    <span class="dv-card-media {{ $isPortrait ? 'dv-card-media-portrait' : 'dv-card-media-landscape' }}">
         {{-- Always rendered, and covered by the image when there is one. Around 1% of
              supplier cover URLs 404, and a stored URL is not the same as a picture:
              without this the card showed a broken-image icon instead. --}}
         <span class="dv-card-fallback" aria-hidden="true">{{ strtoupper(mb_substr($cardName, 0, 1)) }}</span>
 
-        {{-- card_image_url prefers a landscape image from the product's gallery
-             (see ImageOrientation), falling back to the plain image_url when no
-             landscape alternative exists — most products, since it's set only
-             when the sync job actually found one. --}}
-        @if ($product->card_image_url)
-            <img src="{{ $product->card_image_url }}" alt="{{ $cardName }}" loading="lazy" decoding="async"
-                onerror="this.remove()">
+        {{-- The two-layer blurred-backdrop approach tried here previously is
+             gone — it wasn't rendering the way it was meant to, and after
+             repeated attempts to fix it the client asked to drop it outright
+             in favour of a direct edge-to-edge fill. This crops covers that
+             don't match the frame's ratio (a denomination or logo near an
+             edge can be cut off) — the exact trade-off `object-fit: contain`
+             was originally chosen to avoid — but is what was explicitly
+             requested in its place. --}}
+        @if ($cardImage)
+            <img class="dv-card-media-fg" src="{{ $cardImage }}" alt="{{ $cardName }}"
+                loading="lazy" decoding="async" onerror="this.remove()">
         @endif
     </span>
 

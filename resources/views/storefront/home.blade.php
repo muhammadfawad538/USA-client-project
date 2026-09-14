@@ -7,23 +7,17 @@
             @include('storefront.partials.hero-vault')
 
             <div class="dv-hero-copy">
-                {{-- Two lines by design, kept as its own pair of keys rather than
-                     splitting the shared "One Vault. Everything Digital." string
-                     — that one is also used verbatim in the footer tagline and
-                     the error-page mark, both single-line, and must not change. --}}
-                <h1 class="dv-hero-title">{{ __('One Vault.') }}<br>{{ __('Everything Digital.') }}</h1>
-                <p class="dv-hero-text">
-                    {{ __('Game keys, gaming top-ups, gift cards and software licences. Delivered instantly, priced without the nonsense.') }}
-                </p>
-                {{-- Reuses .dv-vault-banner-cta's pill styling rather than a
-                     second copy of the same button CSS. --}}
-                <a href="{{ route('shop.picker') }}" class="dv-vault-banner-cta">
-                    {{ __('Start Shopping') }}
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4"
-                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M5 12h14" /><path d="m13 6 6 6-6 6" />
-                    </svg>
-                </a>
+                <div class="dv-hero-glow" aria-hidden="true"></div>
+
+                {{-- One line, two gradients: the spans are inline (not block)
+                     now, so "One Vault." and "Everything Digital." sit side
+                     by side with a single space between them — see
+                     .dv-hero-title's white-space: nowrap in the CSS for what
+                     actually keeps it from wrapping. --}}
+                <h1 class="dv-hero-title">
+                    <span class="dv-hero-title-gold">{{ __('One Vault.') }}</span>
+                    <span class="dv-hero-title-neon">{{ __('Everything Digital.') }}</span>
+                </h1>
             </div>
 
             {{-- Real cover art from the vault itself, not stock imagery — see
@@ -33,6 +27,13 @@
                  product or campaign page it pictures. --}}
             @if (!empty($heroMedia))
                 <div class="dv-hero-media">
+                    {{-- The purple base line under the stack, matching the
+                         gold one under the vault and the gradient one under
+                         the slogan — its own element because .dv-hero-media
+                         already uses both ::before (ambient glow) and
+                         ::after (floor glow) for other layers. --}}
+                    <div class="dv-hero-media-baseline" aria-hidden="true"></div>
+
                     @foreach ($heroMedia as $item)
                         <a href="{{ $item['url'] }}" class="dv-hero-media-tile" title="{{ $item['title'] }}">
                             <img src="{{ $item['image'] }}" alt="{{ $item['title'] }}" loading="eager" decoding="async"

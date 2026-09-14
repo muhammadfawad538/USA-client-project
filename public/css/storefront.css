@@ -37,6 +37,11 @@
 
 body {
   margin: 0;
+  /* General safety net: nothing on the page should legitimately need
+     horizontal scroll, so any decorative element that slightly overshoots
+     its box (the hero glow's -40px inset, a floating animation, a rounding
+     error) clips invisibly here instead of widening the page. */
+  overflow-x: hidden;
   /* Ambient brand glow: purple and gold radial washes near the top, middle and
      bottom of the page. Vertical positions are percentages of body's own
      rendered height rather than fixed pixel offsets on purpose — a fixed
@@ -215,6 +220,125 @@ a { color: inherit; text-decoration: none; }
 
 .dv-signin-btn svg { flex: none; }
 
+/* The signed-in header user menu — an illuminated badge + name that opens a
+   dark dropdown, in place of the plain "Account" text link. */
+.dv-user-menu { position: relative; }
+
+.dv-user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px 5px 6px;
+  border-radius: 999px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--dv-text);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+/* Same subtle purple pill as .dv-nav-link's own :hover, so the trigger
+   reads as one more item in the nav row rather than a separately-styled
+   control — the gold ring/glow treatment is reserved for the sign-in CTA. */
+.dv-user-trigger:hover,
+.dv-user-trigger:focus-visible,
+.dv-user-trigger.is-active,
+.dv-user-menu.is-open .dv-user-trigger {
+  color: var(--dv-text);
+  border-color: var(--dv-border);
+  background: rgba(159, 60, 255, 0.1);
+  outline: none;
+}
+
+.dv-avatar-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--dv-gold-bright), var(--dv-gold));
+  color: var(--dv-purple-shadow);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  flex: none;
+}
+
+.dv-user-name {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dv-chevron { flex: none; color: var(--dv-text-muted); transition: transform 0.15s ease; }
+.dv-user-menu.is-open .dv-chevron { transform: rotate(180deg); }
+
+.dv-user-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: max-content;
+  min-width: 160px;
+  /* Glassmorphism: a translucent dark panel with a blurred backdrop rather
+     than the opaque --dv-surface-raised the rest of the account UI uses,
+     so it stays legible sitting over a hero banner/cover art rather than
+     just matching a plain page background. */
+  background: rgba(19, 11, 37, 0.8);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(168, 85, 247, 0.2);
+  border-radius: 12px;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(241, 199, 74, 0.06);
+  padding: 6px;
+  display: none;
+  flex-direction: column;
+  z-index: 60;
+}
+
+.dv-user-menu.is-open .dv-user-dropdown { display: flex; }
+
+.dv-user-dropdown-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: none;
+  background: none;
+  color: var(--dv-text-muted);
+  font-size: 0.86rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.dv-user-dropdown-link:hover,
+.dv-user-dropdown-link:focus-visible {
+  background: rgba(241, 199, 74, 0.1);
+  color: var(--dv-gold-pale);
+  outline: none;
+}
+
+.dv-user-dropdown-signout { color: #ff8f8f; }
+.dv-user-dropdown-signout:hover,
+.dv-user-dropdown-signout:focus-visible { background: rgba(255, 107, 107, 0.12); color: #ff8f8f; }
+
+.dv-user-dropdown-form { margin: 0; }
+
+.dv-user-dropdown-icon { flex: none; }
+
+/* The Profile row's icon in the brand gold, matching the Security row's 🔑
+   emoji instead of inheriting the muted grey the rest of the row's text
+   uses — kept fixed rather than following the link's own :hover color, so
+   it reads the same whether or not the row is highlighted. */
+.dv-user-dropdown-icon-gold { color: var(--dv-gold-bright); }
+
 /* The primary search bar. Given the lead spot in the top row, so it takes the
    space freed up by moving the category nav to its own row underneath. */
 /* The pill shape lives on the wrapper, not the input, so the input and the
@@ -378,13 +502,66 @@ select option {
 }
 
 .dv-hero-title {
-  margin: 0 0 12px;
-  font-size: clamp(2rem, 5vw, 3.2rem);
-  line-height: 1.1;
-  background: linear-gradient(120deg, var(--dv-gold-pale), var(--dv-purple-glow));
+  position: relative;
+  margin: 0;
+  /* Kept to a single, fairly conservative clamp rather than a larger one —
+     the middle grid column this sits in (see .dv-hero-inner) only has a
+     fixed budget of width, most of it freed up by shrinking the card stack
+     opposite it (see .dv-hero-media below); this is sized to actually fit
+     within that budget at ordinary desktop widths. */
+  font-size: clamp(1.9rem, 3.6vw, 3.25rem);
+  /* 1.25 rather than the tighter 1.1–1.15 used elsewhere: a gradient-clipped
+     heading (-webkit-background-clip: text below) at a line-height much
+     under 1.2 renders with its own descenders (the g/y in "Everything"/
+     "Digital.") visually cut off at the line box edge in WebKit — this is
+     the standard fix, not just a spacing preference. */
+  line-height: 1.25;
+  font-weight: 800;
+  white-space: nowrap;
+  /* The actual fix for the title overlapping the card stack: a grid item's
+     content isn't clipped to its own track just because the track itself
+     doesn't grow (that's what min-width: 0 on .dv-hero-copy prevents) — an
+     overly-wide nowrap line still visually renders straight over whatever
+     is in the next column. This makes the title responsible for its own
+     overflow instead. padding-bottom makes room for ::after's glow below,
+     which would otherwise be clipped along with everything else. */
+  overflow: hidden;
+  padding-bottom: 12px;
+}
+
+.dv-hero-title span {
+  display: inline;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+
+/* Class names kept as -gold/-neon (matching the markup and the rest of this
+   file's naming) even though the palette itself is softer now — a champagne
+   peach easing into a muted lavender, not the brighter gold/hot-pink pairing
+   these names originally described. */
+.dv-hero-title-gold {
+  background: linear-gradient(120deg, #ffe4d6, #e2b3c7);
+}
+
+.dv-hero-title-neon {
+  background: linear-gradient(120deg, #c084fc, #a855f7);
+}
+
+/* A soft horizontal glow sitting just under the baseline — a lens-flare-style
+   streak through the same soft palette as the gradient above it, rather than
+   a plain drop shadow. */
+.dv-hero-title::after {
+  content: "";
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  bottom: 0;
+  height: 4px;
+  background: linear-gradient(90deg, transparent, #ffe4d6 20%, #e2b3c7 50%, #c084fc 80%, transparent);
+  filter: blur(6px);
+  opacity: 0.7;
+  pointer-events: none;
 }
 
 .dv-hero-text {
@@ -401,32 +578,67 @@ select option {
    left-to-right fill. */
 .dv-hero-inner {
   display: grid;
-  grid-template-columns: minmax(140px, 200px) minmax(280px, 1fr) minmax(280px, 360px);
+  /* The right column's max dropped further, to 220px, matching the
+     shrunk-down card stack below (.dv-hero-media) — the point of tightening
+     that stack is to hand its freed width to the headline in the middle and
+     to open up a real gap between the two, now that .dv-hero-title clips
+     its own overflow instead of relying on there always being enough room. */
+  /* Left column's minimum bumped from 140px to 156px to match the vault's
+     own enlarged 140px frame with a little breathing room again — it was
+     flush against the column edge at 140px with no margin left over. */
+  grid-template-columns: minmax(156px, 200px) minmax(300px, 1fr) minmax(170px, 220px);
   align-items: center;
-  gap: 32px;
+  gap: 40px;
 }
 
 .dv-hero-copy {
-  max-width: 560px;
+  position: relative;
+  /* No max-width here, unlike most of the site's centred copy blocks — the
+     headline needs to fill its whole grid track (see .dv-hero-inner) to
+     have any chance of fitting on one line. */
   margin: 0 auto;
+  padding: 20px 12px;
   text-align: center;
+  /* Grid items default to a content-based minimum width (min-width: auto);
+     without this, the nowrap title below would force this 1fr track wider
+     than its fair share and distort .dv-hero-inner's whole three-column
+     layout — with this, it's the title itself that overflows (silently,
+     via body's overflow-x: hidden) at the very narrow end of the range
+     where the grid genuinely doesn't have room for it. */
+  min-width: 0;
 }
 
-.dv-hero-copy .dv-hero-text { margin-left: auto; margin-right: auto; }
+/* A soft purple wash sitting behind the headline, filling the otherwise-bare
+   space around it — purely decorative, so it sits under the text/z-index
+   and never intercepts clicks. */
+.dv-hero-glow {
+  position: absolute;
+  inset: -40px;
+  z-index: -1;
+  background: radial-gradient(circle, rgba(168, 85, 247, 0.15) 0%, rgba(0, 0, 0, 0) 70%);
+  pointer-events: none;
+}
 
 /* Fixed width rather than flex-grow, and pinned to the right with its own
    margin: a flexible column here is what let the cluster's left edge drift
    toward the headline as the copy column shrank. Fixed and right-anchored,
-   the gap above is a floor the cards can never close. */
+   the gap above is a floor the cards can never close. Shrunk from 360x170
+   — tighter tile overlap below is what actually compresses the stack; this
+   just matches the box to it, handing the reclaimed width to the headline's
+   grid column (see .dv-hero-inner). */
 .dv-hero-media {
   position: relative;
   flex: 0 0 auto;
-  width: 360px;
-  height: 170px;
+  width: 210px;
+  height: 140px;
   margin-left: auto;
   display: flex;
   align-items: center;
   justify-content: center;
+  /* A coloured shadow hugging the tiles' own rendered shapes, on top of the
+     flat ellipse glow in .dv-hero-media::after below — together they give
+     the stack a lit-from-below edge rather than just a pool of light under it. */
+  filter: drop-shadow(0 10px 20px rgba(168, 85, 247, 0.6));
 }
 
 /* A large, two-tone glow behind the collage — purple and gold, the same pair
@@ -439,9 +651,48 @@ select option {
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(55% 55% at 42% 45%, rgba(159, 60, 255, 0.4), transparent 70%),
-    radial-gradient(45% 45% at 68% 55%, rgba(241, 199, 74, 0.22), transparent 72%);
+    radial-gradient(55% 55% at 42% 45%, rgba(159, 60, 255, 0.22), transparent 70%),
+    radial-gradient(45% 45% at 68% 55%, rgba(241, 199, 74, 0.12), transparent 72%);
   filter: blur(55px);
+}
+
+/* A subtle neon pool beneath the card stack, matching the one under the
+   vault opposite it — dimmed again from an earlier pass (0.32/0.15 alpha)
+   that was still reading as a brighter blob than the understated glow under
+   the slogan; this is meant to sit at roughly that same quiet level. Fixed
+   colours rather than anything sampled from the cards' own cover art, so
+   whatever products CatalogueController::heroMedia() picks next, this keeps
+   working without modification. z-index: 1 sits it above the hero's own
+   background layers while staying under the tiles themselves (z-index 1–4,
+   see .dv-hero-media-tile below). */
+.dv-hero-media::after {
+  content: "";
+  position: absolute;
+  left: 20%;
+  right: 20%;
+  bottom: 0;
+  height: 20px;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(168, 85, 247, 0.16) 0%, rgba(219, 39, 119, 0.08) 50%, rgba(0, 0, 0, 0) 80%);
+  filter: blur(14px);
+}
+
+/* The purple base line under the stack — a sleek horizontal light-shelf
+   matching .dv-hero-title::after's treatment under the slogan (a thin,
+   blurred, edge-faded gradient bar) rather than the soft pool above, which
+   is deliberately more diffuse. */
+.dv-hero-media-baseline {
+  position: absolute;
+  left: 15%;
+  right: 15%;
+  bottom: 0;
+  height: 3px;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(168, 85, 247, 0.9) 50%, transparent);
+  box-shadow: 0 4px 15px rgba(168, 85, 247, 0.5);
+  filter: blur(1.5px);
 }
 
 .dv-hero-media-tile {
@@ -453,12 +704,12 @@ select option {
   flex: none;
   cursor: pointer;
   /* A fixed pixel size rather than a percentage of the column now that the
-     column itself is a fixed width — scaled down again here so five cards
-     sit as a neat, self-contained accent on the right rather than a large
-     cluster competing with the (now two-line) headline. */
-  width: 100px;
+     column itself is a fixed width — scaled down further here (and
+     overlapped tighter below) so five cards sit as a compact accent rather
+     than competing with the headline for width. */
+  width: 68px;
   aspect-ratio: 3 / 4;
-  border-radius: 12px;
+  border-radius: 9px;
   overflow: hidden;
   background: linear-gradient(150deg, var(--dv-purple-shadow), #150826);
   box-shadow:
@@ -482,12 +733,18 @@ select option {
    focal point, symmetric rotation falling off to either side. Heavy overlap
    by design at this smaller size — the point is a compact fanned hand of
    cards, not five separated thumbnails — kept inside its fixed-width column
-   rather than spreading toward the copy next to it. */
-.dv-hero-media-tile:nth-child(1) { --ty: 18px; --rot: -14deg; --sc: 0.86; z-index: 1; --float-delay: 0s; }
-.dv-hero-media-tile:nth-child(2) { --ty: -4px; --rot: -6deg; --sc: 0.95; z-index: 2; margin-left: -36px; --float-delay: 0.5s; }
-.dv-hero-media-tile:nth-child(3) { --ty: -14px; --rot: 0deg; --sc: 1.04; z-index: 4; margin-left: -36px; --float-delay: 1s; }
-.dv-hero-media-tile:nth-child(4) { --ty: -4px; --rot: 6deg; --sc: 0.95; z-index: 3; margin-left: -36px; --float-delay: 1.5s; }
-.dv-hero-media-tile:nth-child(5) { --ty: 18px; --rot: 14deg; --sc: 0.86; z-index: 1; margin-left: -36px; --float-delay: 2s; }
+   rather than spreading toward the copy next to it.
+   nth-of-type, not nth-child: .dv-hero-media-baseline (a <div>, added for
+   the base light-bar) is now the first element inside .dv-hero-media,
+   ahead of these tiles (<a> elements) in the DOM. nth-child counts every
+   sibling regardless of tag, so it was quietly shifting each of these
+   rules onto the wrong tile — nth-of-type counts only same-tag (<a>)
+   siblings, which the baseline div, being a <div>, never affects. */
+.dv-hero-media-tile:nth-of-type(1) { --ty: 18px; --rot: -14deg; --sc: 0.86; z-index: 1; --float-delay: 0s; }
+.dv-hero-media-tile:nth-of-type(2) { --ty: -4px; --rot: -6deg; --sc: 0.95; z-index: 2; margin-left: -40px; --float-delay: 0.5s; }
+.dv-hero-media-tile:nth-of-type(3) { --ty: -14px; --rot: 0deg; --sc: 1.04; z-index: 4; margin-left: -40px; --float-delay: 1s; }
+.dv-hero-media-tile:nth-of-type(4) { --ty: -4px; --rot: 6deg; --sc: 0.95; z-index: 3; margin-left: -40px; --float-delay: 1.5s; }
+.dv-hero-media-tile:nth-of-type(5) { --ty: 18px; --rot: 14deg; --sc: 0.86; z-index: 1; margin-left: -40px; --float-delay: 2s; }
 
 /* Lifts, straightens and steps to the front on hover — a deliberate "picked
    up out of the pile" gesture rather than a plain zoom. Paused rather than
@@ -541,54 +798,211 @@ select option {
   filter: blur(30px);
 }
 
-/* The outer body: a square gold vault box, completely stationary — no
-   animation of any kind lives on this element. */
+/* A soft illumination pool beneath the vault — distinct from
+   .dv-hero-vault-glow above (a symmetric aura around the whole piece): this
+   sits low and flat, like light actually pooling on a surface. Toned down
+   from an earlier, much brighter version (0.95/0.5 alpha, no size limit)
+   that read as a solid glowing blob rather than ambient light.
+   bottom is 40px, not 0: .dv-hero-vault is 220px tall and centers its
+   120px frame, so the frame's own bottom edge sits 40-50px above this
+   element's containing box — bottom: 0 would anchor this to the empty
+   space at the very bottom of that box, floating well below the vault
+   itself rather than touching it. z-index: 0 (not 1) for the same
+   structural reason: .dv-hero-vault-frame is also z-index: 1, and since
+   this pseudo-element is generated after it in paint order, giving it an
+   equal z-index would place the glow ON TOP of the vault instead of
+   behind it. */
+.dv-hero-vault::after {
+  content: "";
+  position: absolute;
+  left: 22%;
+  right: 22%;
+  bottom: 40px;
+  height: 22px;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(251, 191, 36, 0.32) 0%, rgba(245, 158, 11, 0.15) 50%, rgba(0, 0, 0, 0) 80%);
+  filter: blur(14px);
+}
+
+/* The gold base line under the vault — a sleek horizontal light-shelf
+   matching .dv-hero-title::after's treatment under the slogan, rather than
+   the soft pool above (which is deliberately more diffuse). Sits at the
+   same 40px offset as ::after above, for the same reason: that's where the
+   frame's own bottom edge actually is. Uses the free ::before slot — unlike
+   .dv-hero-media, nothing else on .dv-hero-vault claims it. */
+.dv-hero-vault::before {
+  content: "";
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  bottom: 40px;
+  height: 3px;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(241, 199, 74, 0.9) 50%, transparent);
+  box-shadow: 0 4px 15px rgba(241, 199, 74, 0.5);
+  filter: blur(1.5px);
+}
+
+/* The outer body: a true circular vault, GOLD again (a dark metallic ring
+   was tried in the previous pass and reverted per brand feedback — the
+   frame stays gold, only the inner door goes silver). .dv-hero-vault-frame
+   flex-centers the smaller .dv-hero-vault-face inside it, and the gap
+   between the two is the visible rim the rivets sit on — widened from 10px
+   to 18px per side (140px frame, 104px face) so it reads as a substantial
+   band rather than a thin edge, especially once the door swings open.
+   A quick rattle plays at the start of every cycle — see dv-hero-vault-
+   shake below — timed to settle just before the door itself starts
+   swinging open at 30% (the shared cycle is --dv-hero-vault-cycle, 8s), so
+   the sequence reads as shake -> pause -> open -> spill -> close rather
+   than shaking through the whole loop. */
 .dv-hero-vault-frame {
   position: relative;
   z-index: 1;
-  width: 120px;
-  height: 120px;
-  border-radius: 16px;
+  width: 140px;
+  height: 140px;
+  border-radius: 50%;
   background: radial-gradient(120% 120% at 30% 20%, #ffe9a8, #f1c74a 55%, #a9760c 100%);
   box-shadow:
     0 0 0 1px rgba(74, 47, 0, 0.6),
-    inset 0 0 0 4px rgba(255, 255, 255, 0.12),
+    inset 0 0 0 4px rgba(255, 255, 255, 0.14),
+    inset 0 3px 6px rgba(255, 255, 255, 0.2),
+    inset 0 -8px 14px rgba(0, 0, 0, 0.35),
     0 20px 40px -18px rgba(0, 0, 0, 0.75);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: dv-hero-vault-shake var(--dv-hero-vault-cycle) ease-in-out infinite;
+}
+
+/* An inner face, one shade darker than the frame's own gold, so the thick
+   rim still reads as a distinct band around it rather than the two
+   blending into one flat gold disc. */
+.dv-hero-vault-face {
+  position: relative;
+  z-index: 1;
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  background: radial-gradient(120% 120% at 30% 20%, #f6d27f, #d99f1f 55%, #8a5c05 100%);
+  box-shadow: inset 0 0 0 2px rgba(74, 47, 0, 0.55);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
+/* Evenly spaced around the rim between the frame's edge (70px radius) and
+   the face's edge (52px radius) — the standard clock-hands placement: each
+   rivet is centred on the ring's own centre point (top/left 50% + a
+   negative margin of half its own size), then rotated by its own --i step
+   and pushed outward, so the rotation origin and the translate distance
+   are both exactly right regardless of which rivet it is. */
+.dv-hero-vault-rivets {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.dv-hero-vault-rivet {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff3d4, #b37a08 60%, #5c3d00 100%);
+  box-shadow: 0 0 0 1px rgba(74, 47, 0, 0.65), inset 0 0 1px rgba(255, 255, 255, 0.6);
+  transform: rotate(calc(var(--i) * 30deg)) translateY(-61px);
+}
+
+@keyframes dv-hero-vault-shake {
+  0%, 8%, 100% { transform: translateX(0) rotate(0deg); }
+  1%           { transform: translateX(-3px) rotate(-1.5deg); }
+  2%           { transform: translateX(3px) rotate(1.5deg); }
+  3%           { transform: translateX(-3px) rotate(-1deg); }
+  4%           { transform: translateX(3px) rotate(1deg); }
+  5%           { transform: translateX(-2px) rotate(-0.5deg); }
+  6%           { transform: translateX(2px) rotate(0.5deg); }
+  7%           { transform: translateX(0) rotate(0deg); }
+}
+
+/* A direct, on-demand replay of the same rattle for anyone hovering rather
+   than waiting for the ambient cycle to come back around. Overrides the
+   ambient animation for as long as the pointer stays over it, resuming the
+   synced cycle (restarted) once it leaves. */
+.dv-hero-vault-frame:hover {
+  animation: dv-hero-vault-shake-hover 0.5s ease-in-out;
+}
+
+/* Same footprint as .dv-hero-vault-frame (120x120, z-index: 1) so a real
+   video/image vault body drops into the identical spot the fallback SVG
+   frame occupies — .dv-hero-vault-glow/::before/::after and
+   .dv-hero-vault-particles are all separate layers around this box
+   already, so nothing else needs to move when this swaps in. */
+.dv-hero-vault-media {
+  position: relative;
+  z-index: 1;
+  width: 120px;
+  height: 120px;
+  object-fit: contain;
+  display: block;
+}
+
+@keyframes dv-hero-vault-shake-hover {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  20%      { transform: translateX(-4px) rotate(-2deg); }
+  40%      { transform: translateX(4px) rotate(2deg); }
+  60%      { transform: translateX(-3px) rotate(-1deg); }
+  80%      { transform: translateX(3px) rotate(1deg); }
+}
+
 /* The round opening in the body's face — dark, recessed, sat behind the
-   wheel so it's only ever seen once the wheel swings away from it. */
+   wheel so it's only ever seen once the wheel swings away from it. Shrunk
+   from 86px to 68px and given a thick solid ring via the non-inset
+   box-shadow below: a flat dark disc close to the door's own size read as
+   a thin pipe opening once the door swung away, so the visible dark hole
+   is now smaller and wrapped in a substantial bronze wall band instead —
+   that band is what actually reads as chamber wall depth, not the disc. */
 .dv-hero-vault-interior {
   position: absolute;
   z-index: 0;
   top: 50%;
   left: 50%;
   translate: -50% -50%;
-  width: 86px;
-  height: 86px;
+  width: 68px;
+  height: 68px;
   border-radius: 50%;
   background: #150826;
-  box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.85);
+  box-shadow:
+    inset 0 0 16px rgba(0, 0, 0, 0.85),
+    inset 0 8px 14px rgba(0, 0, 0, 0.6),
+    0 0 0 13px #6b4a12,
+    0 0 0 15px rgba(74, 47, 0, 0.6);
 }
 
 /* The wheel is the only moving door: hinged on its own right edge, it
    swings outward on a 3D rotation, revealing .dv-hero-vault-interior
    behind it. Circular (border-radius: 50%) so the hinge reads as a round
-   vault door, not a square panel swinging on a circular face. */
+   vault door, not a square panel swinging on a circular face. The box-
+   shadow here (on an otherwise transparent element — only its 66px wheel
+   child paints) casts a soft dark ring at the door's own 96px boundary,
+   so the door reads as sitting physically proud of the dark chamber once
+   it swings open rather than the wheel just floating over it. */
 .dv-hero-vault-door {
   position: relative;
   z-index: 1;
-  width: 90px;
-  height: 90px;
+  width: 96px;
+  height: 96px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   transform-style: preserve-3d;
   transform-origin: left center;
+  box-shadow: 0 6px 14px -4px rgba(0, 0, 0, 0.65);
   animation: dv-hero-vault-door-swing var(--dv-hero-vault-cycle) ease-in-out infinite;
 }
 
@@ -613,7 +1027,14 @@ select option {
   animation: dv-vault-sheen 6s ease-in-out infinite;
 }
 
-.dv-hero-vault-wheel { animation: dv-vault-spin 22s linear infinite; }
+/* CSS filter, not an SVG feDropShadow def — same visual result (a soft cast
+   shadow tracing the wheel's own silhouette) without needing a second
+   <filter> element wired to the SVG root. Lifts the chrome wheel physically
+   off the dark chamber behind it once the door swings open. */
+.dv-hero-vault-wheel {
+  animation: dv-vault-spin 22s linear infinite;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.5));
+}
 
 /* The spill layer sits over the whole column, so coins/keys/cards can drift
    past the frame's edges rather than being clipped to the door itself. */
@@ -638,7 +1059,8 @@ select option {
   animation: dv-hero-vault-spill var(--dv-hero-vault-cycle) ease-out infinite;
 }
 
-.dv-hero-vault-key { filter: drop-shadow(0 0 6px rgba(250, 204, 21, 0.5)); }
+.dv-hero-vault-coin { filter: drop-shadow(0 0 5px rgba(241, 199, 74, 0.65)); }
+.dv-hero-vault-key { filter: drop-shadow(0 0 7px rgba(250, 204, 21, 0.7)); }
 
 .dv-hero-vault-mini-card {
   width: 16px;
@@ -646,6 +1068,7 @@ select option {
   border-radius: 3px;
   background: linear-gradient(150deg, var(--dv-purple-shadow), #150826);
   box-shadow: 0 0 0 1px rgba(241, 199, 74, 0.55);
+  filter: drop-shadow(0 0 6px rgba(176, 92, 255, 0.5));
 }
 
 @keyframes dv-hero-vault-spill {
@@ -655,19 +1078,64 @@ select option {
   80%, 100% { translate: var(--tx) var(--ty); rotate: var(--rot); opacity: 0; }
 }
 
+/* Ambient glow particles: small embers drifting up out of the vault,
+   independent of whatever renders the vault body itself (fallback SVG
+   today, potentially a video/image asset later — see
+   config('storefront.hero_vault')) since this is a separate decorative
+   layer, not baked into the door/wheel markup. Pure CSS, no canvas/JS:
+   each <span>'s start position, drift distance and timing come from
+   inline custom properties set per-instance in hero-vault.blade.php,
+   read by the one shared keyframe below — the same pattern the
+   coin/key/mini-card spill above already uses. Sits at z-index: 0, same
+   as .dv-hero-vault-glow, so it stays behind .dv-hero-vault-frame
+   (z-index: 1) rather than obscuring the door. */
+.dv-hero-vault-particles {
+  position: absolute;
+  inset: -10%;
+  z-index: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.dv-hero-vault-particle {
+  position: absolute;
+  left: var(--px, 50%);
+  bottom: var(--pb, 10%);
+  width: var(--ps, 4px);
+  height: var(--ps, 4px);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 230, 170, 0.95), rgba(241, 199, 74, 0.4) 60%, transparent 100%);
+  box-shadow: 0 0 6px 1px rgba(241, 199, 74, 0.55);
+  opacity: 0;
+  animation: dv-hero-vault-particle-drift var(--pd, 4s) ease-in-out infinite;
+  animation-delay: var(--pdelay, 0s);
+}
+
+@keyframes dv-hero-vault-particle-drift {
+  0%   { transform: translate(0, 0) scale(0.5); opacity: 0; }
+  15%  { opacity: 0.9; }
+  55%  { transform: translate(var(--pdx, 6px), calc(var(--pdy, -60px) * 0.55)) scale(1); opacity: 0.7; }
+  100% { transform: translate(calc(var(--pdx, 6px) * 1.7), var(--pdy, -60px)) scale(0.3); opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .dv-hero-vault-frame,
+  .dv-hero-vault-frame:hover,
   .dv-hero-vault-door,
   .dv-hero-vault-door-sheen,
   .dv-hero-vault-wheel,
   .dv-hero-vault-coin,
   .dv-hero-vault-key,
-  .dv-hero-vault-mini-card { animation: none; }
+  .dv-hero-vault-mini-card,
+  .dv-hero-vault-particle { animation: none; opacity: 0; }
 }
 
 /* Both side columns are a bonus, not the point of the hero — dropped below
-   ~860px rather than squeezed into columns too narrow for the vault visual
+   ~960px (raised slightly from the site's usual 860px breakpoint, since the
+   nowrap headline needs a bit more room before the 3-column squeeze gets
+   tight) rather than squeezed into columns too narrow for the vault visual
    or box art, leaving one centred column. */
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   .dv-hero-inner { grid-template-columns: 1fr; }
   .dv-hero-vault,
   .dv-hero-media { display: none; }
@@ -1017,18 +1485,110 @@ select option {
   50%      { transform: translateY(6px); }
 }
 
+/* .dv-vault-art-box is a tight, invisible anchor sized to where the actual
+   art sits, so the close button can pin to ITS corner rather than the
+   corner of .dv-left-mascot-stage (182x150) or .dv-left-mascot (which also
+   stacks in the graphic's own animation offsets) — both of which are
+   larger than the visible art and left the button floating in empty space
+   above it. -full covers the whole stage (video/image fill it edge to
+   edge); -tight matches the gold vault body <rect> (x=96 y=60 w=84 h=86)
+   in the fallback SVG's 230x190 viewBox at its rendered scale (~0.79x, see
+   vault-mascot-left.blade.php for the math). */
+/* z-index: 5 here, not 1 — .dv-vault-art-box and .dv-left-mascot-character
+   (the SVG) are siblings that both create their own stacking context
+   (position + z-index), and the SVG comes second in DOM order. At equal
+   z-index the later element wins the paint order regardless of what
+   z-index its own children use internally, so the art-box (and the close
+   button inside it) was painting BEHIND the vault graphic. Raising the
+   art-box's z-index above the character's (still 1) fixes that. */
+.dv-vault-art-box {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.dv-vault-art-box-full {
+  inset: 0;
+}
+
+/* Percentages of .dv-left-mascot-stage's own box (same 76/47/66/68px out of
+   182x150 as before, just expressed relatively) rather than fixed px — the
+   stage is now fluid-sized (clamp() above), and fixed px here would drift
+   off the actual art at any size other than the old 182x150 desktop one. */
+.dv-vault-art-box-tight {
+  left: 41.76%;
+  top: 31.33%;
+  width: 36.26%;
+  height: 45.33%;
+}
+
+/* Matches .dv-mascot-close's own placement (relative to the right-hand
+   widget's tight .dv-mascot-avatar-wrap, not its outer .dv-mascot box) and
+   styling (small dark circular badge, gold border, hover glow). */
+.dv-left-mascot-close {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 50;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(241, 199, 74, 0.4);
+  background: var(--dv-purple-shadow);
+  color: var(--dv-text);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.dv-left-mascot-close:hover,
+.dv-left-mascot-close:focus-visible {
+  transform: scale(1.1);
+  background: #3a0f14;
+  border-color: #ff6b6b;
+  color: #ff8f8f;
+}
+
+/* animation: none is required here, not optional — .dv-left-mascot itself
+   carries the infinite float-mascot keyframe animation (unlike the
+   right-hand widget, where the equivalent float lives on an inner button,
+   not the element .dv-mascot-hidden targets), and a running keyframe
+   animation overrides a transition on the same property. Without this, the
+   fade-out below would never actually be visible. */
+.dv-left-mascot-hidden {
+  animation: none;
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 0.3s ease, transform 0.3s ease;
+  pointer-events: none;
+}
+
+/* Fluid width between the old mobile (91px) and desktop (182px) sizes,
+   height derived from aspect-ratio rather than fixed per breakpoint — scales
+   continuously with viewport width instead of snapping at two fixed sizes,
+   so nothing (the character art, or the close button anchored to
+   .dv-vault-art-box-tight below, which is now positioned in % of this box
+   rather than fixed px for the same reason) clips or drifts off at sizes
+   between the old breakpoints. */
 .dv-left-mascot-stage {
   position: relative;
-  width: 182px;
-  height: 150px;
+  width: clamp(91px, 20vw, 182px);
+  aspect-ratio: 182 / 150;
   overflow: visible;
 }
 
 .dv-left-mascot-video,
-.dv-left-mascot-lottie {
+.dv-left-mascot-image {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  display: block;
 }
 
 .dv-left-mascot-character {
@@ -1114,14 +1674,40 @@ select option {
   .dv-left-mascot-coin { animation: none; opacity: 1; }
 }
 
-/* Mobile responsive scalings */
+/* Mobile responsive scalings. Stage size itself is now fluid (see
+   .dv-left-mascot-stage's clamp() above), so only corner position needs
+   adjusting here. */
 @media (max-width: 860px) {
   .dv-left-mascot { bottom: 12px; left: 12px; }
-  .dv-left-mascot-stage { width: 121px; height: 100px; }
 }
 
-@media (max-width: 480px) {
-  .dv-left-mascot-stage { width: 91px; height: 76px; }
+/* Both floating mascots (left vault character, right assistant widget) are
+   hidden below tablet width — on a small screen they sit over checkout-
+   relevant content (basket, category grid, product cards) with no room to
+   float clear of it the way they do on wider layouts. Hidden on the OUTER
+   fixed container, not the individual close button/stage/spill inside it —
+   display: none on a container removes its whole subtree from rendering,
+   so there is no separate rule needed (or possible) to "orphan-proof" the
+   close button or coin spill separately; hiding the parent already takes
+   every descendant with it.
+
+   !important here is load-bearing, not defensive styling: .dv-mascot's own
+   base rule (display: flex, unconditional) is defined much later in this
+   file than this media query. Equal specificity + later source order means
+   that unconditional rule was winning the cascade at EVERY width, including
+   under 768px, silently overriding the plain `display: none` this block
+   used to have — the mascot never actually hid. !important is what makes a
+   media-scoped override reliably beat a later unconditional rule
+   regardless of where either one sits in the file.
+
+   Both containers are position: fixed, so they already take up no space in
+   document flow — hiding them introduces no gap or shift in the
+   hero/catalog sections beneath. All animation/positioning rules above
+   stay fully intact above this width; this is the only rule that touches
+   mobile. */
+@media (max-width: 768px) {
+  .dv-left-mascot,
+  .dv-mascot { display: none !important; }
 }
 
 /* ---------------------------------------------------------------- sections */
@@ -1440,24 +2026,26 @@ select option {
 
 /* Glassmorphism chip: translucent surface, blurred backdrop, a thin gold-
    tinted border — same border/radius language as the rest of the shop
-   (--dv-border, --dv-radius) rather than a one-off look. */
+   (--dv-border, --dv-radius) rather than a one-off look. Logo-only now (the
+   adjacent name label was removed — the official artwork already carries
+   the brand name, so the text was a duplicate), so this sizes to fit the
+   logo itself rather than a text run: padding trimmed back down from
+   14px 22px and every text-only property (font/letter-spacing/colour) is
+   gone along with the label that used them. .dv-partners-marquee's own
+   max-width is deliberately NOT touched here (see its comment: it's
+   calibrated to stay under one full chip-set's width so the -50% scroll
+   loop keeps hiding its seam). */
 .dv-partners-chip {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
   flex: 0 0 auto;
-  padding: 10px 18px;
+  padding: 10px 20px;
   border-radius: var(--dv-radius);
   border: 1px solid var(--dv-border);
   background: rgba(36, 18, 66, 0.4);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.6);
-  color: var(--dv-gold-pale);
-  font-weight: 700;
-  font-size: 0.92rem;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
   transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
 }
 
@@ -1467,8 +2055,21 @@ select option {
   transform: translateY(-2px);
 }
 
-.dv-partners-chip svg { width: 18px; height: 18px; color: var(--dv-gold-bright); flex-shrink: 0; }
-.dv-partners-chip span { color: var(--dv-text); }
+.dv-partners-chip svg { width: 20px; height: 20px; color: var(--dv-gold-bright); flex-shrink: 0; }
+
+/* Real supplier logo, sitting where the fallback SVG icon would — same
+   flex-centered row, so vertical centering is automatic. Height-capped
+   rather than width-capped since the four source files are very different
+   aspect ratios (a wide wordmark webp, near-square svg marks, a wide png),
+   and object-fit: contain with width: auto keeps each one at its own
+   natural proportions instead of stretching or cropping it. */
+.dv-partners-logo {
+  max-height: 28px;
+  width: auto;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .dv-partners-track { animation: none; }
@@ -1476,15 +2077,17 @@ select option {
 
 @media (max-width: 860px) {
   .dv-partners-marquee { max-width: min(340px, 86vw); }
-  .dv-partners-chip { padding: 9px 15px; font-size: 0.85rem; gap: 7px; }
+  .dv-partners-chip { padding: 9px 16px; }
   .dv-partners-track { gap: 12px; animation-duration: 18s; }
   .dv-partners-fade { width: 36px; }
+  .dv-partners-logo { max-height: 24px; }
 }
 
 @media (max-width: 480px) {
   .dv-partners-marquee { max-width: min(260px, 84vw); }
-  .dv-partners-chip { padding: 8px 12px; font-size: 0.78rem; }
-  .dv-partners-chip svg { width: 16px; height: 16px; }
+  .dv-partners-chip { padding: 8px 12px; }
+  .dv-partners-chip svg { width: 17px; height: 17px; }
+  .dv-partners-logo { max-height: 20px; }
 }
 
 /* ---------------------------------------------------------------- products */
@@ -1842,6 +2445,12 @@ select option {
   transition: box-shadow 0.18s ease;
 }
 
+/* Product-card split: game keys read as a poster, everything else as a
+   landscape card face — see product-card.blade.php for the category rule.
+   Overrides the 16/10 default above, used elsewhere (e.g. the blog list). */
+.dv-card-media-portrait { aspect-ratio: 2 / 3; }
+.dv-card-media-landscape { aspect-ratio: 16 / 9; }
+
 /* Brighter on hover, the same two colours pushed up. */
 .dv-card:hover .dv-card-media,
 .dv-card:focus-visible .dv-card-media {
@@ -1882,6 +2491,35 @@ select option {
   object-position: center;
   display: block;
   background: linear-gradient(150deg, var(--dv-purple-shadow), #150826);
+}
+
+/*
+ * Product-card artwork: direct edge-to-edge fill, replacing the two-layer
+ * blurred-backdrop approach tried here previously (removed — it never
+ * rendered reliably and was dropped in favour of this after repeated fix
+ * attempts). object-fit: cover crops a cover that doesn't match the card's
+ * aspect ratio rather than letterboxing it — the client explicitly chose
+ * this trade-off over empty/dark space around the image.
+ *
+ * Scoped under .dv-card-media (0,2,0), not just the bare class (0,1,0) —
+ * needed to beat .dv-card-media img above (0,1,1), which otherwise matches
+ * this too (an <img> descendant of .dv-card-media) and would silently force
+ * it back to object-fit: contain.
+ */
+.dv-card-media .dv-card-media-fg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+  /* Sharper downscaling on the older engines that respect this (WebKit/
+     Blink); browsers without it just ignore the line and use their default
+     scaler. Cosmetic only — doesn't change what's flagged as low-resolution
+     below, which is measured from the source file, not how it's displayed. */
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: high-quality;
 }
 
 .dv-card-fallback {
@@ -2228,6 +2866,15 @@ select option {
 .dv-account-card p { margin: 0 0 8px; color: var(--dv-text-muted); font-size: 0.9rem; }
 .dv-account-card b { color: var(--dv-text); margin-right: 8px; }
 
+.dv-card-title { margin: 0 0 12px; font-size: 1.05rem; color: var(--dv-text); }
+
+.dv-badge-on {
+  display: inline-block;
+  background: rgba(60, 200, 120, 0.16);
+  border: 1px solid rgba(60, 200, 120, 0.45);
+  color: #6fe0a0;
+}
+
 /* ------------------------------------------------------------------ support */
 
 .dv-form textarea,
@@ -2434,6 +3081,9 @@ select.dv-select {
 
   .dv-account-nav { flex-wrap: wrap; }
 
+  .dv-user-name { max-width: 80px; }
+  .dv-user-dropdown { right: auto; left: 0; }
+
   .dv-search { flex-basis: 100%; max-width: none; order: 10; }
 
   /* The region and currency controls stack rather than crushing together. */
@@ -2452,7 +3102,6 @@ select.dv-select {
 @media (max-width: 560px) {
   .dv-product-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
   .dv-page-title { font-size: 1.4rem; }
-  .dv-hero-title { font-size: 2rem; }
   .dv-section { padding-top: 26px; padding-bottom: 26px; }
 }
 

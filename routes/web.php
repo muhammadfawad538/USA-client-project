@@ -137,6 +137,7 @@ Route::name('shop.')->middleware('storefront.locale')->group(function () {
             Route::get('/account', [AccountController::class, 'dashboard'])->name('account');
             Route::get('/account/dv-gold', [AccountController::class, 'loyalty'])->name('loyalty');
             Route::get('/account/recovery-codes', [TwoFactorController::class, 'showRecoveryCodesOnce'])->name('account.recovery-codes');
+            Route::post('/account/recovery-codes/regenerate', [TwoFactorController::class, 'regenerateRecoveryCodes'])->name('account.recovery-codes.regenerate');
             Route::post('/logout', [AccountController::class, 'logout'])->name('logout');
 
             // Support. Signed in only, because a ticket is tied to a person and their

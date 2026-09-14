@@ -10,26 +10,61 @@
     Config: config('storefront.left_mascot') — 'enabled' toggles the whole
     thing off, 'media_type' picks what .dv-left-mascot-stage renders:
       - 'video'   : media_path is a transparent webm/mp4 URL, looped/muted.
-      - 'lottie'  : media_path is a Lottie JSON URL; this only renders the
-                    empty player container with the src on a data attribute —
-                    no Lottie library is wired in yet, so a player script
-                    reading data-lottie-src is what makes it actually play.
+      - 'image'   : media_path is a static or animated image URL — animated
+                    (.apng/.gif) or static 3D render (.png/.webp), all just a
+                    plain <img>, since browsers animate APNG/GIF natively
+                    with no player/library needed.
       - 'fallback': the hand-built SVG/CSS character + coins below, used
                     whenever no real asset is configured yet.
+
+    No animation library is loaded for any of these — all three are native
+    browser media elements. (A JSON-driven player, e.g. Lottie, was wired in
+    here at one point and then deliberately removed in favour of this
+    simpler standard-asset-only pipeline; don't reintroduce one without
+    asking first.)
 --}}
 @php
     $leftMascot = config('storefront.left_mascot');
 @endphp
 
 @if (($leftMascot['enabled'] ?? false))
-    <div class="dv-left-mascot" id="dv-left-mascot" aria-hidden="true">
+    <div class="dv-left-mascot" id="dv-left-mascot">
+        {{-- .dv-left-mascot-stage is 182x150, but the vault character itself
+             (SVG viewBox 230x190, uniformly scaled to fit) only occupies
+             part of that box — legs and the coin pile extend well below the
+             vault body, and the spanner extends above/right of it. Anchoring
+             the close button to the stage's own top-right corner therefore
+             still lands it in the empty air above the actual gold vault
+             square, not tight against it.
+
+             .dv-vault-art-box is a tight, non-rendered anchor div sized and
+             positioned to match the vault body <rect> (x=96 y=60 w=84 h=86
+             in the SVG's 230x190 viewBox) at its actual rendered scale
+             (230x190 -> 182x150, i.e. ~0.79x): left 76px, top 47px,
+             width 66px, height 68px. The button sits on its top-right
+             corner exactly the way .dv-mascot-close sits on the corner of
+             .dv-mascot-avatar-wrap (the right-hand widget's tight circular
+             avatar wrapper) rather than on the corner of that widget's
+             whole outer box. The video/image branches fill the full stage
+             already, so they use the stage itself as their art box. --}}
         <div class="dv-left-mascot-stage">
             @if ($leftMascot['media_type'] === 'video' && ! empty($leftMascot['media_path']))
-                <video class="dv-left-mascot-video" src="{{ $leftMascot['media_path'] }}"
+                <div class="dv-vault-art-box dv-vault-art-box-full">
+                    <button type="button" class="dv-left-mascot-close" id="dv-left-mascot-close" aria-label="{{ __('Close mascot') }}">&times;</button>
+                </div>
+                <video class="dv-left-mascot-video" src="{{ $leftMascot['media_path'] }}" aria-hidden="true"
                     autoplay muted loop playsinline></video>
-            @elseif ($leftMascot['media_type'] === 'lottie' && ! empty($leftMascot['media_path']))
-                <div class="dv-left-mascot-lottie" data-lottie-src="{{ $leftMascot['media_path'] }}"></div>
+            @elseif ($leftMascot['media_type'] === 'image' && ! empty($leftMascot['media_path']))
+                <div class="dv-vault-art-box dv-vault-art-box-full">
+                    <button type="button" class="dv-left-mascot-close" id="dv-left-mascot-close" aria-label="{{ __('Close mascot') }}">&times;</button>
+                </div>
+                {{-- APNG/GIF animate on their own once loaded; a plain PNG/WebP
+                     just sits static — no JS needed either way. --}}
+                <img class="dv-left-mascot-image" src="{{ $leftMascot['media_path'] }}" alt="" aria-hidden="true">
             @else
+                <div class="dv-vault-art-box dv-vault-art-box-tight">
+                    <button type="button" class="dv-left-mascot-close" id="dv-left-mascot-close" aria-label="{{ __('Close mascot') }}">&times;</button>
+                </div>
                 {{-- Fallback, matching the client's sketch: a square gold
                      vault-box character with a spinning star/dial lock on
                      its face, curved outward-flaring legs, and a real
@@ -38,7 +73,7 @@
                      panel hangs open flat to the left on two hinges, with a
                      dense pile of small DV coins cascading out of its
                      bottom onto the ground. --}}
-                <svg class="dv-left-mascot-character" viewBox="0 0 230 190" width="182" height="150" focusable="false">
+                <svg class="dv-left-mascot-character" viewBox="0 0 230 190" width="182" height="150" focusable="false" aria-hidden="true">
                     <defs>
                         <linearGradient id="dvLeftMascotGold" x1="0" y1="0" x2="1" y2="1">
                             <stop offset="0%" stop-color="#fff3d4" />
@@ -186,4 +221,28 @@
             @endif
         </div>
     </div>
+
+    {{-- Like .dv-mascot (right-hand widget), dismissal is in-memory only —
+         no storage of any kind, so a refresh (hard or soft) always shows
+         the mascot again. --}}
+    <script>
+        (function () {
+            var STORAGE_KEY = 'left_mascot_dismissed';
+            var mascot = document.getElementById('dv-left-mascot');
+
+            try {
+                // Clean up legacy persisted dismissal from earlier builds of
+                // this feature, so no one stays stuck permanently hidden.
+                localStorage.removeItem(STORAGE_KEY);
+                sessionStorage.removeItem(STORAGE_KEY);
+            } catch (e) {}
+
+            if (!mascot) return;
+
+            document.getElementById('dv-left-mascot-close')?.addEventListener('click', function () {
+                mascot.classList.add('dv-left-mascot-hidden');
+                setTimeout(function () { mascot.remove(); }, 300);
+            });
+        })();
+    </script>
 @endif

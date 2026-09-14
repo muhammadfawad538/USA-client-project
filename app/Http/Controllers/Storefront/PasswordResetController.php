@@ -68,7 +68,8 @@ class PasswordResetController extends Controller
         }
 
         return view('storefront.auth.reset-password-verify', [
-            'resendIn' => $this->otp->secondsUntilResendAllowed($customer),
+            'resendIn'    => $this->otp->secondsUntilResendAllowed($customer),
+            'maskedEmail' => CustomerOtpService::maskEmail($customer->email),
         ] + $this->chrome());
     }
 

@@ -54,8 +54,11 @@ class ImageOrientation
      * was being silently swallowed by the catch below, so this never
      * actually measured anything). A context reaches it only via the
      * per-request default set here.
+     *
+     * Public so MediaRequirements can reuse the same measuring/timeout logic
+     * for its low-resolution check, rather than duplicating it.
      */
-    private static function dimensions(string $url): ?array
+    public static function dimensions(string $url): ?array
     {
         stream_context_set_default([
             'http' => ['timeout' => self::TIMEOUT_SECONDS, 'method' => 'GET'],

@@ -35,6 +35,31 @@ class CustomerOtpService
     private const RECOVERY_CODE_COUNT = 8;
     private const RECOVERY_CODE_LENGTH = 8;
 
+    /**
+     * Masks an email address for display on a verification page — enough
+     * left visible to recognise the account is yours, not enough to be
+     * useful to anyone reading over a shoulder. "awaisaslam668@gmail.com"
+     * becomes "aw*********68@gmail.com".
+     */
+    public static function maskEmail(string $email): string
+    {
+        [$local, $domain] = array_pad(explode('@', $email, 2), 2, '');
+
+        if ($domain === '') {
+            return $email;
+        }
+
+        $length = strlen($local);
+
+        $masked = match (true) {
+            $length <= 2 => str_repeat('*', $length),
+            $length <= 4 => $local[0].str_repeat('*', $length - 1),
+            default      => substr($local, 0, 2).str_repeat('*', $length - 4).substr($local, -2),
+        };
+
+        return "{$masked}@{$domain}";
+    }
+
     /** Seconds still to wait before another code may be sent, or 0 if one can be sent right now. */
     public function secondsUntilResendAllowed(Customer $customer): int
     {

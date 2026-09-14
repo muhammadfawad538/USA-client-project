@@ -24,6 +24,37 @@
             <a class="dv-detail-link" href="{{ route('shop.support') }}">{{ __('Support tickets') }}</a>
         </p>
 
+        <div class="dv-account-card dv-security-card" id="security">
+            <h2 class="dv-card-title">{{ __('Security & Two-Factor Authentication') }}</h2>
+
+            <p>
+                <b>{{ __('Status') }}</b>
+                <span class="dv-badge dv-badge-on">{{ __('Enabled via Email OTP') }}</span>
+                {{ __('— required for every DigVault account.') }}
+            </p>
+
+            <p>
+                <b>{{ __('Backup recovery codes') }}</b>
+                @if ($recoveryCodesTotal > 0)
+                    {{ __(':remaining of :total unused', ['remaining' => $recoveryCodesRemaining, 'total' => $recoveryCodesTotal]) }}
+                @else
+                    {{ __('None generated yet') }}
+                @endif
+            </p>
+
+            <p class="dv-form-alt">
+                {{ __('Codes cannot be shown again once you leave this page, only replaced. Regenerating immediately invalidates every existing code.') }}
+            </p>
+
+            <form method="POST" action="{{ route('shop.account.recovery-codes.regenerate') }}"
+                onsubmit="return confirm({{ json_encode(__('This invalidates all existing recovery codes and issues a new set. Continue?')) }});">
+                @csrf
+                <button type="submit" class="dv-form-submit">
+                    {{ $recoveryCodesTotal > 0 ? __('Regenerate recovery codes') : __('Generate recovery codes') }}
+                </button>
+            </form>
+        </div>
+
         <form method="POST" action="{{ route('shop.logout') }}">
             @csrf
             <button type="submit" class="dv-form-submit">{{ __('Sign out') }}</button>

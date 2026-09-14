@@ -126,9 +126,14 @@ class AccountController extends Controller
 
     public function dashboard(): View
     {
+        $customer = Auth::guard('customer')->user();
+        $codes    = $customer->recovery_codes ?? [];
+
         return view('storefront.account.index', [
-            'customer' => Auth::guard('customer')->user(),
-            'cart'     => $this->basket->current(),
+            'customer'                => $customer,
+            'cart'                    => $this->basket->current(),
+            'recoveryCodesTotal'      => count($codes),
+            'recoveryCodesRemaining'  => collect($codes)->filter(fn (array $c) => ($c['used_at'] ?? null) === null)->count(),
         ] + $this->chrome());
     }
 

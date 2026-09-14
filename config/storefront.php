@@ -217,9 +217,11 @@ return [
     | accept the real thing later without touching the Blade/CSS again.
     |
     | media_type: 'fallback' (default; the SVG/CSS built here), 'video' (webm
-    | or mp4, set media_path to its URL), or 'lottie' (set media_path to the
-    | JSON URL). Swapping media_type/media_path is the whole update — no
-    | deploy of new markup required for that step.
+    | or mp4, set media_path to its URL), or 'image' (an animated .apng/.gif
+    | or a static 3D .png/.webp render, set media_path to its URL). All are
+    | plain browser media elements — no animation library involved.
+    | Swapping media_type/media_path is the whole update — no deploy of new
+    | markup required for that step.
     |
     */
 
@@ -227,6 +229,31 @@ return [
         'enabled'    => env('STOREFRONT_LEFT_MASCOT', true),
         'media_type' => env('STOREFRONT_LEFT_MASCOT_TYPE', 'fallback'),
         'media_path' => env('STOREFRONT_LEFT_MASCOT_PATH'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Hero banner vault (the swinging-door animation on the homepage)
+    |--------------------------------------------------------------------------
+    |
+    | Same swap pattern and media_type values as left_mascot above:
+    | 'fallback' (default; the hand-built SVG/CSS door-swing in
+    | hero-vault.blade.php), 'video', or 'image'. No real asset is
+    | configured yet.
+    |
+    | The coin/key/mini-card spill burst is CSS-timed against
+    | --dv-hero-vault-cycle (see storefront.css) independently of which vault
+    | body is showing, so it keeps running the same way over a video/image
+    | asset as it does over the fallback — it is not baked into either one.
+    | It will only look synced with a real asset if that asset's own loop
+    | length matches cycle_seconds; there's no deeper coupling than that.
+    |
+    */
+
+    'hero_vault' => [
+        'media_type'    => env('STOREFRONT_HERO_VAULT_TYPE', 'fallback'),
+        'media_path'    => env('STOREFRONT_HERO_VAULT_PATH'),
+        'cycle_seconds' => env('STOREFRONT_HERO_VAULT_CYCLE', 8),
     ],
 
 ];

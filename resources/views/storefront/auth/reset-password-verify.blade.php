@@ -4,7 +4,7 @@
 @section('content')
     <section class="dv-container dv-section dv-narrow">
         <h1 class="dv-page-title">{{ __('Verify it\'s you') }}</h1>
-        <p class="dv-form-alt">{{ __('If that address has an account, enter the 6-digit code we sent it. It expires in 10 minutes.') }}</p>
+        <p class="dv-form-alt">{{ __('Enter the 6-digit code sent to :email. It expires in 10 minutes.', ['email' => $maskedEmail]) }}</p>
 
         @if ($errors->any())
             <div class="dv-region-warning" role="alert">
