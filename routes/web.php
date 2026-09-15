@@ -3,11 +3,13 @@
 use App\Http\Controllers\Storefront\AccountController;
 use App\Http\Controllers\Storefront\BasketController;
 use App\Http\Controllers\Storefront\BlogController;
+use App\Http\Controllers\Storefront\BundleController;
 use App\Http\Controllers\Storefront\CatalogueController;
 use App\Http\Controllers\Storefront\PasswordResetController;
 use App\Http\Controllers\Storefront\ProductRequestController;
 use App\Http\Controllers\Storefront\GiftCardController;
 use App\Http\Controllers\Storefront\PreorderController;
+use App\Http\Controllers\Storefront\SubscriptionController;
 use App\Http\Controllers\Storefront\SupportController;
 use App\Http\Controllers\Storefront\TwoFactorController;
 use Illuminate\Support\Facades\Route;
@@ -85,6 +87,28 @@ Route::name('shop.')->middleware('storefront.locale')->group(function () {
         Route::post('/gift-cards/claim', [GiftCardController::class, 'claim'])
             ->middleware('auth:customer')->name('gift-cards.claim');
 
+        // Buying a card for someone else. Signed in only — same reasoning as
+        // subscribing: this is billing a specific person's account.
+        Route::middleware('auth:customer')->group(function () {
+            Route::get('/gift-cards/purchase', [GiftCardController::class, 'purchaseForm'])->name('gift-cards.purchase');
+            Route::post('/gift-cards/purchase', [GiftCardController::class, 'purchase']);
+        });
+
+        /*
+         * Vault subscriptions (Silver/Gold/Diamond).
+         *
+         * Browsing the tiers is open, same reasoning as pre-orders: subscribing
+         * needs an account, because it is billing a specific person.
+         */
+        Route::get('/subscriptions', [SubscriptionController::class, 'pricing'])->name('subscriptions');
+        Route::post('/subscriptions/{tier}', [SubscriptionController::class, 'subscribe'])
+            ->whereIn('tier', ['silver', 'gold', 'diamond'])
+            ->middleware('auth:customer')->name('subscriptions.subscribe');
+
+        // Promotional bundles. Browsing only, open to anyone — nothing here is
+        // bought yet.
+        Route::get('/bundles', [BundleController::class, 'index'])->name('bundles');
+
         // The blog. Only live posts are reachable, including by direct URL: serving a
         // scheduled post because somebody knew the slug would make the date meaningless.
         Route::get('/blog', [BlogController::class, 'index'])->name('blog');
@@ -136,6 +160,9 @@ Route::name('shop.')->middleware('storefront.locale')->group(function () {
         Route::middleware('auth:customer')->group(function () {
             Route::get('/account', [AccountController::class, 'dashboard'])->name('account');
             Route::get('/account/dv-gold', [AccountController::class, 'loyalty'])->name('loyalty');
+            Route::get('/account/subscription', [SubscriptionController::class, 'dashboard'])->name('account.subscription');
+            Route::post('/account/subscription/{subscription}/cancel', [SubscriptionController::class, 'cancel'])->name('account.subscription.cancel');
+            Route::post('/account/subscription/{subscription}/claim-gift-card', [SubscriptionController::class, 'claimGiftCard'])->name('account.subscription.claim-gift-card');
             Route::get('/account/recovery-codes', [TwoFactorController::class, 'showRecoveryCodesOnce'])->name('account.recovery-codes');
             Route::post('/account/recovery-codes/regenerate', [TwoFactorController::class, 'regenerateRecoveryCodes'])->name('account.recovery-codes.regenerate');
             Route::post('/logout', [AccountController::class, 'logout'])->name('logout');

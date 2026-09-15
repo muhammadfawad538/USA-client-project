@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /**
@@ -35,5 +36,32 @@ class Customer extends Authenticatable
     public function cart(): HasOne
     {
         return $this->hasOne(Cart::class);
+    }
+
+    public function subscriptions(): HasMany
+    {
+        return $this->hasMany(Subscription::class);
+    }
+
+    /**
+     * Whether this customer's active subscription tier carries priority support.
+     *
+     * Computed live rather than stored: a stored flag would go stale the moment a
+     * subscription lapses or is cancelled, and support tickets need to reflect the
+     * current entitlement, not the one at signup.
+     */
+    public function hasPrioritySupport(): bool
+    {
+        $subscription = $this->subscriptions()
+            ->where('status', Subscription::STATUS_ACTIVE)
+            ->where(fn ($q) => $q->whereNull('current_period_ends_at')->orWhere('current_period_ends_at', '>', now()))
+            ->latest('id')
+            ->first();
+
+        if (! $subscription) {
+            return false;
+        }
+
+        return (bool) (config('subscriptions.tiers.'.$subscription->tier.'.priority_support') ?? false);
     }
 }

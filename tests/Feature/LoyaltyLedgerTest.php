@@ -73,6 +73,17 @@ class LoyaltyLedgerTest extends TestCase
         $this->assertSame(0, $this->ledger()->balance($customer));
     }
 
+    /** The subscriber multiplier applies on top of the standard rate, not in place of it. */
+    public function test_a_multiplier_is_applied_on_top_of_the_standard_rate(): void
+    {
+        config(['loyalty.points_per_unit_spent' => 5]);
+
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 20.00, null, 2.0);   // 20 * 5 * 2
+
+        $this->assertSame(200, $this->ledger()->balance($customer));
+    }
+
     public function test_an_earning_carries_its_own_expiry(): void
     {
         config(['loyalty.expires_after_months' => 6]);
@@ -87,6 +98,8 @@ class LoyaltyLedgerTest extends TestCase
 
     public function test_points_can_be_redeemed(): void
     {
+        config(['loyalty.points_per_unit_spent' => 5]);
+
         $customer = $this->customer();
         $this->ledger()->award($customer, 100.00);   // 500
 
@@ -102,6 +115,8 @@ class LoyaltyLedgerTest extends TestCase
      */
     public function test_redeeming_more_than_the_balance_changes_nothing(): void
     {
+        config(['loyalty.points_per_unit_spent' => 5]);
+
         $customer = $this->customer();
         $this->ledger()->award($customer, 20.00);   // 100
 
@@ -118,6 +133,8 @@ class LoyaltyLedgerTest extends TestCase
      */
     public function test_the_points_closest_to_expiry_are_spent_first(): void
     {
+        config(['loyalty.points_per_unit_spent' => 5]);
+
         $customer = $this->customer();
 
         $old = $this->ledger()->award($customer, 20.00);   // 100 points
@@ -134,6 +151,8 @@ class LoyaltyLedgerTest extends TestCase
 
     public function test_a_redemption_spans_more_than_one_earning(): void
     {
+        config(['loyalty.points_per_unit_spent' => 5]);
+
         $customer = $this->customer();
         $this->ledger()->award($customer, 20.00);   // 100
         $this->ledger()->award($customer, 20.00);   // 100
@@ -146,6 +165,8 @@ class LoyaltyLedgerTest extends TestCase
 
     public function test_points_expire_and_leave_a_record(): void
     {
+        config(['loyalty.points_per_unit_spent' => 5]);
+
         $customer = $this->customer();
         $entry    = $this->ledger()->award($customer, 20.00);
 
@@ -177,6 +198,8 @@ class LoyaltyLedgerTest extends TestCase
      */
     public function test_a_new_purchase_does_not_extend_older_points(): void
     {
+        config(['loyalty.points_per_unit_spent' => 5]);
+
         $customer = $this->customer();
 
         $old = $this->ledger()->award($customer, 20.00);
@@ -191,6 +214,8 @@ class LoyaltyLedgerTest extends TestCase
 
     public function test_points_expiring_soon_are_reported(): void
     {
+        config(['loyalty.points_per_unit_spent' => 5]);
+
         $customer = $this->customer();
         $this->ledger()->award($customer, 20.00)->update(['expires_at' => now()->addDays(10)]);
         $this->ledger()->award($customer, 20.00)->update(['expires_at' => now()->addMonths(5)]);
@@ -203,7 +228,7 @@ class LoyaltyLedgerTest extends TestCase
     /** A tier reflects custom, so spending points must not demote anyone. */
     public function test_a_tier_is_based_on_points_earned_not_the_balance(): void
     {
-        config(['loyalty.tiers' => [
+        config(['loyalty.points_per_unit_spent' => 5, 'loyalty.tiers' => [
             ['name' => 'Bronze', 'points' => 0],
             ['name' => 'Silver', 'points' => 2500],
         ]]);
@@ -221,7 +246,7 @@ class LoyaltyLedgerTest extends TestCase
 
     public function test_the_next_tier_and_the_gap_are_reported(): void
     {
-        config(['loyalty.tiers' => [
+        config(['loyalty.points_per_unit_spent' => 5, 'loyalty.tiers' => [
             ['name' => 'Bronze', 'points' => 0],
             ['name' => 'Silver', 'points' => 2500],
         ]]);
@@ -240,6 +265,8 @@ class LoyaltyLedgerTest extends TestCase
 
     public function test_a_customer_sees_their_own_balance(): void
     {
+        config(['loyalty.points_per_unit_spent' => 5]);
+
         $customer = $this->customer();
         $this->ledger()->award($customer, 100.00);
 

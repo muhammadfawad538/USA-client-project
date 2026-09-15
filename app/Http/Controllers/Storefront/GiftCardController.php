@@ -21,6 +21,13 @@ use Illuminate\View\View;
  */
 class GiftCardController extends Controller
 {
+    /** Quick-fill amounts shown as buttons; a shopper can still type any amount within the bounds below. */
+    public const PRESET_AMOUNTS = [5, 10, 20, 50];
+
+    public const MIN_AMOUNT = 5;
+
+    public const MAX_AMOUNT = 500;
+
     public function __construct(
         private readonly GiftCardService $giftCards,
         private readonly StorefrontVisitor $visitor,
@@ -55,6 +62,37 @@ class GiftCardController extends Controller
             $card === null
                 ? 'That card could not be added. It may be spent, expired, or already on another account.'
                 : 'Card '.$card->maskedCode().' added to your account.'
+        );
+    }
+
+    public function purchaseForm(): View
+    {
+        return view('storefront.gift-cards-purchase', [
+            'presets' => self::PRESET_AMOUNTS,
+        ] + $this->chrome());
+    }
+
+    public function purchase(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'amount'          => 'required|numeric|min:'.self::MIN_AMOUNT.'|max:'.self::MAX_AMOUNT,
+            'recipient_name'  => 'required|string|max:120',
+            'recipient_email' => 'required|email|max:191',
+            'message'         => 'nullable|string|max:500',
+        ]);
+
+        $this->giftCards->purchaseForRecipient(
+            Auth::guard('customer')->user(),
+            round((float) $validated['amount'], 2),
+            $this->visitor->retailCurrency(),
+            $validated['recipient_name'],
+            $validated['recipient_email'],
+            $validated['message'] ?? null,
+        );
+
+        return redirect()->route('shop.gift-cards.purchase')->with(
+            'storefront_notice',
+            __(':name will receive their gift card by email shortly.', ['name' => $validated['recipient_name']])
         );
     }
 

@@ -28,13 +28,19 @@ class LoyaltyLedger
     /**
      * Award points for money spent.
      *
+     * $multiplier is the subscriber rate (2x/3x) applied on top of the standard rate
+     * during checkout/order fulfillment for an active subscription; it is the caller's
+     * job to look that up (e.g. via SubscriptionService::pointsMultiplierFor()) since
+     * the ledger itself has no notion of subscriptions. Defaults to 1.0 for everyone
+     * else.
+     *
      * Returns the entry, or null when the spend is too small to earn anything —
      * rounding a fraction of a point up would let repeated tiny orders mint points
      * out of nothing.
      */
-    public function award(Customer $customer, float $amountSpent, ?string $reference = null): ?LoyaltyEntry
+    public function award(Customer $customer, float $amountSpent, ?string $reference = null, float $multiplier = 1.0): ?LoyaltyEntry
     {
-        $points = (int) floor($amountSpent * $this->pointsPerUnit());
+        $points = (int) floor($amountSpent * $this->pointsPerUnit() * $multiplier);
 
         if ($points < 1) {
             return null;
@@ -192,9 +198,9 @@ class LoyaltyLedger
         return LoyaltyEntry::forCustomer($customer->id)->latest('id')->limit($limit)->get();
     }
 
-    private function pointsPerUnit(): int
+    private function pointsPerUnit(): float
     {
-        return max(1, (int) config('loyalty.points_per_unit_spent', 5));
+        return max(0.01, (float) config('loyalty.points_per_unit_spent', 2.5));
     }
 
     private function pointsPerUnitValue(): int

@@ -79,4 +79,10 @@ class SupportTicket extends Model
             default               => __('Open'),
         };
     }
+
+    /** Whether this ticket's customer holds a subscription tier with priority support. */
+    public function isPriority(): bool
+    {
+        return $this->customer?->hasPrioritySupport() ?? false;
+    }
 }

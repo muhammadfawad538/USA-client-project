@@ -109,6 +109,22 @@ Schedule::command('loyalty:expire')
     ->withoutOverlapping()
     ->runInBackground();
 
+// Subscription billing-period rollover and monthly store credit, daily. A period
+// that has ended must roll forward before the next monthly credit is granted —
+// doing both in one job keeps a credit from being issued against a stale period.
+Schedule::command('subscriptions:issue-credits')
+    ->dailyAt('02:30')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Subscription store credit expiry, daily. Same reasoning as DV Gold above: a
+// balance that still counts credit nobody can spend sends a customer to checkout
+// expecting money that is not there.
+Schedule::command('store-credit:expire')
+    ->dailyAt('02:40')
+    ->withoutOverlapping()
+    ->runInBackground();
+
 // Housekeeping. Sync entries accumulate continuously, so they are trimmed nightly
 // at a quiet hour. Failures are kept for ninety days because they are what anyone
 // actually goes back for; successes for fourteen.

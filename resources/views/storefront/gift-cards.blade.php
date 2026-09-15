@@ -25,6 +25,10 @@
         @endif
 
         @auth('customer')
+            <p class="dv-page-note">
+                <a class="dv-detail-link" href="{{ route('shop.gift-cards.purchase') }}">{{ __('Buy a gift card for a friend or family member') }}</a>
+            </p>
+
             <h2 class="dv-section-title">{{ __('Add a card to your account') }}</h2>
             <p class="dv-page-note">
                 {{ __('Once a card is on your account you will not need the code again.') }}

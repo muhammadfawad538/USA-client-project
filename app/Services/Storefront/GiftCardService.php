@@ -2,10 +2,12 @@
 
 namespace App\Services\Storefront;
 
+use App\Mail\GiftCardPurchased;
 use App\Models\Customer;
 use App\Models\GiftCard;
 use App\Models\GiftCardMovement;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 
 /**
@@ -63,6 +65,48 @@ class GiftCardService
         // The only time the plain code exists. It is not stored and cannot be shown
         // again, which is the point of hashing it.
         return ['card' => $card, 'code' => $code];
+    }
+
+    /**
+     * Buy a card for someone else and email them the code.
+     *
+     * No payment gateway is installed anywhere in this app yet (see
+     * SubscriptionService's docblock for the same note) — this records the
+     * purchase and issues the card, same as everything else here that "buys"
+     * something today, without taking a real charge.
+     *
+     * The code goes straight to the recipient's inbox, never back to the
+     * purchaser: issue() only ever hands the plain code back once, and a gift
+     * is for the person receiving it, not the person buying it.
+     *
+     * @return array{card: GiftCard, code: string}
+     */
+    public function purchaseForRecipient(
+        Customer $purchaser,
+        float $amount,
+        string $currency,
+        string $recipientName,
+        string $recipientEmail,
+        ?string $message = null,
+        int $validForMonths = 24,
+    ): array {
+        $issued = $this->issue($amount, $currency, $purchaser, $validForMonths);
+
+        $issued['card']->update([
+            'recipient_name'  => $recipientName,
+            'recipient_email' => $recipientEmail,
+            'gift_message'    => $message,
+        ]);
+
+        Mail::to($recipientEmail)->send(new GiftCardPurchased(
+            $issued['code'],
+            $amount,
+            strtoupper($currency),
+            $purchaser->name,
+            $message,
+        ));
+
+        return $issued;
     }
 
     /** Find a card by the code someone typed, or null. */

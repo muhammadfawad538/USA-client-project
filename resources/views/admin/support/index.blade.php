@@ -47,11 +47,14 @@
                     </thead>
                     <tbody>
                         @forelse ($tickets as $ticket)
-                            <tr>
+                            <tr @if ($ticket->isPriority()) style="background:#fef7e6;" @endif>
                                 <td class="ps-3 py-3">
                                     <a class="fw-bold font-monospace" href="{{ route('admin.support.show', $ticket->reference) }}">
                                         {{ $ticket->reference }}
                                     </a>
+                                    @if ($ticket->isPriority())
+                                        <span class="custom-badge badge-warning ms-1">Priority</span>
+                                    @endif
                                 </td>
                                 <td>{{ $ticket->customer?->name ?? 'Deleted account' }}</td>
                                 <td>{{ \Illuminate\Support\Str::limit($ticket->subject, 54) }}</td>

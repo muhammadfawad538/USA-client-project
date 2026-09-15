@@ -21,6 +21,8 @@
         <p>
             <a class="dv-detail-link" href="{{ route('shop.loyalty') }}">{{ __('DV Gold') }}</a>
             &middot;
+            <a class="dv-detail-link" href="{{ route('shop.account.subscription') }}">{{ __('Subscription') }}</a>
+            &middot;
             <a class="dv-detail-link" href="{{ route('shop.support') }}">{{ __('Support tickets') }}</a>
         </p>
 

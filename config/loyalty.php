@@ -17,18 +17,18 @@ return [
     |
     */
 
-    'points_per_unit_spent' => (int) env('LOYALTY_POINTS_PER_UNIT', 5),
+    'points_per_unit_spent' => (float) env('LOYALTY_POINTS_PER_UNIT', 2.5),
 
     'points_per_unit_value' => (int) env('LOYALTY_POINTS_PER_UNIT_VALUE', 100),
 
     /*
      | How long a point lives from the day it was earned.
      |
-     | Expiry is per earning, not per account: points earned in January expire in
-     | July even if the customer earned more in June. Anything else would mean a
-     | single purchase silently extending the life of every point they hold.
+     | Expiry is per earning, not per account: points earned in a given month expire
+     | three months later even if the customer earned more since. Anything else would
+     | mean a single purchase silently extending the life of every point they hold.
      */
-    'expires_after_months' => (int) env('LOYALTY_EXPIRY_MONTHS', 6),
+    'expires_after_months' => (int) env('LOYALTY_EXPIRY_MONTHS', 3),
 
     /*
      | Tiers, shown as progress rather than as a discount.
