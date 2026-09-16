@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use App\Models\Product;
-use App\Services\Catalog\StoreCategory;
 use App\Services\G2GProductMatcher;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -27,14 +26,13 @@ class G2GProductMatcherTest extends TestCase
         $this->matcher = new G2GProductMatcher();
     }
 
-    private function product(string $name, ?string $brandSlug = null, ?string $currency = null, $faceValue = null, ?string $storeCategory = null): Product
+    private function product(string $name, ?string $brandSlug = null, ?string $currency = null, $faceValue = null): Product
     {
         return new Product([
             'name'                => $name,
             'brand_slug'          => $brandSlug,
             'face_value_currency' => $currency,
             'face_value_amount'   => $faceValue,
-            'store_category'      => $storeCategory,
         ]);
     }
 
@@ -186,42 +184,6 @@ class G2GProductMatcherTest extends TestCase
             [
                 $this->candidate('Gift Cards > Razer > Global', 'razer-a'),
                 $this->candidate('Gift Cards > Razer Gift Card > Global', 'razer-b'),
-            ]
-        );
-
-        $this->assertNull($result['product']);
-        $this->assertStringContainsString('Ambiguous', $result['reason']);
-    }
-
-    /**
-     * "Items > Free Fire" vs "Accounts > Free Fire" used to tie exactly, since the
-     * taxonomy prefix was discarded before scoring. The product's own storefront
-     * classification (store_category, set by StoreCategory::classify()/catalog:classify)
-     * is now the tie-breaker: a product already known to credit a wallet is never an
-     * account sale.
-     */
-    public function test_a_wallet_top_up_prefers_the_items_taxonomy_over_accounts(): void
-    {
-        $result = $this->matcher->match(
-            $this->product('Free Fire Diamonds VE', 'free-fire', null, null, StoreCategory::GAMING_GIFT_CARDS),
-            [
-                $this->candidate('Items > Free Fire > Venezuela', 'ff-items'),
-                $this->candidate('Accounts > Free Fire > Venezuela', 'ff-accounts'),
-            ]
-        );
-
-        $this->assertSame('ff-items', $result['product']['product_id']);
-        $this->assertTrue($result['confident']);
-    }
-
-    /** A product with no wallet-top-up classification is untouched by the tie-breaker. */
-    public function test_a_non_top_up_product_still_reports_a_genuine_tie(): void
-    {
-        $result = $this->matcher->match(
-            $this->product('razer 40 PLN EU', 'razer'),
-            [
-                $this->candidate('Items > Razer > Global', 'razer-items'),
-                $this->candidate('Accounts > Razer > Global', 'razer-accounts'),
             ]
         );
 

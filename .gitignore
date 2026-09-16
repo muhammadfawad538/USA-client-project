@@ -47,3 +47,5 @@ Thumbs.db
 # Runtime storage is handled by the .gitignore files inside storage itself, which
 # is how Laravel ships it: each directory is committed so a fresh clone has
 # somewhere to write, and everything generated into it is ignored.
+
+/notion-DigVault_Implementation_Plan-3ab95f17e02180dab70dcbe2e64c6ace.md

@@ -3,7 +3,6 @@
 namespace App\Services;
 
 use App\Models\Product;
-use App\Services\Catalog\StoreCategory;
 
 /**
  * Matches a local (supplier) product to a G2G catalog product.
@@ -249,23 +248,6 @@ class G2GProductMatcher
             $score += $local['platform'] === $remote['platform'] ? 0.05 : -0.25;
         }
 
-        // Break "Items" vs "Accounts" ties using the product's own storefront
-        // classification (StoreCategory::classify(), stored on products.store_category)
-        // rather than re-guessing from the name here. A product already classified as
-        // a wallet top-up (GAMING_GIFT_CARDS — it credits a balance, per
-        // StoreCategory::addsBalance()) is never an account sale, so a G2G "Accounts"
-        // taxonomy is penalised and a currency/"Items"-flavoured one favoured. Nothing
-        // fires for a product whose store_category says otherwise.
-        if ($remote['category'] && $local['store_category'] === StoreCategory::GAMING_GIFT_CARDS) {
-            $category = strtolower($remote['category']);
-
-            if (str_contains($category, 'account')) {
-                $score -= 0.20;
-            } elseif (str_contains($category, 'item') || str_contains($category, 'currency') || str_contains($category, 'point')) {
-                $score += 0.05;
-            }
-        }
-
         return ['score' => max(0.0, min(1.0, $score)), 'rejected' => false];
     }
 
@@ -369,14 +351,13 @@ class G2GProductMatcher
         $brandSource = $product->brand_slug ?: implode(' ', $tokens);
 
         return [
-            'brand'          => $this->normalizeBrand($brandSource),
-            'brand_raw'      => $brandSource,
-            'region'         => $region,
-            'currency'       => $currency,
-            'denomination'   => $denomination,
-            'platform'       => $this->detectPlatform($raw),
-            'store_category' => $product->store_category,
-            'source'         => $raw,
+            'brand'        => $this->normalizeBrand($brandSource),
+            'brand_raw'    => $brandSource,
+            'region'       => $region,
+            'currency'     => $currency,
+            'denomination' => $denomination,
+            'platform'     => $this->detectPlatform($raw),
+            'source'       => $raw,
         ];
     }
 
@@ -392,7 +373,7 @@ class G2GProductMatcher
         $segments = array_values(array_filter(array_map('trim', explode('>', $name)), fn ($s) => $s !== ''));
 
         if (empty($segments)) {
-            return ['brand' => '', 'brand_raw' => '', 'region' => null, 'category' => null, 'platform' => null, 'source' => $name];
+            return ['brand' => '', 'brand_raw' => '', 'region' => null, 'platform' => null, 'source' => $name];
         }
 
         $region = null;
@@ -407,10 +388,11 @@ class G2GProductMatcher
             }
         }
 
-        // Drop the leading taxonomy ("Gift Cards", "Game Points", "Items", "Accounts")
-        // once the brand segments are known, so it cannot be mistaken for part of the
-        // brand — but keep it as `category`, since it is real signal for tie-breaking.
-        $category = count($segments) > 1 ? array_shift($segments) : null;
+        // Drop the leading taxonomy ("Gift Cards", "Game Points") once the brand
+        // segments are known, so it cannot be mistaken for part of the brand.
+        if (count($segments) > 1) {
+            array_shift($segments);
+        }
 
         $brandRaw = implode(' ', $segments);
 
@@ -418,7 +400,6 @@ class G2GProductMatcher
             'brand'     => $this->normalizeBrand($brandRaw),
             'brand_raw' => $brandRaw,
             'region'    => $region,
-            'category'  => $category,
             'platform'  => $this->detectPlatform($name),
             'source'    => $name,
         ];
