@@ -60,6 +60,27 @@ class MarketplaceMatchReview extends Model
     }
 
     /**
+     * Reviews whose product hasn't been deleted, and hasn't been explicitly turned
+     * off for this marketplace since it was queued for review.
+     *
+     * Most pending reviews have no Marketplace Listings decision yet -- matching
+     * runs ahead of that choice, not after it -- so "no listing row" stays included.
+     * What this drops is the two kinds of stale clutter the review screen otherwise
+     * accumulates forever: a product deleted from the catalogue entirely (an
+     * orphaned row with nothing left to map), and one an operator has since
+     * switched off in Marketplace Listings, for which a manual mapping is no longer
+     * asked for.
+     */
+    public function scopeForActiveProduct(Builder $query, string $marketplace): Builder
+    {
+        return $query
+            ->whereHas('product')
+            ->whereDoesntHave('product.marketplaceListings', function (Builder $listing) use ($marketplace) {
+                $listing->forMarketplace($marketplace)->where('is_enabled', false);
+            });
+    }
+
+    /**
      * Whether the matcher had nothing to work with.
      *
      * Worth separating on screen from a product that had candidates and scored badly:

@@ -26,6 +26,10 @@ class ProcessG2GProductPricingSync implements ShouldQueue
 
     public function __construct(string $productId, array $attributesPayload)
     {
+        // Bulk catalogue metadata, kept off the priority queue so it never makes
+        // a manual single-product push (g2g-priority) wait behind it.
+        $this->onQueue('g2g-bulk');
+
         $this->productId = trim($productId);
         $this->attributesPayload = $attributesPayload;
     }

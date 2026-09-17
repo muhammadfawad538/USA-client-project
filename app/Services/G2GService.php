@@ -64,7 +64,7 @@ class G2GService
      * minute into hours of the same bad answer. The window is short enough that a
      * change on G2G's side corrects itself without anyone intervening.
      */
-    private function cachedRead(string $key, callable $fetch)
+    private function cachedRead(string $key, callable $fetch, bool $priority = false)
     {
         $cacheKey = self::cachePrefix().$key;
         $cached   = Cache::get($cacheKey);
@@ -73,7 +73,7 @@ class G2GService
             return $cached;
         }
 
-        $this->throttle();
+        $this->throttle($priority);
 
         $response = $fetch();
 
@@ -186,6 +186,8 @@ class G2GService
 
     public function offers(int $page = 1, int $pageSize = 20)
     {
+        $this->throttle();
+
         $timestamp = (string) round(microtime(true) * 1000);
         $currentG2gUserId = trim($this->userId);
 
@@ -238,6 +240,8 @@ class G2GService
     
     public function services()
     {
+        $this->throttle();
+
         $endpoint = '/v2/services';
 
         $headers = $this->authHeaders($endpoint);
@@ -284,6 +288,8 @@ class G2GService
 
     public function brands(string $serviceId, ?string $after = null)
     {
+        $this->throttle();
+
         $params = [];
         if ($after) {
             $params['after'] = trim($after);
@@ -333,11 +339,12 @@ class G2GService
      * catalogue metadata that barely changes. Uncached, a 50k listing run made one
      * of these per product on top of the offer write itself.
      */
-    public function products(string $serviceId, string $brandId, ?string $categoryId = null)
+    public function products(string $serviceId, string $brandId, ?string $categoryId = null, bool $priority = false)
     {
         return $this->cachedRead(
             'products:'.sha1($serviceId.'|'.$brandId.'|'.$categoryId),
-            fn () => $this->fetchProducts($serviceId, $brandId, $categoryId)
+            fn () => $this->fetchProducts($serviceId, $brandId, $categoryId),
+            $priority
         );
     }
 
@@ -400,11 +407,12 @@ class G2GService
      * a silently wrong listing, and flushG2GCache() clears it when G2G changes
      * something before the window is up.
      */
-    public function productAttributes(string $productId)
+    public function productAttributes(string $productId, bool $priority = false)
     {
         return $this->cachedRead(
             'attributes:'.sha1(trim($productId)),
-            fn () => $this->fetchProductAttributes($productId)
+            fn () => $this->fetchProductAttributes($productId),
+            $priority
         );
     }
 
@@ -450,6 +458,8 @@ class G2GService
 
     public function getProductPricing(string $productId, array $attributes = [], string $currency = 'USD')
     {
+        $this->throttle();
+
         $timestamp = (string) round(microtime(true) * 1000);
         $endpoint = "/v2/products/" . trim($productId) . "/pricing";
 
@@ -496,15 +506,17 @@ class G2GService
         return json_decode($response, true);
     }
 
-    public function upsertOffer(array $offerData, ?string $g2gOfferId = null): array
+    public function upsertOffer(array $offerData, ?string $g2gOfferId = null, bool $priority = false): array
     {
         LiveApiGuard::assertG2GStoreWritesAllowed($g2gOfferId ? 'update offer' : 'create offer');
 
         // After the guard, so the kill switch is always the first thing a store
         // write meets and no throttle refusal can mask it. This is the one call per
         // product that cannot be cached away, so it is what sets the ceiling on how
-        // fast the catalogue can be listed.
-        $this->throttle();
+        // fast the catalogue can be listed. A manual single-product push marks
+        // itself priority so a large background run cannot make an operator's own
+        // push wait behind it.
+        $this->throttle($priority);
 
         $endpoint = $g2gOfferId ? "/v2/offers/{$g2gOfferId}" : '/v2/offers';
         $headers = $this->authHeaders($endpoint);
@@ -536,6 +548,8 @@ class G2GService
 
     public function offerDetails(string $offerId)
     {
+        $this->throttle();
+
         $endpoint = "/v2/offers/" . trim($offerId);
         $headers = $this->authHeaders($endpoint);
 
@@ -582,6 +596,8 @@ class G2GService
     
     public function offer(string $offerId)
     {
+        $this->throttle();
+
         $endpoint = "/v2/offers/{$offerId}";
         $headers = $this->authHeaders($endpoint);
 
@@ -639,6 +655,8 @@ class G2GService
             'attributes' => $sanitizedAttributes
         ];
 
+        $this->throttle();
+
         $response = Http::withHeaders($headers)
             ->withOptions(['verify' => false])
             ->timeout(15)
@@ -657,6 +675,8 @@ class G2GService
 
     public function orders(int $page = 1, int $pageSize = 20): array
     {
+        $this->throttle();
+
         $timestamp = (string) round(microtime(true) * 1000);
         $currentG2gUserId = trim($this->userId);
         $currentG2gApiKey = trim($this->apiKey);
@@ -715,6 +735,8 @@ class G2GService
 
     public function fetchMarketOffers($g2gProductId, array $attributes = [], $currency = 'USD')
     {
+        $this->throttle();
+
         $endpoint = "/v2/products/{$g2gProductId}/pricing";
         $url = $this->baseUrl . $endpoint;
 

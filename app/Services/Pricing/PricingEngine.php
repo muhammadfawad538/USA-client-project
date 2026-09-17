@@ -104,9 +104,18 @@ class PricingEngine
             }
         }
 
+        // Negative-tier products push automatically whenever the negative-tier
+        // policy allows it at all (Mohammed, per the negative-tier policy decided
+        // above), even when the resulting price does not clear a profit after
+        // commission. The note is kept either way so the loss is visible on the
+        // product rather than silent.
         if ($figures['net_profit'] <= 0) {
-            $shouldList = false;
-            $notes[]    = 'Held for review: this price does not make a profit after marketplace commission.';
+            $notes[] = 'This price does not make a profit after marketplace commission.';
+
+            if (! $isNegative) {
+                $shouldList = false;
+                $notes[]    = 'Held for review.';
+            }
         }
 
         // An unreliable discount means the tier is a guess, and the tier decides the

@@ -33,8 +33,8 @@ class MatchReviewController extends Controller
         $reviews = MarketplaceMatchReview::with('product')
             ->forMarketplace($marketplace)
             ->when($status !== 'all', fn ($q) => $q->where('status', $status))
-            ->orderByDesc('best_score')
-            ->orderBy('product_name')
+            ->forActiveProduct($marketplace)
+            ->orderByDesc('created_at')
             ->paginate(25)
             ->withQueryString();
 
@@ -43,8 +43,8 @@ class MatchReviewController extends Controller
             'status'         => $status,
             'marketplace'    => $marketplace,
             'marketplaces'   => ['g2g' => 'G2G', 'g2a' => 'G2A', 'eneba' => 'Eneba'],
-            'pendingCount'   => MarketplaceMatchReview::forMarketplace($marketplace)->where('status', MarketplaceMatchReview::STATUS_PENDING)->count(),
-            'resolvedCount'  => MarketplaceMatchReview::forMarketplace($marketplace)->where('status', MarketplaceMatchReview::STATUS_RESOLVED)->count(),
+            'pendingCount'   => MarketplaceMatchReview::forMarketplace($marketplace)->where('status', MarketplaceMatchReview::STATUS_PENDING)->forActiveProduct($marketplace)->count(),
+            'resolvedCount'  => MarketplaceMatchReview::forMarketplace($marketplace)->where('status', MarketplaceMatchReview::STATUS_RESOLVED)->forActiveProduct($marketplace)->count(),
             'overrideCount'  => MarketplaceProductOverride::forMarketplace($marketplace)->count(),
         ]);
     }

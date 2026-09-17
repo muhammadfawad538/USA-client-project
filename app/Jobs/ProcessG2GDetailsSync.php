@@ -22,6 +22,13 @@ class ProcessG2GDetailsSync implements ShouldQueue
     public $tries = 3;
     public $backoff = 15;
 
+    public function __construct()
+    {
+        // Bulk catalogue metadata, kept off the priority queue so it never makes
+        // a manual single-product push (g2g-priority) wait behind it.
+        $this->onQueue('g2g-bulk');
+    }
+
     public function handle(G2GService $g2g): void
     {
         Log::info('🚀 G2G 3-Services Full Brands Sync Started');

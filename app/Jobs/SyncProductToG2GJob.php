@@ -15,8 +15,10 @@ use App\Models\MarketplaceListing;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
 use App\Models\SyncLog;
+use App\Services\Catalog\StoreCategory;
 use App\Services\Exceptions\ApiRateLimitException;
 use App\Services\Exceptions\AttributeUnresolvedException;
+use App\Services\Exceptions\CategoryUnresolvedException;
 use App\Services\G2GProductMatcher;
 use App\Services\G2GService;
 use App\Services\Pricing\PricingEngine;
@@ -36,6 +38,15 @@ class SyncProductToG2GJob implements ShouldQueue
     /** Which marketplace this job lists to. Everything it records is keyed by it. */
     private const MARKETPLACE = \App\Models\MarketplaceOrder::MARKETPLACE_G2G;
 
+    /**
+     * Accept a scored category without review at or above this share of shared
+     * tokens. Same shape as G2GProductMatcher::CONFIDENT, kept separate because
+     * category names are short — two or three shared tokens out of a handful is
+     * already strong evidence, so a lower bar than the brand matcher's is fine and
+     * a higher one would send almost everything to review needlessly.
+     */
+    private const CATEGORY_CONFIDENT = 0.5;
+
     protected Product $product;
 
     public int $tries = 3;
@@ -53,6 +64,10 @@ class SyncProductToG2GJob implements ShouldQueue
 
     public function __construct(Product $product)
     {
+        // A manual, single-product push. Its own queue keeps it from waiting behind
+        // a large background catalogue sync -- see g2g-bulk on the metadata jobs.
+        $this->onQueue('g2g-priority');
+
         $this->product = $product;
     }
 
@@ -106,8 +121,9 @@ class SyncProductToG2GJob implements ShouldQueue
 
             $finalG2GPrice     = $pricing['final_g2g_price'];
             $originalPrice     = $pricing['original_price'];
-            $markupPercentage  = $pricing['markup_percentage']; 
+            $markupPercentage  = $pricing['markup_percentage'];
             $profitAmount      = $pricing['profit_amount'];
+            $listCurrency      = $pricing['currency'] ?? $product->face_value_currency ?? 'USD';
             $faceValueCurrency = $product->face_value_currency ?? 'USD';
 
             $g2gProductId = $mapping->g2g_product_id ?? null;
@@ -115,44 +131,46 @@ class SyncProductToG2GJob implements ShouldQueue
             $serviceId    = null;
             $brandId      = null;
 
+            // A manual mapping always wins, and must win immediately. It used to be
+            // consulted only inside resolveG2GProduct(), which ran after the category
+            // guess below -- so a product whose category could not be guessed at all
+            // threw before an operator's fix in Match Review ever got a chance to
+            // apply, and the mapping looked like it "wouldn't stick" on every retry.
+            $override = MarketplaceProductOverride::forMarketplace(self::MARKETPLACE)
+                ->where('product_id', $product->id)
+                ->first();
+
+            if (! $g2gProductId && $override) {
+                Log::info("[MATCH] Manual override for \"{$product->name}\" -> {$override->g2g_product_id}");
+
+                $g2gProductId = $override->g2g_product_id;
+
+                $existingG2GProduct = G2GProduct::where('product_id', $g2gProductId)->first();
+                $categoryId = $existingG2GProduct->category_id ?? $categoryId;
+                $serviceId  = $existingG2GProduct->service_id ?? null;
+                $brandId    = $existingG2GProduct->brand_id ?? null;
+
+                $this->clearReview($product);
+            }
+
             if (! $g2gProductId) {
                 $matchedBrand = G2GBrand::where('brand_name', 'LIKE', '%' . $product->brand_slug . '%')->first();
                 if ($matchedBrand) {
                     $brandId = $matchedBrand->brand_id;
                 }
 
-                $cleanCategorySlug = str_replace(['-', ' '], '', strtolower($product->category ?? ''));
+                $categoryMatch = $this->resolveG2GCategory($product);
 
-                $matchedCategory = G2GCategory::whereRaw(
-                    "LOWER(REPLACE(REPLACE(category_name, '-', ''), ' ', '')) = ?",
-                    [$cleanCategorySlug]
-                )->first();
-
-                if (! $matchedCategory) {
-                    $matchedCategory = G2GCategory::whereRaw(
-                        "LOWER(REPLACE(REPLACE(category_name, '-', ''), ' ', '')) LIKE ?",
-                        ['%' . $cleanCategorySlug . '%']
-                    )->orderByRaw('parent_id IS NULL ASC')->first();
+                if (! $categoryMatch['confident']) {
+                    throw new CategoryUnresolvedException(
+                        $product->category,
+                        $categoryMatch['category']?->category_name,
+                        $categoryMatch['score']
+                    );
                 }
 
-                if (! $matchedCategory) {
-                    if (in_array($cleanCategorySlug, ['giftcard', 'giftcards'])) {
-                        $matchedCategory = G2GCategory::where('category_name', 'LIKE', '%Gift Cards%')->first();
-                    } elseif (in_array($cleanCategorySlug, ['paymentcard', 'paymentcards'])) {
-                        $matchedCategory = G2GCategory::where('category_name', 'LIKE', '%Payment Cards%')->first();
-                    } elseif (in_array($cleanCategorySlug, ['gamecard', 'gamecards'])) {
-                        $matchedCategory = G2GCategory::where('category_name', 'LIKE', '%Game Cards%')
-                            ->orWhere('category_name', 'LIKE', '%Games%')
-                            ->first();
-                    }
-                }
-
-                if (! $matchedCategory) {
-                    throw new \Exception("G2G Category mapping not found for category: '{$product->category}'");
-                }
-
-                $categoryId = $matchedCategory->category_id;
-                $serviceId  = $matchedCategory->service_id;
+                $categoryId = $categoryMatch['category']->category_id;
+                $serviceId  = $categoryMatch['category']->service_id;
             } else {
                 Log::info("Using existing G2G Product ID from Mapping: {$g2gProductId}");
             }
@@ -166,15 +184,15 @@ class SyncProductToG2GJob implements ShouldQueue
                     $queryBrandId    = $brandId ?? '';
 
                     if (! empty($queryServiceId) && ! empty($queryBrandId)) {
-                        $g2gProductsResponse = $g2gService->products($queryServiceId, $queryBrandId, '');
+                        $g2gProductsResponse = $g2gService->products($queryServiceId, $queryBrandId, '', priority: true);
                     }
 
                     if (empty($g2gProductsResponse['payload']['product_list']) && ! empty($queryCategoryId) && ! empty($queryBrandId)) {
-                        $g2gProductsResponse = $g2gService->products('', $queryBrandId, $queryCategoryId);
+                        $g2gProductsResponse = $g2gService->products('', $queryBrandId, $queryCategoryId, priority: true);
                     }
 
                     if (empty($g2gProductsResponse['payload']['product_list']) && ! empty($queryCategoryId)) {
-                        $g2gProductsResponse = $g2gService->products('', '', $queryCategoryId);
+                        $g2gProductsResponse = $g2gService->products('', '', $queryCategoryId, priority: true);
                     }
 
                     $productList = $g2gProductsResponse['payload']['product_list'] ?? [];
@@ -202,7 +220,7 @@ class SyncProductToG2GJob implements ShouldQueue
                     throw new \Exception("No confident product match found on G2G for '{$product->name}'. Queued for manual review.");
                 }
 
-                $liveAttributesResponse = $g2gService->productAttributes($g2gProductId);
+                $liveAttributesResponse = $g2gService->productAttributes($g2gProductId, priority: true);
                 $offerAttributes = $this->buildAndStoreOfferAttributes(
                     $liveAttributesResponse,
                     $g2gProductId,
@@ -212,22 +230,34 @@ class SyncProductToG2GJob implements ShouldQueue
                         ->first()
                 );
 
+                // The quantity actually advertised to G2G, sourced from the supplier
+                // offer a purchase would use -- same reasoning as sourcedCost(): the
+                // stored product flags go stale, the live offer is the truth. `100`
+                // is a stand-in only for a supplier that reports availability as a
+                // yes/no (codes generated on demand) rather than a countable number.
+                $bestOffer = $product->bestOffer();
+                $apiQty = match (true) {
+                    $bestOffer === null                 => 0,
+                    $bestOffer->stock_quantity !== null  => max(0, $bestOffer->stock_quantity),
+                    default                              => 100,
+                };
+
                 $payload = [
                     'product_id'               => (string) trim($g2gProductId),
                     'offer_attributes'         => $offerAttributes,
                     'unit_price'               => (float) $finalG2GPrice,
                     'min_qty'                  => 1,
-                    'api_qty'                  => ($product->live_feed && $product->is_available) ? 100 : 0,
+                    'api_qty'                  => $apiQty,
                     'low_stock_alert_qty'      => 2,
                     'sales_territory_settings' => ['settings_type' => 'global', 'countries' => []],
                     'delivery_method_ids'      => $this->extractDeliveryMethods($liveAttributesResponse),
                 ];
 
                 if (empty($mapping->g2g_offer_id)) {
-                    $payload['currency'] = strtoupper($product->face_value_currency ?? 'USD');
+                    $payload['currency'] = strtoupper($listCurrency);
                 }
 
-                $response = $g2gService->upsertOffer($payload, $mapping->g2g_offer_id);
+                $response = $g2gService->upsertOffer($payload, $mapping->g2g_offer_id, priority: true);
                 if (! isset($response['payload']['offer_id'])) {
                     throw new \Exception('Invalid API response structure during offer upsert: ' . json_encode($response));
                 }
@@ -290,6 +320,29 @@ class SyncProductToG2GJob implements ShouldQueue
                 'status'       => 'skipped',
                 'completed_at' => now(),
                 'message'      => 'Held for manual attribute selection. Nothing was listed.',
+            ]);
+
+            event(new SingleProductSyncEvent($product->id, 'warning', $e->getMessage()));
+
+            return;
+        } catch (CategoryUnresolvedException $e) {
+            // Same reasoning as AttributeUnresolvedException: a category guessed on
+            // a weak signal is how a top-up ends up filed under Gift Cards or the
+            // reverse. Route it to the same review queue instead of listing it under
+            // whatever scored highest, however low that was.
+            Log::warning(sprintf('[G2G SYNC] "%s" needs a category set by hand: %s', $product->name, $e->getMessage()));
+
+            $this->queueCategoryReview($product, $e);
+
+            $mapping->update([
+                'status' => 'needs_review',
+                'error'  => Str::limit($e->getMessage(), 250),
+            ]);
+
+            $syncLog->update([
+                'status'       => 'skipped',
+                'completed_at' => now(),
+                'message'      => 'Held for manual category selection. Nothing was listed.',
             ]);
 
             event(new SingleProductSyncEvent($product->id, 'warning', $e->getMessage()));
@@ -501,6 +554,12 @@ class SyncProductToG2GJob implements ShouldQueue
             'original_price'    => $pricing->cost,
             'markup_percentage' => $pricing->tier ? $pricing->markupPercent : 'Custom',
             'profit_amount'     => $pricing->netProfit,
+            // The currency final_g2g_price is actually expressed in -- EUR once
+            // PricingEngine has converted it, or the supplier's own currency when no
+            // published rate let it convert. Not the same thing as the product's own
+            // face_value_currency (a PSN Canada card's face value is CAD; its price
+            // is EUR), so the two must never be conflated when building the payload.
+            'currency'          => $pricing->listCurrency,
         ];
     }
 
@@ -571,6 +630,123 @@ class SyncProductToG2GJob implements ShouldQueue
                 'status'          => MarketplaceMatchReview::STATUS_PENDING,
             ]
         );
+    }
+
+    /**
+     * Record a product whose G2G category could not be resolved with confidence, so
+     * it can be reviewed and mapped by hand rather than listed under a guess.
+     */
+    private function queueCategoryReview(Product $product, CategoryUnresolvedException $e): void
+    {
+        MarketplaceMatchReview::updateOrCreate(
+            ['marketplace' => self::MARKETPLACE, 'product_id' => $product->id],
+            [
+                'product_name'        => $product->name,
+                'parsed_brand'        => $product->brand_slug,
+                'best_score'          => $e->bestScore,
+                'best_candidate_name' => $e->bestCandidateName,
+                'candidate_count'     => 0,
+                'reason'              => $e->getMessage(),
+                'status'              => MarketplaceMatchReview::STATUS_PENDING,
+            ]
+        );
+    }
+
+    /**
+     * Score every known G2G category against this product's own signals -- its
+     * storefront classification and its raw supplier category -- instead of a single
+     * blind substring lookup against one field.
+     *
+     * Dynamic on purpose: there is no static local-category-to-G2G-category map to
+     * fall out of date as either side's taxonomy changes. A new supplier category or
+     * a new G2G category is reachable the moment it shares real words with the
+     * other, not after a code change teaches this method its name.
+     *
+     * @return array{category: ?G2GCategory, score: float, confident: bool}
+     */
+    private function resolveG2GCategory(Product $product): array
+    {
+        $tokens = $this->categorySignalTokens($product);
+
+        if ($tokens === []) {
+            return ['category' => null, 'score' => 0.0, 'confident' => false];
+        }
+
+        $categories = G2GCategory::all();
+
+        $best      = null;
+        $bestScore = 0.0;
+
+        foreach ($categories as $category) {
+            $score = $this->tokenOverlapScore($tokens, $this->tokenize($category->category_name));
+
+            // On a tie prefer the more specific (child) category over its own
+            // parent -- "Gift Cards > Amazon" over "Gift Cards" when both score the
+            // same against a product that names its brand.
+            if ($score > $bestScore || ($score > 0.0 && $score === $bestScore && $best !== null && $category->parent_id !== null && $best->parent_id === null)) {
+                $bestScore = $score;
+                $best      = $category;
+            }
+        }
+
+        return [
+            'category'  => $best,
+            'score'     => $bestScore,
+            'confident' => $best !== null && $bestScore >= self::CATEGORY_CONFIDENT,
+        ];
+    }
+
+    /**
+     * The words this product offers as evidence of its own category: the storefront
+     * classification (store_category, already curated for exactly this gift-card
+     * vs. top-up distinction — see G2GProductMatcher's use of the same column) and
+     * the supplier's own free-text category, as a secondary signal.
+     */
+    private function categorySignalTokens(Product $product): array
+    {
+        $parts = [];
+
+        $storeCategoryLabel = StoreCategory::all()[$product->store_category]['label'] ?? null;
+        if ($storeCategoryLabel) {
+            $parts[] = $storeCategoryLabel;
+        }
+
+        if ($product->category) {
+            $parts[] = $product->category;
+        }
+
+        return $this->tokenize(implode(' ', $parts));
+    }
+
+    /** Lowercase, punctuation-stripped words, ready to compare across catalogs. */
+    private function tokenize(?string $value): array
+    {
+        $value = strtolower((string) $value);
+        $value = preg_replace('/[^a-z0-9]+/', ' ', $value) ?? '';
+
+        return array_values(array_unique(array_filter(preg_split('/\s+/', trim($value)) ?: [])));
+    }
+
+    /**
+     * Jaccard overlap between two token sets, scaled to [0, 1] the same way
+     * G2GProductMatcher scores a brand -- what share of the combined vocabulary the
+     * two sides actually agree on, so "Gaming Gift Cards" scores high against "Gift
+     * Cards" and scores nothing at all against "Game Top-Up", which shares no word
+     * with it.
+     */
+    private function tokenOverlapScore(array $a, array $b): float
+    {
+        if (empty($a) || empty($b)) {
+            return 0.0;
+        }
+
+        $shared = array_intersect($a, $b);
+
+        if (empty($shared)) {
+            return 0.0;
+        }
+
+        return count($shared) / count(array_unique(array_merge($a, $b)));
     }
 
     /**

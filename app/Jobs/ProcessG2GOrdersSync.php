@@ -23,6 +23,13 @@ class ProcessG2GOrdersSync implements ShouldQueue
 
     public int $backoff = 20;
 
+    public function __construct()
+    {
+        // Bulk catalogue metadata, kept off the priority queue so it never makes
+        // a manual single-product push (g2g-priority) wait behind it.
+        $this->onQueue('g2g-bulk');
+    }
+
     public function handle(G2GService $g2g): void
     {
         event(new G2GOfferSyncEvent('running', 'G2G Full Orders database synchronization initiated...'));
