@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceMatchReview;
 use App\Models\MarketplaceOrder;
 use App\Models\G2GProduct;
@@ -11,6 +12,7 @@ use App\Models\Product;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\View\View;
 
 /**
@@ -122,6 +124,18 @@ class MatchReviewController extends Controller
         MarketplaceMatchReview::forMarketplace($marketplace)
             ->where('product_id', $validated['product_id'])
             ->update(['status' => MarketplaceMatchReview::STATUS_RESOLVED]);
+
+        // Publish the mapping immediately rather than leaving it for the next
+        // scheduled drift check, which could be hours away. Locked briefly per
+        // product so saving the same mapping twice in quick succession (a double
+        // click, a resubmit) queues one sync, not two.
+        if ($marketplace === MarketplaceOrder::MARKETPLACE_G2G && $product !== null) {
+            $lock = Cache::lock('g2g-sync-dispatch:'.$product->id, 10);
+
+            if ($lock->get()) {
+                SyncProductToG2GJob::dispatch($product);
+            }
+        }
 
         return response()->json([
             'status'  => true,

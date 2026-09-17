@@ -211,4 +211,51 @@ class ListingAttributeSelectionTest extends TestCase
             $this->assertStringContainsString('eur-25', $attributes[0]['attribute_id'], $groupName.' should match the locked value');
         }
     }
+
+    // ------------------------------------------------- brand-named groups (2918)
+
+    /**
+     * G2G names some groups after the brand itself rather than after what they
+     * select -- "1-800-FLOWERS (US)" is really a denomination picker. Without
+     * recognising that, a locked value never gets a chance to apply and the group
+     * falls to the heuristic, which the next test shows also fails it.
+     */
+    public function test_a_locked_value_resolves_a_brand_named_group(): void
+    {
+        $product = $this->product('1-800-Flowers 75 USD');
+
+        $attributes = $this->build(
+            $product,
+            [$this->group('1-800-FLOWERS (US)', [
+                '1-800-FLOWERS Gift Card USD 25 (US)',
+                '1-800-FLOWERS Gift Card USD 50 (US)',
+                '1-800-FLOWERS Gift Card USD 75 (US)',
+            ])],
+            $this->override($product, ['locked_platform' => '1-800-Flowers', 'locked_value' => 75])
+        );
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('75', $attributes[0]['attribute_id']);
+    }
+
+    /**
+     * The exact defect reported for product 2918: "1-800-Flowers 75 USD" was
+     * scored against "1" (from "1-800"), not "75", because \b\d+\b took the first
+     * number in the name. Every option in the group shares that "1" prefix, so
+     * scoring tied and the product was held for manual review. Reading the last
+     * number instead resolves it automatically, without any lock.
+     */
+    public function test_the_heuristic_reads_the_denomination_not_the_brand_prefix(): void
+    {
+        $attributes = $this->build($this->product('1-800-Flowers 75 USD'), [
+            $this->group('1-800-FLOWERS (US)', [
+                '1-800-FLOWERS Gift Card USD 25 (US)',
+                '1-800-FLOWERS Gift Card USD 50 (US)',
+                '1-800-FLOWERS Gift Card USD 75 (US)',
+            ]),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('75', $attributes[0]['attribute_id']);
+    }
 }

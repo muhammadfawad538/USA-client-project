@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Events\SingleProductSyncEvent;
 use App\Models\G2GBrand;
 use App\Models\G2GCategory;
+use App\Models\G2GOffer;
 use App\Models\MarketplaceMatchReview;
 use App\Models\G2GProduct;
 use App\Models\G2GProductAttribute;
@@ -262,7 +263,18 @@ class SyncProductToG2GJob implements ShouldQueue
                     throw new \Exception('Invalid API response structure during offer upsert: ' . json_encode($response));
                 }
 
-                $returnedOfferId = $response['payload']['offer_id']; 
+                $returnedOfferId = $response['payload']['offer_id'];
+
+                $this->persistLocalOffer(
+                    $product,
+                    $g2gProductId,
+                    (string) $returnedOfferId,
+                    (float) $finalG2GPrice,
+                    strtoupper($listCurrency),
+                    $apiQty,
+                    $serviceId,
+                    $brandId
+                );
             } else {
                 $returnedOfferId = $mapping->g2g_offer_id ?? null; 
             }
@@ -577,6 +589,56 @@ class SyncProductToG2GJob implements ShouldQueue
     }
 
     /**
+     * Record a successful push where the Offers module actually looks.
+     *
+     * upsertOffer() succeeding on G2G used to be the end of the story as far as our
+     * own database was concerned -- nothing wrote the offer into marketplace_offers,
+     * so the Offers screen stayed blank (or stock-stale) until someone ran Import
+     * Offers by hand. Written against the same table, model and (marketplace,
+     * offer_id) identity that ProcessG2GOffersSync already upserts against, so a
+     * later import reconciles this row instead of duplicating it.
+     *
+     * The quantity and price stored here are the values this job itself just sent,
+     * never re-read from the API response -- so an incomplete response can't zero
+     * out real stock the way parsing it back would risk.
+     */
+    private function persistLocalOffer(
+        Product $product,
+        string $g2gProductId,
+        string $offerId,
+        float $price,
+        string $currency,
+        int $apiQty,
+        ?string $serviceId,
+        ?string $brandId
+    ): void {
+        if ($serviceId === null || $brandId === null) {
+            $catalogueEntry = G2GProduct::where('product_id', $g2gProductId)->first();
+            $serviceId ??= $catalogueEntry->service_id ?? null;
+            $brandId   ??= $catalogueEntry->brand_id ?? null;
+        }
+
+        G2GOffer::updateOrCreate(
+            ['marketplace' => self::MARKETPLACE, 'offer_id' => $offerId],
+            [
+                'seller_id'     => (string) config('services.g2g.user_id'),
+                'offer_type'    => 'public',
+                'product_id'    => $g2gProductId,
+                // Neither column is nullable; ProcessG2GOffersSync falls back to the
+                // same empty string when G2G's own response omits them.
+                'service_id'    => $serviceId ?? '',
+                'brand_id'      => $brandId ?? '',
+                'offer_title'   => $product->name,
+                'status'        => 'live',
+                'currency'      => $currency,
+                'unit_price'    => $price,
+                'available_qty' => $apiQty,
+                'api_qty'       => $apiQty,
+            ]
+        );
+    }
+
+    /**
      * How well a marketplace option fits the product.
      *
      * Two bugs lived in the old version of this, and both produced exactly the kind
@@ -776,6 +838,14 @@ class SyncProductToG2GJob implements ShouldQueue
             str_contains($groupName, 'denomination'),
             str_contains($groupName, 'value'),
             str_contains($groupName, 'amount')                                     => $locks['value'] ?? null,
+
+            // Some marketplaces name the group after the brand itself rather than
+            // after what it selects -- G2G's "1-800-FLOWERS (US)" group is really a
+            // denomination picker, it just isn't spelled that way. If the group name
+            // is the locked platform, the locked value is what it's there to answer.
+            isset($locks['platform']) && $locks['platform'] !== ''
+                && str_contains($groupName, strtolower((string) $locks['platform']))  => $locks['value'] ?? null,
+
             default                                                                => null,
         };
 
@@ -819,8 +889,14 @@ class SyncProductToG2GJob implements ShouldQueue
     ): array {
         $offerAttributes = [];
         
-        preg_match('/\b\d+\b/', $product->name, $matches);
-        $numericValue = $matches[0] ?? null;
+        // The last number, not the first. A brand name that is itself a number
+        // sequence -- "1-800-Flowers" -- puts a "1" before the real denomination,
+        // and \b\d+\b matched that first: "1-800-Flowers 75 USD" resolved against
+        // the "1" every attribute in the group shares, not the 75 that actually
+        // distinguishes them. Denominations are conventionally stated after the
+        // brand, so the last number is the safer read.
+        preg_match_all('/\b\d+\b/', $product->name, $allMatches);
+        $numericValue = $allMatches[0] ? end($allMatches[0]) : null;
 
         preg_match('/\b(USD|EUR|GBP|SEK|AED|MXN|JPY|TRY|AUD|CAD|CHF|PLN|BRL|RUB|INR|SAR)\b/i', $product->name, $currMatch);
         $currencyValue = strtoupper($currMatch[0] ?? '');

@@ -2,12 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceMatchReview;
 use App\Models\G2GProduct;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
 /**
@@ -155,6 +157,52 @@ class MatchReviewControllerTest extends TestCase
             MarketplaceMatchReview::STATUS_PENDING,
             MarketplaceMatchReview::where('product_id', $this->product->id)->value('status')
         );
+    }
+
+    /** A saved mapping must not need a separate manual sync step to go live. */
+    public function test_saving_an_override_dispatches_the_sync_job(): void
+    {
+        Queue::fake();
+
+        $this->actingAs($this->admin)
+            ->postJson($this->url('/override'), [
+                'product_id'     => $this->product->id,
+                'g2g_product_id' => 'g2g-amazon-uk',
+            ])
+            ->assertOk();
+
+        Queue::assertPushed(SyncProductToG2GJob::class, 1);
+    }
+
+    /** A validation failure must not queue a sync for a mapping that was never saved. */
+    public function test_a_failed_mapping_request_does_not_dispatch_a_sync(): void
+    {
+        Queue::fake();
+
+        $this->actingAs($this->admin)
+            ->postJson($this->url('/override'), [
+                'product_id' => 999999,
+                'g2g_product_id' => 'g2g-amazon-uk',
+            ])
+            ->assertStatus(422);
+
+        Queue::assertNothingPushed();
+    }
+
+    /** Saving the same mapping twice in quick succession queues one sync, not two. */
+    public function test_saving_the_same_mapping_twice_does_not_double_dispatch(): void
+    {
+        Queue::fake();
+
+        $payload = [
+            'product_id'     => $this->product->id,
+            'g2g_product_id' => 'g2g-amazon-uk',
+        ];
+
+        $this->actingAs($this->admin)->postJson($this->url('/override'), $payload)->assertOk();
+        $this->actingAs($this->admin)->postJson($this->url('/override'), $payload)->assertOk();
+
+        Queue::assertPushed(SyncProductToG2GJob::class, 1);
     }
 
     public function test_override_rejects_an_unknown_product(): void
