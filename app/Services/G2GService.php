@@ -418,9 +418,8 @@ class G2GService
 
     protected function fetchProductAttributes(string $productId)
     {
-        $timestamp = (string) round(microtime(true) * 1000);
         $endpoint = "/v2/products/" . trim($productId) . "/attributes";
-        
+
         $headers = $this->authHeaders($endpoint, []);
         $url = $this->baseUrl . $endpoint;
 
@@ -438,7 +437,7 @@ class G2GService
             CURLOPT_HTTPHEADER => array(
                 'g2g-api-key: ' . $this->apiKey,
                 'g2g-userid: ' . $this->userId,
-                'g2g-timestamp: ' . $timestamp,
+                'g2g-timestamp: ' . $headers['g2g-timestamp'],
                 'g2g-signature: ' . $headers['g2g-signature'],
                 'Accept: application/json',
                 'Content-Type: application/json'
