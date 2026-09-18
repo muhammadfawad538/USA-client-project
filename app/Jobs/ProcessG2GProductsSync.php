@@ -59,63 +59,68 @@ class ProcessG2GProductsSync implements ShouldQueue
         }
 
         try {
-            $response = $g2g->products($this->serviceId, $this->brandId, $this->categoryId);
+            $after = null;
+            $anyUpserted = false;
 
-            if (isset($response['code']) && $response['code'] != 20000001) {
-                throw new Exception('G2G API Error: '.$response['code'].' - '.($response['message'] ?? ''));
-            }
+            do {
+                $response = $g2g->products($this->serviceId, $this->brandId, $this->categoryId, false, $after);
 
-            if (! isset($response['payload']['product_list']) || ! is_array($response['payload']['product_list'])) {
-                return;
-            }
-
-            $products = $response['payload']['product_list'];
-
-            if (count($products) > 200) {
-                $products = array_slice($products, 0, 200);
-            }
-
-            $upsertData = [];
-            $activeProductIds = [];
-
-            foreach ($products as $product) {
-                $productId = trim($product['product_id'] ?? '');
-
-                if (empty($productId)) {
-                    continue;
+                if (isset($response['code']) && $response['code'] != 20000001) {
+                    throw new Exception('G2G API Error: '.$response['code'].' - '.($response['message'] ?? ''));
                 }
 
-                $upsertData[] = [
-                    'product_id' => $productId,
-                    'service_id' => $this->serviceId,
-                    'brand_id' => $this->brandId,
-                    'category_id' => $this->categoryId,
-                    'product_name' => trim($product['product_name'] ?? 'Unknown Product'),
-                    'service_name' => trim($product['service_name'] ?? null),
-                    'brand_name' => trim($product['brand_name'] ?? $this->brandName),
-                    'region_name' => trim($product['region_name'] ?? null),
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ];
+                if (! isset($response['payload']['product_list']) || ! is_array($response['payload']['product_list'])) {
+                    break;
+                }
 
-                $activeProductIds[] = $productId;
-            }
+                $products = $response['payload']['product_list'];
 
-            if (! empty($upsertData)) {
-                G2GProduct::upsert(
-                    $upsertData,
-                    ['product_id'],
-                    ['category_id', 'product_name', 'service_name', 'brand_name', 'region_name', 'updated_at']
-                );
+                $upsertData = [];
 
+                foreach ($products as $product) {
+                    $productId = trim($product['product_id'] ?? '');
+
+                    if (empty($productId)) {
+                        continue;
+                    }
+
+                    $upsertData[] = [
+                        'product_id' => $productId,
+                        'service_id' => $this->serviceId,
+                        'brand_id' => $this->brandId,
+                        'category_id' => $this->categoryId,
+                        'product_name' => trim($product['product_name'] ?? 'Unknown Product'),
+                        'service_name' => trim($product['service_name'] ?? null),
+                        'brand_name' => trim($product['brand_name'] ?? $this->brandName),
+                        'region_name' => trim($product['region_name'] ?? null),
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ];
+                }
+
+                if (! empty($upsertData)) {
+                    G2GProduct::upsert(
+                        $upsertData,
+                        ['product_id'],
+                        ['category_id', 'product_name', 'service_name', 'brand_name', 'region_name', 'updated_at']
+                    );
+
+                    $anyUpserted = true;
+                }
+
+                $after = isset($response['payload']['after']) ? trim($response['payload']['after']) : null;
+
+                usleep(200000);
+
+            } while ($after);
+
+            if ($anyUpserted) {
                 // G2G's product catalogue just changed, so the cached product lists
                 // that the listing job reads are out of date. Clearing here is what
                 // keeps caching safe: a new G2G product is visible on the next
                 // listing run rather than six hours later.
                 G2GService::flushG2GCache();
             }
-
-            usleep(200000);
 
         } catch (ApiRateLimitException $e) {
             // Being throttled is back-pressure, not an error.

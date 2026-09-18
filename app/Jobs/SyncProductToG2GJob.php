@@ -417,6 +417,37 @@ class SyncProductToG2GJob implements ShouldQueue
     }
 
     /**
+     * Laravel's only hook for a job the queue itself gives up on -- tries exhausted,
+     * retryUntil() expired, or a worker died mid-reservation and the next pickup found
+     * attempts already over the limit. None of those reach handle()'s own try/catch,
+     * so without this the product is left exactly as it was before the sync was ever
+     * attempted: no SyncLog row, no mapping status, nothing in Match Reviews. Found
+     * exactly this way for product 3818 ("7 Days to Die Steam Key GLOBAL") -- a
+     * MaxAttemptsExceededException in failed_jobs with zero trace anywhere else.
+     */
+    public function failed(\Throwable $exception): void
+    {
+        SyncLog::create([
+            'provider'     => 'g2g',
+            'type'         => 'export',
+            'entity'       => 'single_product_sync',
+            'status'       => 'failed',
+            'started_at'   => now(),
+            'completed_at' => now(),
+            'payload'      => ['product_id' => $this->product->id, 'product_name' => $this->product->name],
+            'message'      => Str::limit($exception->getMessage(), 250),
+        ]);
+
+        G2GProductMapping::updateOrCreate(
+            ['product_id' => $this->product->id],
+            [
+                'status' => 'failed',
+                'error'  => Str::limit($exception->getMessage(), 250),
+            ]
+        );
+    }
+
+    /**
      * Resolve the G2G product this local product should be listed against.
      *
      * Replaces matchG2GProductSmart(), which compared only the first word of the

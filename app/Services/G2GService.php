@@ -339,16 +339,16 @@ class G2GService
      * catalogue metadata that barely changes. Uncached, a 50k listing run made one
      * of these per product on top of the offer write itself.
      */
-    public function products(string $serviceId, string $brandId, ?string $categoryId = null, bool $priority = false)
+    public function products(string $serviceId, string $brandId, ?string $categoryId = null, bool $priority = false, ?string $after = null)
     {
         return $this->cachedRead(
-            'products:'.sha1($serviceId.'|'.$brandId.'|'.$categoryId),
-            fn () => $this->fetchProducts($serviceId, $brandId, $categoryId),
+            'products:'.sha1($serviceId.'|'.$brandId.'|'.$categoryId.'|'.$after),
+            fn () => $this->fetchProducts($serviceId, $brandId, $categoryId, $after),
             $priority
         );
     }
 
-    protected function fetchProducts(string $serviceId, string $brandId, ?string $categoryId = null)
+    protected function fetchProducts(string $serviceId, string $brandId, ?string $categoryId = null, ?string $after = null)
     {
         $timestamp = (string) round(microtime(true) * 1000);
 
@@ -358,7 +358,10 @@ class G2GService
         }
         $params['brand_id'] = trim($brandId);
         $params['service_id'] = trim($serviceId);
-        
+        if (!empty($after)) {
+            $params['after'] = trim($after);
+        }
+
         ksort($params);
         $queryString = http_build_query($params);
 
