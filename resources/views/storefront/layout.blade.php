@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>@yield('title', __('DigVault — One Vault. Everything Digital.'))</title>
     <meta name="description" content="@yield('description', __('Game keys, gaming top-ups, gift cards and software licences. Instant digital delivery.'))">
-    <link rel="stylesheet" href="{{ asset('css/storefront.css') }}">
+    <link rel="stylesheet" href="{{ asset('css/storefront.css') }}?v={{ filemtime(public_path('css/storefront.css')) }}">
 
     {{-- The floating Freshworks/Freshchat widget (fw-cdn.com) has been removed:
          support now runs entirely through our own Help Center / ticket system,
