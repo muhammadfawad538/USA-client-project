@@ -97,16 +97,31 @@ class MatchReviewController extends Controller
             'note'             => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $marketplace = $validated['marketplace'] ?? MarketplaceOrder::MARKETPLACE_G2G;
-        $product     = Product::find($validated['product_id']);
+        $marketplace  = $validated['marketplace'] ?? MarketplaceOrder::MARKETPLACE_G2G;
+        $product      = Product::find($validated['product_id']);
+        $g2gProductId = null;
+
+        // Accepted here whether it came from the search picker (already a bare id)
+        // or was pasted by hand -- a raw id/slug passes through unchanged, a G2G
+        // product URL is parsed down to the id it points at.
+        if (! empty($validated['g2g_product_id'])) {
+            $g2gProductId = $this->extractG2GProductId($validated['g2g_product_id']);
+
+            if ($g2gProductId === null || ! preg_match('/^[A-Za-z0-9_-]{1,191}$/', $g2gProductId)) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Could not find a valid G2G product ID in that value. Paste the exact product ID, or a G2G product URL that contains it.',
+                ], 422);
+            }
+        }
 
         $override = MarketplaceProductOverride::updateOrCreate(
             ['marketplace' => $marketplace, 'product_id' => $validated['product_id']],
             [
-                'g2g_product_id'        => $validated['g2g_product_id'] ?? null,
+                'g2g_product_id'        => $g2gProductId,
                 'g2g_product_name'      => $validated['g2g_product_name'] ?? null,
                 'search_term'           => $validated['search_term'] ?? null,
-                'match_method'          => empty($validated['g2g_product_id'])
+                'match_method'          => $g2gProductId === null
                     ? MarketplaceProductOverride::METHOD_SEARCH
                     : MarketplaceProductOverride::METHOD_PRODUCT_ID,
                 'locked_category'       => $validated['locked_category'] ?? null,
@@ -145,6 +160,91 @@ class MatchReviewController extends Controller
                 $override->g2g_product_name ?: $override->g2g_product_id
             ),
         ]);
+    }
+
+    /**
+     * Path segments that are part of G2G's site structure, never a product id.
+     *
+     * "group" is what sent product 2910's mapping to G2G as a product id and got
+     * "offer_attributes is required" back -- .../offer/group?... is a grouped-offer
+     * view, not a product page, and the trailing segment is UI, not an identifier.
+     */
+    private const GENERIC_URL_SEGMENTS = [
+        'offer', 'offers', 'group', 'groups', 'product', 'products',
+        'category', 'categories', 'item', 'items', 'detail', 'details',
+        'view', 'listing', 'listings', 'store', 'shop', 'search', 'browse',
+    ];
+
+    /**
+     * The G2G product id out of whatever an operator pasted.
+     *
+     * A bare id or slug -- what the search picker sends, and what an operator might
+     * type from memory -- never contains "/" or "?", so it passes straight through.
+     * Anything that does is treated as a URL copied from G2G's own site: the id is
+     * read from a product_id-style query parameter when there is one, since that's
+     * unambiguous. Failing that, the last path segment is tried, but only if it
+     * actually looks like a product id rather than a page of G2G's own site -- a
+     * bare word with no separator, or one on the stoplist above, is refused rather
+     * than guessed at.
+     */
+    private function extractG2GProductId(string $raw): ?string
+    {
+        $raw = trim($raw);
+
+        if ($raw === '') {
+            return null;
+        }
+
+        if (! preg_match('#[/?]#', $raw)) {
+            return $raw;
+        }
+
+        $url   = preg_match('#^https?://#i', $raw) ? $raw : 'https://'.ltrim($raw, '/');
+        $parts = parse_url($url);
+
+        if ($parts === false) {
+            return null;
+        }
+
+        if (! empty($parts['query'])) {
+            parse_str($parts['query'], $query);
+
+            foreach (['product_id', 'productId', 'pid'] as $key) {
+                if (! empty($query[$key])) {
+                    return trim((string) $query[$key]);
+                }
+            }
+        }
+
+        $segments = array_values(array_filter(explode('/', trim($parts['path'] ?? '', '/')), fn ($s) => $s !== ''));
+
+        if ($segments === []) {
+            return null;
+        }
+
+        $candidate = end($segments);
+
+        return $this->looksLikeG2GProductId($candidate) ? $candidate : null;
+    }
+
+    /**
+     * Whether a path segment plausibly names a G2G product, rather than a page of
+     * G2G's own site. Every real id seen so far is either a UUID or a slug built
+     * from more than one word -- "nflx-eur-25-eu", "lgc_game_25055" -- so a single
+     * bare word is treated as navigation, not an identifier.
+     */
+    private function looksLikeG2GProductId(string $segment): bool
+    {
+        if (in_array(strtolower($segment), self::GENERIC_URL_SEGMENTS, true)) {
+            return false;
+        }
+
+        $isUuid = (bool) preg_match(
+            '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i',
+            $segment
+        );
+
+        return $isUuid || preg_match('/[-_]/', $segment) === 1;
     }
 
     /**

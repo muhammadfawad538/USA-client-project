@@ -205,6 +205,101 @@ class MatchReviewControllerTest extends TestCase
         Queue::assertPushed(SyncProductToG2GJob::class, 1);
     }
 
+    // ------------------------------------------------ manual G2G product URL/ID
+
+    /** A pasted G2G product URL with a product_id query param is resolved to the id. */
+    public function test_a_manual_g2g_product_url_with_a_query_param_is_extracted(): void
+    {
+        $this->actingAs($this->admin)
+            ->postJson($this->url('/override'), [
+                'product_id'     => $this->product->id,
+                'g2g_product_id' => 'https://www.g2g.com/offer/gift-cards?product_id=freefire-diamonds-topup',
+            ])
+            ->assertOk()
+            ->assertJsonPath('status', true);
+
+        $this->assertDatabaseHas('marketplace_product_overrides', [
+            'product_id'     => $this->product->id,
+            'g2g_product_id' => 'freefire-diamonds-topup',
+        ]);
+    }
+
+    /** A pasted G2G product URL with the id as the last path segment is extracted. */
+    public function test_a_manual_g2g_product_url_with_a_path_segment_is_extracted(): void
+    {
+        $this->actingAs($this->admin)
+            ->postJson($this->url('/override'), [
+                'product_id'     => $this->product->id,
+                'g2g_product_id' => 'https://www.g2g.com/categories/gift-cards/freefire-diamonds-topup/',
+            ])
+            ->assertOk()
+            ->assertJsonPath('status', true);
+
+        $this->assertDatabaseHas('marketplace_product_overrides', [
+            'product_id'     => $this->product->id,
+            'g2g_product_id' => 'freefire-diamonds-topup',
+        ]);
+    }
+
+    /**
+     * The exact defect found on product 2910: a URL ending in a generic path
+     * segment ("/offer/group") is not a product page, and "group" is not a
+     * product id. Saving it used "group" as the G2G product id, and the sync
+     * later failed with "offer_attributes is required" because G2G has no such
+     * product. This must be refused at save time instead.
+     */
+    public function test_a_url_ending_in_a_generic_path_segment_is_refused(): void
+    {
+        Queue::fake();
+
+        $this->actingAs($this->admin)
+            ->postJson($this->url('/override'), [
+                'product_id'     => $this->product->id,
+                'g2g_product_id' => 'https://www.g2g.com/offer/group?service_id=abc&brand_id=def',
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('status', false)
+            ->assertJsonPath('message', 'Could not find a valid G2G product ID in that value. Paste the exact product ID, or a G2G product URL that contains it.');
+
+        $this->assertDatabaseMissing('marketplace_product_overrides', ['product_id' => $this->product->id]);
+        Queue::assertNothingPushed();
+    }
+
+    /** A bare id or slug, typed by hand or sent by the picker, is unaffected. */
+    public function test_a_bare_manual_id_is_saved_unchanged(): void
+    {
+        $this->actingAs($this->admin)
+            ->postJson($this->url('/override'), [
+                'product_id'     => $this->product->id,
+                'g2g_product_id' => 'nflx-eur-25-eu',
+            ])
+            ->assertOk()
+            ->assertJsonPath('status', true);
+
+        $this->assertDatabaseHas('marketplace_product_overrides', [
+            'product_id'     => $this->product->id,
+            'g2g_product_id' => 'nflx-eur-25-eu',
+        ]);
+    }
+
+    /** A URL that yields nothing usable is refused with a clear message, and saves nothing. */
+    public function test_an_unparseable_manual_value_is_refused_with_a_message(): void
+    {
+        Queue::fake();
+
+        $this->actingAs($this->admin)
+            ->postJson($this->url('/override'), [
+                'product_id'     => $this->product->id,
+                'g2g_product_id' => 'https://www.g2g.com/',
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('status', false)
+            ->assertJsonPath('message', 'Could not find a valid G2G product ID in that value. Paste the exact product ID, or a G2G product URL that contains it.');
+
+        $this->assertDatabaseMissing('marketplace_product_overrides', ['product_id' => $this->product->id]);
+        Queue::assertNothingPushed();
+    }
+
     public function test_override_rejects_an_unknown_product(): void
     {
         $this->actingAs($this->admin)

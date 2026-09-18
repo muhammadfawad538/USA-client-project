@@ -177,14 +177,14 @@
                         reach it.
                     --}}
                     <label class="form-label fw-semibold mt-3" style="font-size:0.82rem;">
-                        Or enter the marketplace product ID directly
+                        Manual G2G Product
                     </label>
                     <input type="text" class="form-control" id="mapManualId"
-                        placeholder="e.g. nflx-eur-25-eu">
+                        placeholder="Paste a G2G product URL, or the exact product ID">
                     <div class="form-text" style="font-size:0.75rem;">
-                        Use this when the product is on the marketplace but does not appear in the search.
-                        G2G abbreviates some brands, such as NFLX for Netflix.
+                        Use this when the product isn't in the search above. Paste the G2G product URL, or the exact ID.
                     </div>
+                    <div id="manualIdError" class="text-danger mt-1" style="font-size:0.78rem;" hidden></div>
 
                     {{-- The four the client asked to be able to pin explicitly. --}}
                     <div class="mt-3 p-3 rounded" style="background:#f8fafc;border:1px solid #e2e8f0;">
@@ -302,6 +302,15 @@
                 searchTimer = setTimeout(() => loadCandidates(e.target.value), 250);
             });
 
+            const manualIdErrorEl = document.getElementById('manualIdError');
+
+            const showManualIdError = message => {
+                manualIdErrorEl.textContent = message;
+                manualIdErrorEl.hidden = false;
+            };
+
+            const hideManualIdError = () => { manualIdErrorEl.hidden = true; };
+
             document.querySelectorAll('.btn-map').forEach(btn => {
                 btn.addEventListener('click', () => {
                     document.getElementById('mapProductId').value = btn.dataset.productId;
@@ -309,6 +318,7 @@
                     document.getElementById('mapNote').value = '';
                     ['mapManualId','lockCategory','lockRegion','lockPlatform','lockValue','lockCurrency']
                         .forEach(id => { document.getElementById(id).value = ''; });
+                    hideManualIdError();
                     selected = null;
                     saveBtn.disabled = true;
                     searchEl.value = '';
@@ -317,11 +327,13 @@
                 });
             });
 
-            // A typed id is as valid as a picked one, and for brands past G2G's
-            // listing cap it is the only option, so the save button follows either.
+            // A typed id or pasted URL is as valid as a picked one, and for brands
+            // past G2G's listing cap it is the only option, so the save button
+            // follows either.
             const manualIdEl = document.getElementById('mapManualId');
 
             manualIdEl.addEventListener('input', () => {
+                hideManualIdError();
                 saveBtn.disabled = !manualIdEl.value.trim() && !selected;
             });
 
@@ -335,6 +347,7 @@
 
                 if (!selected && !manualId) return;
 
+                hideManualIdError();
                 saveBtn.disabled = true;
                 post(routes.store, {
                     product_id: parseInt(document.getElementById('mapProductId').value, 10),
@@ -347,10 +360,17 @@
                     locked_value_currency: lockedValue('lockCurrency'),
                     note: document.getElementById('mapNote').value || null,
                 }).then(res => {
-                    modal.hide();
-                    if (res.status) location.reload();
-                    else saveBtn.disabled = false;
-                }).catch(() => { saveBtn.disabled = false; });
+                    if (res.status) {
+                        modal.hide();
+                        location.reload();
+                        return;
+                    }
+                    showManualIdError(res.message || 'Could not save this mapping.');
+                    saveBtn.disabled = false;
+                }).catch(() => {
+                    showManualIdError('Could not save this mapping. Check your connection and try again.');
+                    saveBtn.disabled = false;
+                });
             });
 
             document.querySelectorAll('.btn-unmap').forEach(btn => {
