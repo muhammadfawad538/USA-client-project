@@ -20,6 +20,8 @@ use App\Services\Catalog\StoreCategory;
 use App\Services\Exceptions\ApiRateLimitException;
 use App\Services\Exceptions\AttributeUnresolvedException;
 use App\Services\Exceptions\CategoryUnresolvedException;
+use App\Services\Exceptions\G2GOfferNotFoundException;
+use App\Services\Exceptions\G2GProductNotFoundException;
 use App\Services\G2GProductMatcher;
 use App\Services\G2GService;
 use App\Services\Pricing\PricingEngine;
@@ -155,23 +157,8 @@ class SyncProductToG2GJob implements ShouldQueue
             }
 
             if (! $g2gProductId) {
-                $matchedBrand = G2GBrand::where('brand_name', 'LIKE', '%' . $product->brand_slug . '%')->first();
-                if ($matchedBrand) {
-                    $brandId = $matchedBrand->brand_id;
-                }
-
-                $categoryMatch = $this->resolveG2GCategory($product);
-
-                if (! $categoryMatch['confident']) {
-                    throw new CategoryUnresolvedException(
-                        $product->category,
-                        $categoryMatch['category']?->category_name,
-                        $categoryMatch['score']
-                    );
-                }
-
-                $categoryId = $categoryMatch['category']->category_id;
-                $serviceId  = $categoryMatch['category']->service_id;
+                ['category_id' => $categoryId, 'service_id' => $serviceId, 'brand_id' => $brandId]
+                    = $this->resolveBrandAndCategory($product);
             } else {
                 Log::info("Using existing G2G Product ID from Mapping: {$g2gProductId}");
             }
@@ -179,39 +166,15 @@ class SyncProductToG2GJob implements ShouldQueue
             $returnedOfferId = $mapping->g2g_offer_id;
 
             if ($enableLiveApi) {
+                // Whether this run started from a mapping's cached id rather than a
+                // fresh match just now. Only a cached id is a candidate for the
+                // "stale, re-match once" recovery below -- a freshly resolved id
+                // that G2G still rejects is a different problem, not staleness, and
+                // retrying it would just repeat the same failure.
+                $usedCachedProductId = (bool) $g2gProductId;
+
                 if (! $g2gProductId) {
-                    $queryServiceId  = $serviceId ?? '';
-                    $queryCategoryId = $categoryId ?? '';
-                    $queryBrandId    = $brandId ?? '';
-
-                    if (! empty($queryServiceId) && ! empty($queryBrandId)) {
-                        $g2gProductsResponse = $g2gService->products($queryServiceId, $queryBrandId, '', priority: true);
-                    }
-
-                    if (empty($g2gProductsResponse['payload']['product_list']) && ! empty($queryCategoryId) && ! empty($queryBrandId)) {
-                        $g2gProductsResponse = $g2gService->products('', $queryBrandId, $queryCategoryId, priority: true);
-                    }
-
-                    if (empty($g2gProductsResponse['payload']['product_list']) && ! empty($queryCategoryId)) {
-                        $g2gProductsResponse = $g2gService->products('', '', $queryCategoryId, priority: true);
-                    }
-
-                    $productList = $g2gProductsResponse['payload']['product_list'] ?? [];
-
-                    $selectedProd = $this->resolveG2GProduct($product, $productList);
-
-                    if ($selectedProd) {
-                        $g2gProductId = $selectedProd['product_id'] ?? null;
-                        G2GProduct::updateOrCreate(
-                            ['product_id' => $g2gProductId],
-                            [
-                                'service_id'   => $serviceId,
-                                'brand_id'     => $brandId,
-                                'category_id'  => $categoryId,
-                                'product_name' => $selectedProd['product_name'] ?? 'Unknown Product',
-                            ]
-                        );
-                    }
+                    $g2gProductId = $this->lookupG2GProductId($g2gService, $product, $serviceId, $categoryId, $brandId);
                 }
 
                 if (! $g2gProductId) {
@@ -221,49 +184,77 @@ class SyncProductToG2GJob implements ShouldQueue
                     throw new \Exception("No confident product match found on G2G for '{$product->name}'. Queued for manual review.");
                 }
 
-                $liveAttributesResponse = $g2gService->productAttributes($g2gProductId, priority: true);
-                $offerAttributes = $this->buildAndStoreOfferAttributes(
-                    $liveAttributesResponse,
-                    $g2gProductId,
-                    $product,
-                    MarketplaceProductOverride::forMarketplace(self::MARKETPLACE)
-                        ->where('product_id', $product->id)
-                        ->first()
-                );
+                try {
+                    [$returnedOfferId, $apiQty] = $this->pushG2GOffer(
+                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency
+                    );
+                } catch (G2GOfferNotFoundException $e) {
+                    Log::warning(sprintf(
+                        '[G2G SYNC] "%s": cached G2G offer id "%s" is stale (%s). Clearing it and creating a new offer.',
+                        $product->name,
+                        $mapping->g2g_offer_id,
+                        $e->getMessage()
+                    ));
 
-                // The quantity actually advertised to G2G, sourced from the supplier
-                // offer a purchase would use -- same reasoning as sourcedCost(): the
-                // stored product flags go stale, the live offer is the truth. `100`
-                // is a stand-in only for a supplier that reports availability as a
-                // yes/no (codes generated on demand) rather than a countable number.
-                $bestOffer = $product->bestOffer();
-                $apiQty = match (true) {
-                    $bestOffer === null                 => 0,
-                    $bestOffer->stock_quantity !== null  => max(0, $bestOffer->stock_quantity),
-                    default                              => 100,
-                };
+                    // Only the offer id is bad -- productAttributes() already
+                    // returned 200 for this g2g_product_id inside pushG2GOffer()
+                    // above, so there is nothing to re-match. Clearing it is what
+                    // makes upsertOffer() POST a new offer instead of PATCHing the
+                    // dead one.
+                    //
+                    // Both the model and the local variable, same reason as the
+                    // product-id recovery below: $returnedOfferId was already set
+                    // from the mapping's old value before this block ran, so if
+                    // the retry also fails, the generic catch's
+                    // `$returnedOfferId ?? $mapping->g2g_offer_id` fallback must
+                    // not resolve back to this same dead id.
+                    $mapping->g2g_offer_id = null;
+                    $mapping->save();
+                    $returnedOfferId = null;
 
-                $payload = [
-                    'product_id'               => (string) trim($g2gProductId),
-                    'offer_attributes'         => $offerAttributes,
-                    'unit_price'               => (float) $finalG2GPrice,
-                    'min_qty'                  => 1,
-                    'api_qty'                  => $apiQty,
-                    'low_stock_alert_qty'      => 2,
-                    'sales_territory_settings' => ['settings_type' => 'global', 'countries' => []],
-                    'delivery_method_ids'      => $this->extractDeliveryMethods($liveAttributesResponse),
-                ];
+                    // One retry only, same as the product-id recovery below -- no
+                    // nested try, so a second failure here propagates straight to
+                    // handle()'s outer catches rather than looping.
+                    [$returnedOfferId, $apiQty] = $this->pushG2GOffer(
+                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency
+                    );
+                } catch (G2GProductNotFoundException $e) {
+                    if (! $usedCachedProductId) {
+                        throw $e;
+                    }
 
-                if (empty($mapping->g2g_offer_id)) {
-                    $payload['currency'] = strtoupper($listCurrency);
+                    Log::warning(sprintf(
+                        '[G2G SYNC] "%s": cached G2G product id "%s" is stale (%s). Clearing it and re-matching once.',
+                        $product->name,
+                        $g2gProductId,
+                        $e->getMessage()
+                    ));
+
+                    // Clear it now, not only in the final mapping update below -- if
+                    // the re-match or the retry also fails, the generic catch block
+                    // must not fall back to this same dead id via `?? $mapping->...`.
+                    $mapping->g2g_product_id = null;
+                    $mapping->save();
+                    $g2gProductId = null;
+
+                    ['category_id' => $categoryId, 'service_id' => $serviceId, 'brand_id' => $brandId]
+                        = $this->resolveBrandAndCategory($product);
+
+                    $g2gProductId = $this->lookupG2GProductId($g2gService, $product, $serviceId, $categoryId, $brandId);
+
+                    if (! $g2gProductId) {
+                        throw new \Exception(
+                            "The previous G2G listing for '{$product->name}' no longer exists on G2G, and no confident replacement match was found. Queued for manual review."
+                        );
+                    }
+
+                    // One retry only. If this also throws, it propagates to the
+                    // outer catch below same as any other failure -- no further
+                    // recovery attempt, so this cannot loop.
+                    [$returnedOfferId, $apiQty] = $this->pushG2GOffer(
+                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency
+                    );
                 }
-
-                $response = $g2gService->upsertOffer($payload, $mapping->g2g_offer_id, priority: true);
-                if (! isset($response['payload']['offer_id'])) {
-                    throw new \Exception('Invalid API response structure during offer upsert: ' . json_encode($response));
-                }
-
-                $returnedOfferId = $response['payload']['offer_id'];
 
                 $this->persistLocalOffer(
                     $product,
@@ -486,6 +477,176 @@ class SyncProductToG2GJob implements ShouldQueue
         ));
 
         return $candidate + ['locked' => $locks];
+    }
+
+    /**
+     * Brand + category resolution for a product with no G2G product id yet.
+     *
+     * Extracted so the stale-id recovery in handle() can re-run exactly this step
+     * rather than duplicating it -- it used to be inline only where a mapping had
+     * never been matched before.
+     *
+     * @throws CategoryUnresolvedException
+     */
+    private function resolveBrandAndCategory(Product $product): array
+    {
+        $brandId = null;
+        $matchedBrand = G2GBrand::where('brand_name', 'LIKE', '%' . $product->brand_slug . '%')->first();
+        if ($matchedBrand) {
+            $brandId = $matchedBrand->brand_id;
+        }
+
+        $categoryMatch = $this->resolveG2GCategory($product);
+
+        if (! $categoryMatch['confident']) {
+            throw new CategoryUnresolvedException(
+                $product->category,
+                $categoryMatch['category']?->category_name,
+                $categoryMatch['score']
+            );
+        }
+
+        return [
+            'category_id' => $categoryMatch['category']->category_id,
+            'service_id'  => $categoryMatch['category']->service_id,
+            'brand_id'    => $brandId,
+        ];
+    }
+
+    /**
+     * Walk G2G's catalog (service+brand, then brand+category, then category alone)
+     * and score the candidates through the matcher. Extracted for the same reason
+     * as resolveBrandAndCategory(): the stale-id recovery in handle() needs to run
+     * this exact lookup a second time, against a mapping that just had its dead id
+     * cleared, rather than duplicating the three-tier query fallback.
+     */
+    private function lookupG2GProductId(
+        G2GService $g2gService,
+        Product $product,
+        ?string $serviceId,
+        ?string $categoryId,
+        ?string $brandId
+    ): ?string {
+        $queryServiceId  = $serviceId ?? '';
+        $queryCategoryId = $categoryId ?? '';
+        $queryBrandId    = $brandId ?? '';
+        $g2gProductsResponse = null;
+
+        if (! empty($queryServiceId) && ! empty($queryBrandId)) {
+            $g2gProductsResponse = $g2gService->products($queryServiceId, $queryBrandId, '', priority: true);
+        }
+
+        if (empty($g2gProductsResponse['payload']['product_list']) && ! empty($queryCategoryId) && ! empty($queryBrandId)) {
+            $g2gProductsResponse = $g2gService->products('', $queryBrandId, $queryCategoryId, priority: true);
+        }
+
+        if (empty($g2gProductsResponse['payload']['product_list']) && ! empty($queryCategoryId)) {
+            $g2gProductsResponse = $g2gService->products('', '', $queryCategoryId, priority: true);
+        }
+
+        $productList = $g2gProductsResponse['payload']['product_list'] ?? [];
+
+        $selectedProd = $this->resolveG2GProduct($product, $productList);
+
+        if (! $selectedProd) {
+            return null;
+        }
+
+        $g2gProductId = $selectedProd['product_id'] ?? null;
+
+        G2GProduct::updateOrCreate(
+            ['product_id' => $g2gProductId],
+            [
+                'service_id'   => $serviceId,
+                'brand_id'     => $brandId,
+                'category_id'  => $categoryId,
+                'product_name' => $selectedProd['product_name'] ?? 'Unknown Product',
+            ]
+        );
+
+        return $g2gProductId;
+    }
+
+    /**
+     * Fetch live attributes for $g2gProductId and upsert the G2G offer.
+     *
+     * Extracted so handle() can call it a second time, against a freshly matched
+     * product id, after catching a G2GProductNotFoundException on the first
+     * attempt -- without duplicating the attribute-fetch/payload-build/upsert
+     * sequence for that retry.
+     *
+     * @return array{0: string, 1: int} [$returnedOfferId, $apiQty]
+     *
+     * @throws G2GProductNotFoundException when $g2gProductId no longer exists on G2G.
+     */
+    private function pushG2GOffer(
+        G2GService $g2gService,
+        Product $product,
+        G2GProductMapping $mapping,
+        string $g2gProductId,
+        float $finalG2GPrice,
+        string $listCurrency
+    ): array {
+        $liveAttributesResponse = $g2gService->productAttributes($g2gProductId, priority: true);
+        $offerAttributes = $this->buildAndStoreOfferAttributes(
+            $liveAttributesResponse,
+            $g2gProductId,
+            $product,
+            MarketplaceProductOverride::forMarketplace(self::MARKETPLACE)
+                ->where('product_id', $product->id)
+                ->first()
+        );
+
+        // The quantity actually advertised to G2G, sourced from the supplier
+        // offer a purchase would use -- same reasoning as sourcedCost(): the
+        // stored product flags go stale, the live offer is the truth. `100`
+        // is a stand-in only for a supplier that reports availability as a
+        // yes/no (codes generated on demand) rather than a countable number.
+        $bestOffer = $product->bestOffer();
+        $apiQty = match (true) {
+            $bestOffer === null                 => 0,
+            $bestOffer->stock_quantity !== null  => max(0, $bestOffer->stock_quantity),
+            default                              => 100,
+        };
+
+        $payload = [
+            'product_id'               => (string) trim($g2gProductId),
+            'offer_attributes'         => $offerAttributes,
+            'unit_price'               => (float) $finalG2GPrice,
+            'min_qty'                  => 1,
+            'api_qty'                  => $apiQty,
+            'low_stock_alert_qty'      => 2,
+            'sales_territory_settings' => ['settings_type' => 'global', 'countries' => []],
+            'delivery_method_ids'      => $this->extractDeliveryMethods($liveAttributesResponse),
+        ];
+
+        if (empty($mapping->g2g_offer_id)) {
+            $payload['currency'] = strtoupper($listCurrency);
+        }
+
+        try {
+            $response = $g2gService->upsertOffer($payload, $mapping->g2g_offer_id, priority: true);
+        } catch (G2GOfferNotFoundException $e) {
+            // upsertOffer() already distinguishes a dead offer id from a dead
+            // product id -- nothing to translate here, just let handle() see it
+            // as what it is instead of it falling into the generic catch below.
+            throw $e;
+        } catch (\Exception $e) {
+            // Everything else that isn't a stale offer id: a 404 here is a stale
+            // product id (or a bad reference elsewhere in the payload), so it
+            // needs to reach handle()'s product-id recovery catch the same way.
+            if (str_contains($e->getMessage(), '(Status: 404)')) {
+                throw new G2GProductNotFoundException($g2gProductId);
+            }
+
+            throw $e;
+        }
+
+        if (! isset($response['payload']['offer_id'])) {
+            throw new \Exception('Invalid API response structure during offer upsert: ' . json_encode($response));
+        }
+
+        return [$response['payload']['offer_id'], $apiQty];
     }
 
     private function resolveG2GProduct(Product $product, array $candidates): ?array

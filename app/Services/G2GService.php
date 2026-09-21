@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Http;
 use App\Models\Settings;
 use App\Services\ApiThrottle;
 use App\Services\Exceptions\ApiRateLimitException;
+use App\Services\Exceptions\G2GOfferNotFoundException;
+use App\Services\Exceptions\G2GProductNotFoundException;
 use App\Services\LiveApiGuard;
 
 class G2GService
@@ -449,10 +451,19 @@ class G2GService
 
         $response = curl_exec($curl);
         $err = curl_error($curl);
+        $statusCode = curl_getinfo($curl, CURLINFO_HTTP_CODE);
         curl_close($curl);
 
         if ($err) {
             throw new Exception("cURL Error in Product Attributes API: " . $err);
+        }
+
+        // A 404 body was previously decoded and returned as if it were a valid
+        // attributes payload -- there was no status check at all here. That fed
+        // G2G's "product not found" error JSON into buildAndStoreOfferAttributes()
+        // as though it were real attribute data, instead of failing cleanly.
+        if ($statusCode === 404) {
+            throw new G2GProductNotFoundException($productId);
         }
 
         return json_decode($response, true);
@@ -538,6 +549,14 @@ class G2GService
                 'status' => $statusCode,
                 'body'   => $responseBody
             ]);
+
+            // A 404 on the PATCH-by-offer-id call means the offer itself is gone,
+            // not the product referenced in the payload -- the two are independent
+            // ids and either can go stale on its own. Only known true when
+            // $g2gOfferId is what made this a PATCH in the first place.
+            if ($statusCode === 404 && $g2gOfferId) {
+                throw new G2GOfferNotFoundException($g2gOfferId);
+            }
 
             $decodedJson = json_decode($responseBody, true);
             $apiMessage = $decodedJson['message'] ?? 'Unknown API Gate Validation Drop';
