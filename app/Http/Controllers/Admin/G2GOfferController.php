@@ -17,6 +17,8 @@ use Illuminate\Support\Facades\Log;
 
 class G2GOfferController extends Controller
 {
+    private const BULK_DELETE_LIMIT = 500;
+
     public function index()
     {
         $services = G2GServiceModel::orderBy('service_name')
@@ -326,6 +328,29 @@ class G2GOfferController extends Controller
                 'message' => 'Failed to initiate deletion: ' . $e->getMessage()
             ], 500);
         }
+    }
+
+    public function bulkDestroy(Request $request)
+    {
+        $validated = $request->validate([
+            'offer_ids'   => ['required', 'array', 'min:1', 'max:'.self::BULK_DELETE_LIMIT],
+            'offer_ids.*' => ['integer', 'exists:marketplace_offers,id'],
+        ]);
+
+        $offers = G2GOffer::whereIn('id', array_values(array_unique($validated['offer_ids'])))->get();
+
+        foreach ($offers as $offer) {
+            try {
+                DeleteG2GOfferJob::dispatch($offer->id, $offer->offer_id);
+            } catch (\Throwable $e) {
+                Log::error("Bulk G2G Offer Deletion Dispatch Error for offer {$offer->id}: " . $e->getMessage());
+            }
+        }
+
+        return response()->json([
+            'status' => true,
+            'message' => count($offers) . ' offer(s) deletion process has been started successfully.'
+        ]);
     }
 
     public function importOffers()

@@ -238,6 +238,7 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
                 Route::get('view/{offer}', 'view')->name('g2g.offers.view');
                 Route::post('import', 'importOffers')->name('g2g.offers.import');
                 Route::post('stop-import', 'stopImportOffers')->name('g2g.offers.import.stop');
+                Route::post('bulk-delete', 'bulkDestroy')->name('g2g.offers.bulk-delete');
                 Route::get('{offer}/edit', 'edit')->name('g2g.offers.edit');
                 Route::patch('{offer}', 'update')->name('g2g.offers.update');
                 Route::delete('{offer}', 'destroy')->name('g2g.offers.delete');
