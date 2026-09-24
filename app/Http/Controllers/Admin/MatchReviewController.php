@@ -32,10 +32,24 @@ class MatchReviewController extends Controller
         $status      = $request->query('status', MarketplaceMatchReview::STATUS_PENDING);
         $marketplace = $request->query('marketplace', MarketplaceOrder::MARKETPLACE_G2G);
 
+        // Free text against the two fields an operator actually thinks in: the
+        // product's own name, and the brand the matcher parsed out of it.
+        $search = trim((string) $request->query('q', ''));
+
+        // Exact-match dropdowns rather than more LIKE search: both are small,
+        // already-parsed values, so a picklist is faster to use than typing.
+        $brand  = trim((string) $request->query('brand', ''));
+        $region = trim((string) $request->query('region', ''));
+
         $reviews = MarketplaceMatchReview::with('product')
-            ->forMarketplace($marketplace)
+            ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
             ->when($status !== 'all', fn ($q) => $q->where('status', $status))
-            ->forActiveProduct($marketplace)
+            ->when($search !== '', fn ($q) => $q->where(fn ($sub) => $sub
+                ->where('product_name', 'like', '%'.$search.'%')
+                ->orWhere('parsed_brand', 'like', '%'.$search.'%')))
+            ->when($brand !== '', fn ($q) => $q->where('parsed_brand', $brand))
+            ->when($region !== '', fn ($q) => $q->where('parsed_region', $region))
+            ->when($marketplace !== 'all', fn ($q) => $q->forActiveProduct($marketplace))
             ->orderByDesc('created_at')
             ->paginate(25)
             ->withQueryString();
@@ -44,15 +58,42 @@ class MatchReviewController extends Controller
             'reviews'        => $reviews,
             'status'         => $status,
             'marketplace'    => $marketplace,
-            'marketplaces'   => ['g2g' => 'G2G', 'g2a' => 'G2A', 'eneba' => 'Eneba'],
-            'pendingCount'   => MarketplaceMatchReview::forMarketplace($marketplace)->where('status', MarketplaceMatchReview::STATUS_PENDING)->forActiveProduct($marketplace)->count(),
-            'resolvedCount'  => MarketplaceMatchReview::forMarketplace($marketplace)->where('status', MarketplaceMatchReview::STATUS_RESOLVED)->forActiveProduct($marketplace)->count(),
-            'overrideCount'  => MarketplaceProductOverride::forMarketplace($marketplace)->count(),
+            'marketplaces'   => ['all' => 'All marketplaces', 'g2g' => 'G2G', 'g2a' => 'G2A'],
+            'search'         => $search,
+            'brand'          => $brand,
+            'region'         => $region,
+            'brands'         => MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->whereNotNull('parsed_brand')->where('parsed_brand', '!=', '')
+                ->select('parsed_brand')->distinct()->orderBy('parsed_brand')->pluck('parsed_brand'),
+            'regions'        => MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->whereNotNull('parsed_region')->where('parsed_region', '!=', '')
+                ->select('parsed_region')->distinct()->orderBy('parsed_region')->pluck('parsed_region'),
+            'pendingCount'   => MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->where('status', MarketplaceMatchReview::STATUS_PENDING)
+                ->when($marketplace !== 'all', fn ($q) => $q->forActiveProduct($marketplace))
+                ->count(),
+            'resolvedCount'  => MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->where('status', MarketplaceMatchReview::STATUS_RESOLVED)
+                ->when($marketplace !== 'all', fn ($q) => $q->forActiveProduct($marketplace))
+                ->count(),
+            'overrideCount'  => MarketplaceProductOverride::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->count(),
         ]);
     }
 
     /**
      * Candidate G2G products for the picker, filtered by an optional search term.
+     *
+     * Local only, deliberately -- the catalogue sync (ProcessG2GProductsSync, both
+     * its per-brand and per-category discovery paths) is what keeps this table
+     * populated, including brands past G2G's per-service brand-listing cap. A live
+     * API call from here would make manual mapping depend on G2G's live response
+     * time and rate limit on every keystroke, for data the sync should already have.
      */
     public function candidates(Request $request): JsonResponse
     {

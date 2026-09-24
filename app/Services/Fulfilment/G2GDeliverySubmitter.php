@@ -1,0 +1,112 @@
+<?php
+
+namespace App\Services\Fulfilment;
+
+use App\Models\MarketplaceOrder;
+use App\Models\OrderDelivery;
+use App\Services\G2GService;
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
+/**
+ * Handing an order's purchased codes to G2G once it asks for them.
+ *
+ * G2G's `order.api_delivery` webhook is the ask; this is the answer. Two things
+ * have to be true before anything is sent: the order was actually bought from a
+ * supplier, and we have codes recorded for it. Neither is assumed -- an
+ * `order.api_delivery` webhook can in principle arrive before the purchase has
+ * finished, so this reuses FulfilmentRecovery rather than duplicating the purchase
+ * path, exactly as the admin "retry" button does.
+ *
+ * Submission itself is claimed the same way the purchase is: an atomic UPDATE on
+ * g2g_delivery_submitted_at, so two overlapping deliveries of the same webhook
+ * cannot both POST the codes to G2G. Unlike the supplier purchase, a failed
+ * submission is not a financial double-spend risk -- resending the same codes is
+ * safe -- so the claim is released on failure and a later webhook can try again.
+ */
+class G2GDeliverySubmitter
+{
+    public function __construct(
+        private readonly FulfilmentRecovery $recovery,
+        private readonly G2GService $g2g,
+    ) {}
+
+    public function submit(MarketplaceOrder $order, ?string $deliveryId): DeliverySubmissionOutcome
+    {
+        $deliveryId = trim((string) $deliveryId);
+
+        if ($deliveryId === '') {
+            return DeliverySubmissionOutcome::notReady('The webhook did not include a delivery_id, so nothing could be submitted.');
+        }
+
+        if ($order->g2g_delivery_status === 'submitted') {
+            return DeliverySubmissionOutcome::duplicate('Codes were already submitted to G2G for this order.');
+        }
+
+        if ($this->recovery->canRetry($order)) {
+            $this->recovery->retry($order);
+            $order->refresh();
+        }
+
+        if ($order->fulfillment_status !== 'purchased') {
+            return DeliverySubmissionOutcome::notReady(sprintf(
+                'Order is not purchased yet (fulfilment status: %s), so no codes can be submitted.',
+                $order->fulfillment_status ?? 'not started'
+            ));
+        }
+
+        $deliveries = $order->deliveries()->orderBy('id')->get();
+
+        if ($deliveries->isEmpty()) {
+            return DeliverySubmissionOutcome::notReady('Order is purchased but no delivered codes are recorded yet.');
+        }
+
+        $codes = $deliveries->map(fn (OrderDelivery $delivery) => [
+            'content'      => $delivery->delivery_value,
+            'content_type' => 'text/plain',
+            'reference_id' => (string) $delivery->id,
+        ])->all();
+
+        $claimed = MarketplaceOrder::reference($order->marketplace, $order->order_id)
+            ->whereNull('g2g_delivery_submitted_at')
+            ->update([
+                'g2g_delivery_status'       => 'submitting',
+                'g2g_delivery_submitted_at' => now(),
+                'g2g_delivery_id'           => $deliveryId,
+            ]);
+
+        if ($claimed === 0) {
+            return DeliverySubmissionOutcome::duplicate('Another request already claimed submitting this order\'s codes.');
+        }
+
+        try {
+            $this->g2g->deliverOrderCodes($order->order_id, $deliveryId, $codes);
+        } catch (Throwable $e) {
+            Log::error('[G2G DELIVERY] Submission failed, claim released for retry.', [
+                'order_id'    => $order->order_id,
+                'delivery_id' => $deliveryId,
+                'error'       => $e->getMessage(),
+            ]);
+
+            MarketplaceOrder::reference($order->marketplace, $order->order_id)->update([
+                'g2g_delivery_status'       => 'failed',
+                'g2g_delivery_submitted_at' => null,
+                'g2g_delivery_error'        => $e->getMessage(),
+            ]);
+
+            return DeliverySubmissionOutcome::failed('Failed to submit codes to G2G: '.$e->getMessage());
+        }
+
+        MarketplaceOrder::reference($order->marketplace, $order->order_id)->update([
+            'g2g_delivery_status' => 'submitted',
+            'g2g_delivery_error'  => null,
+        ]);
+
+        Log::info('[G2G DELIVERY] Submitted '.count($codes).' code(s) to G2G.', [
+            'order_id'    => $order->order_id,
+            'delivery_id' => $deliveryId,
+        ]);
+
+        return DeliverySubmissionOutcome::submitted(sprintf('Submitted %d code(s) to G2G.', count($codes)));
+    }
+}

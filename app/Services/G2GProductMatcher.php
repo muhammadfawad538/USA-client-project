@@ -70,6 +70,14 @@ class G2GProductMatcher
     ];
 
     /**
+     * Generic second-level domain labels that sit between a name and its ccTLD
+     * ("amazon.co.uk", "amazon.com.tr") -- organisational, not a country, so once
+     * the trailing country segment is read off a domain-style token these are
+     * dropped too rather than left dangling in the brand text.
+     */
+    private const DOMAIN_SLD_LABELS = ['COM', 'CO', 'ORG', 'NET', 'GOV', 'EDU', 'INFO', 'BIZ', 'MOBI', 'NAME'];
+
+    /**
      * Currency codes that turn up as trailing tokens in local names. Needed to tell
      * "paysera 100 USD WW" (currency then region) from "razer 500 NOK EU", and to
      * stop a currency being mistaken for a region in "... Variable EUR".
@@ -275,18 +283,32 @@ class G2GProductMatcher
 
         $shared = array_intersect($localTokens, $remoteTokens);
 
-        // Every word of one side appears in the other ("paypal" inside
-        // "paypal gift card", "rewarble dana" inside "advanced cash rewarble dana").
-        if (count($shared) === count($localTokens) || count($shared) === count($remoteTokens)) {
-            return 0.90;
-        }
-
         if (! empty($shared)) {
             $overlap = count($shared) / max(count($localTokens), count($remoteTokens));
 
             // A single shared word out of many is weak evidence — this is what let
-            // the old matcher pair anything containing "free" with "Free Fire".
-            return $overlap >= 0.5 ? 0.60 + ($overlap * 0.25) : 0.0;
+            // the old matcher pair anything containing "free" with "Free Fire", and
+            // "steam" with the unrelated "Langoth PC - Steam" (a single word buried
+            // in someone else's three-word title). The overlap floor applies before
+            // the containment bonus below, not just the graded score beneath it --
+            // full containment on its own used to bypass this floor entirely, which
+            // is exactly what let a one-word brand claim a match against any longer
+            // name that merely happened to contain it somewhere.
+            if ($overlap < 0.5) {
+                return 0.0;
+            }
+
+            // Every word of the shorter side appears in the longer one, and the
+            // longer side isn't more than twice its length ("paypal" inside "paypal
+            // gift card", "rewarble dana" inside "advanced cash rewarble dana",
+            // "steam" inside "steam wallet") -- strong evidence once the overlap
+            // floor above has already ruled out a short word merely being buried in
+            // an otherwise unrelated, much longer name.
+            if (count($shared) === count($localTokens) || count($shared) === count($remoteTokens)) {
+                return 0.90;
+            }
+
+            return 0.60 + ($overlap * 0.25);
         }
 
         // Last resort: character similarity, for spelling and spacing differences
@@ -302,7 +324,7 @@ class G2GProductMatcher
      *
      * "paypal 15 GBP WW"              → paypal / 15 / GBP / GLOBAL
      * "Rewarble Luxon Pay Variable EUR" → rewarble luxon pay / null / EUR / null
-     * "Free Fire 210 + 21 Diamonds"   → free fire diamonds / 210 / null / null
+     * "Free Fire 210 + 21 Diamonds", no region_code → free fire diamonds / 210 / null / GLOBAL
      */
     public function parseLocalProduct(Product $product): array
     {
@@ -316,6 +338,26 @@ class G2GProductMatcher
 
         // Walk from the right: region and currency live at the end of these names.
         for ($i = count($tokens) - 1; $i >= 0; $i--) {
+            // A domain-style token ("Amazon.com.tr") names its region the same way
+            // a standalone trailing one does, just fused onto the brand text instead
+            // of space-separated -- checked on the raw token, before punctuation is
+            // stripped, since that's what would otherwise erase the dots and collapse
+            // it into one unreadable word.
+            if ($region === null) {
+                [$cleaned, $domainRegion] = $this->extractDomainRegion($tokens[$i]);
+
+                if ($domainRegion !== null) {
+                    $region = $domainRegion;
+
+                    if ($cleaned === '') {
+                        unset($tokens[$i]);
+                        continue;
+                    }
+
+                    $tokens[$i] = $cleaned;
+                }
+            }
+
             $token = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $tokens[$i]));
 
             if ($token === '') {
@@ -339,6 +381,30 @@ class G2GProductMatcher
             }
         }
 
+        // The name is checked first because it is the more specific claim when it
+        // makes one at all ("Amazon.com.tr" names a country the product column
+        // might not). Only once the name has said nothing does the dedicated
+        // column get a turn -- it is curated, supplier-reported data, but it is
+        // also broader ("region_code" is one value for the whole catalog row,
+        // where a name can call out a variant the column doesn't distinguish).
+        if ($region === null && $product->region_code) {
+            $region = $this->normalizeRegion($product->region_code);
+        }
+
+        // Still nothing: this is what a supplier omitting a region actually
+        // means, not "unknown". Relograde reports a country only when a card is
+        // locked to one; leaving it blank is how it says a product isn't. Left as
+        // null instead, this product's region silently never took part in
+        // scoring at all -- every regional G2G variant of the right brand tied on
+        // brand alone, which is exactly the shape behind the Steam Wallet/Mobile
+        // Legends/Free Fire failures. Treating it as GLOBAL_REGION is what lets
+        // the region bonus already in score() distinguish a genuine "Global"
+        // G2G listing (exact match, the strong bonus) from a country-locked one
+        // (compatible only, the weak bonus) instead of not scoring region at all.
+        if ($region === null) {
+            $region = self::GLOBAL_REGION;
+        }
+
         // The product's own columns are more reliable than the name when present.
         if ($product->face_value_currency) {
             $currency = strtoupper($product->face_value_currency);
@@ -348,7 +414,28 @@ class G2GProductMatcher
             $denomination = (float) $product->face_value_amount;
         }
 
-        $brandSource = $product->brand_slug ?: implode(' ', $tokens);
+        // Without a brand_slug, whatever's left of the name after region/currency/
+        // denomination stripping is the only brand signal available -- but a
+        // platform word left standing in it ("3DMark Steam Key" -> "3DMark
+        // Steam") gets folded into the brand and then falsely agrees with an
+        // unrelated same-platform listing ("Steam Wallet"). detectPlatform()
+        // already reads the platform from $raw separately below, so dropping
+        // these words here costs nothing -- unless doing so would leave nothing
+        // but numbers behind (a name that is only a platform word plus a
+        // denomination, e.g. "Steam 10 USD"), which keeps the platform word
+        // rather than parsing to a numeric-only, meaningless brand.
+        if ($product->brand_slug) {
+            $brandSource = $product->brand_slug;
+        } else {
+            $withoutPlatformWords = array_values(array_filter(
+                $tokens,
+                fn ($token) => ! $this->isPlatformWord($token)
+            ));
+
+            $stillHasAWord = array_filter($withoutPlatformWords, fn ($token) => ! is_numeric($token)) !== [];
+
+            $brandSource = implode(' ', $stillHasAWord ? $withoutPlatformWords : $tokens);
+        }
 
         return [
             'brand'        => $this->normalizeBrand($brandSource),
@@ -467,6 +554,46 @@ class G2GProductMatcher
         return strlen($token) === 2 && ctype_alpha($token);
     }
 
+    /**
+     * Read a region off a domain-style token, e.g. "Amazon.com.tr" -> ["Amazon",
+     * "TR"], "store.co.uk" -> ["store", "GB"], "brand.de" -> ["brand", "DE"].
+     * Generic ccTLD parsing, not a lookup keyed to any particular brand or suffix:
+     * the country is whatever trails the dots and passes the same looksLikeRegion()
+     * test a standalone token would.
+     *
+     * @return array{0: string, 1: ?string} [cleaned token with the suffix removed, region or null]
+     */
+    private function extractDomainRegion(string $rawToken): array
+    {
+        if (! str_contains($rawToken, '.')) {
+            return [$rawToken, null];
+        }
+
+        $segments = array_values(array_filter(explode('.', $rawToken), fn ($s) => $s !== ''));
+
+        if (count($segments) < 2) {
+            return [$rawToken, null];
+        }
+
+        $last = strtoupper(preg_replace('/[^A-Za-z]/', '', end($segments)) ?? '');
+
+        if (! $this->looksLikeRegion($last)) {
+            return [$rawToken, null];
+        }
+
+        $region = $this->normalizeRegion($last);
+        array_pop($segments);
+
+        // The generic second-level label of a ccSLD ("co.uk", "com.tr", "com.au")
+        // is part of the domain construction, not the brand -- drop it too so only
+        // the actual name is left over for the brand fallback.
+        if (! empty($segments) && in_array(strtoupper(end($segments)), self::DOMAIN_SLD_LABELS, true)) {
+            array_pop($segments);
+        }
+
+        return [implode('.', $segments), $region];
+    }
+
     /** Spot a platform mentioned anywhere in a product name. */
     public function detectPlatform(string $name): ?string
     {
@@ -485,6 +612,22 @@ class G2GProductMatcher
         }
 
         return null;
+    }
+
+    /** Whether a single name token is a platform spelling rather than part of a brand -- same vocabulary detectPlatform() reads off the whole name. */
+    private function isPlatformWord(string $token): bool
+    {
+        $normalized = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $token) ?? '');
+
+        if ($normalized === '') {
+            return false;
+        }
+
+        if (array_key_exists($normalized, self::PLATFORM_ALIASES) || in_array($normalized, self::PLATFORM_ALIASES, true)) {
+            return true;
+        }
+
+        return in_array($normalized, ['STEAM', 'XBOX', 'PSN', 'NINTENDO', 'PC'], true);
     }
 
     private function result(?array $product, float $score, string $reason, array $parsed, ?array $runnerUp = null): array

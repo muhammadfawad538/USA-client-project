@@ -310,6 +310,97 @@ class MatchReviewControllerTest extends TestCase
             ->assertStatus(422);
     }
 
+    public function test_search_finds_by_product_name(): void
+    {
+        $this->actingAs($this->admin)
+            ->get($this->url('?q=Aircash'))
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT');
+
+        $this->actingAs($this->admin)
+            ->get($this->url('?q=NoSuchProduct'))
+            ->assertOk()
+            ->assertDontSee('Aircash 10 EUR AT');
+    }
+
+    public function test_search_finds_by_parsed_brand(): void
+    {
+        $this->actingAs($this->admin)
+            ->get($this->url('?q=aircash'))
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT');
+    }
+
+    public function test_brand_dropdown_filters_the_list(): void
+    {
+        $this->actingAs($this->admin)
+            ->get($this->url('?brand=aircash'))
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT');
+
+        $this->actingAs($this->admin)
+            ->get($this->url('?brand=amazon'))
+            ->assertOk()
+            ->assertDontSee('Aircash 10 EUR AT');
+    }
+
+    public function test_region_dropdown_filters_the_list(): void
+    {
+        $this->actingAs($this->admin)
+            ->get($this->url('?region=AT'))
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT');
+
+        $this->actingAs($this->admin)
+            ->get($this->url('?region=US'))
+            ->assertOk()
+            ->assertDontSee('Aircash 10 EUR AT');
+    }
+
+    /** Clearing every filter (bare status only) returns to the normal, unfiltered list. */
+    public function test_clearing_filters_returns_the_normal_list(): void
+    {
+        $this->actingAs($this->admin)
+            ->get($this->url('?q=NoSuchProduct&brand=amazon&region=US'))
+            ->assertOk()
+            ->assertDontSee('Aircash 10 EUR AT');
+
+        $this->actingAs($this->admin)
+            ->get($this->url('?status=pending'))
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT');
+    }
+
+    /** Pagination links must carry every active filter forward, not just the page number. */
+    public function test_pagination_links_preserve_active_filters(): void
+    {
+        for ($i = 0; $i < 30; $i++) {
+            $product = Product::create([
+                'slug' => "aircash-filler-{$i}",
+                'name' => "Aircash Filler {$i}",
+            ]);
+
+            MarketplaceMatchReview::create([
+                'product_id'      => $product->id,
+                'product_name'    => $product->name,
+                'parsed_brand'    => 'aircash',
+                'parsed_region'   => 'AT',
+                'best_score'      => 0.0,
+                'candidate_count' => 1,
+                'reason'          => 'filler row',
+                'status'          => MarketplaceMatchReview::STATUS_PENDING,
+            ]);
+        }
+
+        $response = $this->actingAs($this->admin)
+            ->get($this->url('?q=Aircash&brand=aircash&region=AT'))
+            ->assertOk();
+
+        $response->assertSee('brand=aircash', false);
+        $response->assertSee('region=AT', false);
+        $response->assertSee('q=Aircash', false);
+    }
+
     public function test_status_filter_separates_pending_from_resolved(): void
     {
         $this->actingAs($this->admin)->postJson($this->url('/override'), [

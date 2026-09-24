@@ -34,7 +34,10 @@
             @endphp
             @foreach ($cards as $card)
                 <div class="col-12 col-md-4">
-                    <a href="{{ route('admin.match.reviews.index', ['status' => $card['key']]) }}"
+                    {{-- Preserves every active filter, not just status, so picking a
+                         card does not silently drop a search/brand/region/marketplace
+                         the operator already had set. --}}
+                    <a href="{{ route('admin.match.reviews.index', array_merge(request()->query(), ['status' => $card['key']])) }}"
                         class="text-decoration-none">
                         <div class="card premium-neo-card h-100 shadow-none {{ $status === $card['key'] ? 'border-primary' : '' }}">
                             <div class="card-body p-4 d-flex align-items-center gap-3">
@@ -54,6 +57,37 @@
                 </div>
             @endforeach
         </div>
+
+        <form method="GET" class="d-flex flex-wrap gap-2 mb-4">
+            <input type="hidden" name="status" value="{{ $status }}">
+            <input type="text" name="q" value="{{ $search }}" class="form-control form-control-sm"
+                placeholder="Search by product name or brand" style="max-width:280px;">
+
+            <select name="marketplace" class="form-select form-select-sm" style="max-width:190px;">
+                @foreach ($marketplaces as $key => $label)
+                    <option value="{{ $key }}" @selected($marketplace === $key)>{{ $label }}</option>
+                @endforeach
+            </select>
+
+            <select name="brand" class="form-select form-select-sm" style="max-width:170px;">
+                <option value="">All brands</option>
+                @foreach ($brands as $key)
+                    <option value="{{ $key }}" @selected($brand === $key)>{{ $key }}</option>
+                @endforeach
+            </select>
+
+            <select name="region" class="form-select form-select-sm" style="max-width:130px;">
+                <option value="">All regions</option>
+                @foreach ($regions as $key)
+                    <option value="{{ $key }}" @selected($region === $key)>{{ $key }}</option>
+                @endforeach
+            </select>
+
+            <button class="btn btn-sm btn-primary">Search</button>
+            @if ($search || $brand || $region || $marketplace !== \App\Models\MarketplaceOrder::MARKETPLACE_G2G)
+                <a href="{{ route('admin.match.reviews.index', ['status' => $status]) }}" class="btn btn-sm btn-light">Reset</a>
+            @endif
+        </form>
 
         <div class="card premium-neo-card shadow-none">
             <div class="card-body p-0">

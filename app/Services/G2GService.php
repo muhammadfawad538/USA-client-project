@@ -350,21 +350,44 @@ class G2GService
         );
     }
 
-    protected function fetchProducts(string $serviceId, string $brandId, ?string $categoryId = null, ?string $after = null)
+    /**
+     * The query parameters for a /v2/products lookup.
+     *
+     * Each is sent only when actually asked for. An empty string used to still be
+     * sent as brand_id=/service_id=, which is not "no filter" to G2G's API -- it
+     * filters for a blank id and matches nothing, so every fallback tier that was
+     * meant to drop that constraint silently returned zero candidates instead.
+     *
+     * Extracted from fetchProducts() so this exact behaviour is directly testable
+     * without needing to intercept the curl call it's otherwise buried inside.
+     */
+    protected function productsQueryParams(string $serviceId, string $brandId, ?string $categoryId = null, ?string $after = null): array
     {
-        $timestamp = (string) round(microtime(true) * 1000);
-
         $params = [];
+
         if (!empty($categoryId)) {
             $params['category_id'] = trim($categoryId);
         }
-        $params['brand_id'] = trim($brandId);
-        $params['service_id'] = trim($serviceId);
+        if (!empty($brandId)) {
+            $params['brand_id'] = trim($brandId);
+        }
+        if (!empty($serviceId)) {
+            $params['service_id'] = trim($serviceId);
+        }
         if (!empty($after)) {
             $params['after'] = trim($after);
         }
 
         ksort($params);
+
+        return $params;
+    }
+
+    protected function fetchProducts(string $serviceId, string $brandId, ?string $categoryId = null, ?string $after = null)
+    {
+        $timestamp = (string) round(microtime(true) * 1000);
+
+        $params = $this->productsQueryParams($serviceId, $brandId, $categoryId, $after);
         $queryString = http_build_query($params);
 
         $endpoint = '/v2/products';
@@ -614,7 +637,50 @@ class G2GService
 
         return $response->json();
     }
-    
+
+    /**
+     * Submit the purchased digital codes for an order's delivery.
+     *
+     * G2G sends an `order.api_delivery` webhook carrying order_id and delivery_id
+     * once it wants the codes; this is the matching call that hands them over.
+     *
+     * @param  array<int, array{content: string, content_type: string, reference_id: string}>  $codes
+     */
+    public function deliverOrderCodes(string $orderId, string $deliveryId, array $codes): array
+    {
+        LiveApiGuard::assertG2GStoreWritesAllowed('deliver order '.$orderId);
+
+        $this->throttle(priority: true);
+
+        $endpoint = '/v2/orders/'.trim($orderId).'/delivery';
+        $headers = $this->authHeaders($endpoint);
+
+        // SSL verification is left on for this call, unlike the other G2G requests
+        // in this class -- codes are the one payload here worth not weakening.
+        $response = Http::withHeaders($headers)
+            ->timeout(30)
+            ->post($this->baseUrl.$endpoint, [
+                'delivery_id' => $deliveryId,
+                'codes'       => $codes,
+            ]);
+
+        if (! $response->successful()) {
+            $statusCode = $response->status();
+
+            // Never the response body: G2G could echo the codes back in a
+            // validation error, and this line is exactly the kind of thing that
+            // ends up in a log aggregator.
+            Log::error('G2G order delivery submission rejected by gateway', [
+                'order_id' => $orderId,
+                'status'   => $statusCode,
+            ]);
+
+            throw new Exception("G2G_DELIVERY_API_ERROR: order {$orderId} delivery rejected (Status: {$statusCode})");
+        }
+
+        return $response->json();
+    }
+
     public function offer(string $offerId)
     {
         $this->throttle();
