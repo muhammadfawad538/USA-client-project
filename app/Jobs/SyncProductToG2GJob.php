@@ -1470,14 +1470,25 @@ class SyncProductToG2GJob implements ShouldQueue
     /**
      * Generic, brand-agnostic words that say what *kind* of listing a product
      * is regardless of which brand it names -- "diamonds" implies a top-up
-     * for any game, "wallet"/"pin"/"key" imply a gift card for any brand.
-     * Mapped to the vocabulary G2G's own category names actually use ("Top
-     * Up", "Gift Cards"), not to a category id or name, so this still works
-     * if a category is renamed and never needs a brand added to it.
+     * for any game, "wallet"/"pin" imply a gift card for any brand. Mapped to
+     * the vocabulary G2G's own category names actually use ("Top Up", "Gift
+     * Cards"), not to a category id or name, so this still works if a
+     * category is renamed and never needs a brand added to it.
+     *
+     * "key"/"keys" used to be in the gift-card list too, on the reasoning
+     * that a gift card is sometimes redeemed via a "wallet key". But a game
+     * activation key ("Steam Key", "CD Key") says the word just as often and
+     * is not a gift card at all -- "key" alone doesn't say which, so it was
+     * pulling every Steam-key-style product toward "Retail Gift Cards"
+     * (the #Street-Fighter-6 defect). Dropped rather than replaced with a
+     * "game key" signal group of its own: the broad-discovery tier already
+     * finds a real, zero-lexical-score category generically via cached
+     * product history (proven for Top Up/diamonds and Digital Pins/3DMark),
+     * so nothing here needs to re-guess "key" -> a specific category at all.
      */
     private const TOP_UP_SIGNAL_KEYWORDS = ['diamond', 'diamonds', 'gem', 'gems', 'coin', 'coins', 'point', 'points', 'credit', 'credits'];
 
-    private const GIFT_CARD_SIGNAL_KEYWORDS = ['gift', 'voucher', 'vouchers', 'wallet', 'pin', 'pins', 'key', 'keys'];
+    private const GIFT_CARD_SIGNAL_KEYWORDS = ['gift', 'voucher', 'vouchers', 'wallet', 'pin', 'pins'];
 
     /**
      * The words this product offers as evidence of its own category: the storefront

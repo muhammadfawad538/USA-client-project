@@ -851,4 +851,157 @@ class G2GCategoryDiscoveryTest extends TestCase
         $this->assertSame('digitalpins-populated', $mapping->g2g_category_id);
         $this->assertSame('3dmark-global-live', $mapping->g2g_product_id);
     }
+
+    // ------------------------------------------- "key" gift-card false signal
+
+    /** @return array{category: ?object, score: float, confident: bool} */
+    private function resolveCategory(Product $product): array
+    {
+        $job = new SyncProductToG2GJob($product);
+
+        return (new \ReflectionMethod($job, 'resolveG2GCategory'))->invoke($job, $product);
+    }
+
+    private function signalTokens(Product $product): array
+    {
+        $job = new SyncProductToG2GJob($product);
+
+        return (new \ReflectionMethod($job, 'categorySignalTokens'))->invoke($job, $product);
+    }
+
+    /**
+     * The Street Fighter 6 defect: "key"/"keys" used to sit in
+     * GIFT_CARD_SIGNAL_KEYWORDS, so any product whose name said "Steam Key"
+     * (a game activation key, not a gift card) had "gift"/"cards" injected
+     * into its own token set and scored a false partial match against
+     * "Retail Gift Cards" -- 0.33 for this exact product, reproduced here.
+     * With "key" no longer a signal word, the token set carries no gift-card
+     * vocabulary at all, so a category that is only a gift card scores zero
+     * and is correctly never proposed as the "closest guess".
+     */
+    public function test_a_steam_key_product_is_not_classified_as_a_gift_card(): void
+    {
+        G2GCategory::create(['category_id' => 'retail', 'service_id' => 'svc-1', 'category_name' => 'Retail Gift Cards']);
+
+        $product = $this->product(
+            'Street Fighter 6: Year 2 Ultimate Pass (PC) - Steam Key - ROW',
+            'street-fighter-6',
+            'Game Key',
+            'game_keys'
+        );
+
+        $tokens = $this->signalTokens($product);
+        $this->assertNotContains('gift', $tokens, 'a game activation key must never inject the gift-card vocabulary');
+        $this->assertNotContains('cards', $tokens);
+
+        $resolved = $this->resolveCategory($product);
+        $this->assertSame(0.0, $resolved['score'], '"Retail Gift Cards" must score zero, not the old false 0.33');
+        $this->assertFalse($resolved['confident']);
+    }
+
+    /**
+     * Removing the false signal must not remove the ability to find a real
+     * category for a Game Key product -- it never lexically matches "Digital
+     * Pins" either (zero word overlap, same as Free Fire/Mobile Legends
+     * scored zero against "Top Up"), so this proves the existing
+     * broad-discovery tier (cached-product-history ranking) still carries a
+     * Steam-key-style product through to a confident match end to end,
+     * exactly the mechanism already proven generic elsewhere in this file.
+     */
+    public function test_a_game_key_product_still_resolves_via_broad_discovery(): void
+    {
+        G2GCategory::create(['category_id' => 'digitalpins', 'service_id' => 'games-svc', 'category_name' => 'Digital Pins']);
+        G2GProduct::create(['product_id' => 'seed-pins', 'service_id' => 'games-svc', 'brand_id' => 'brand-seed-pins', 'product_name' => 'Digital Pins > SomeOtherGame > Global']);
+
+        $this->seedNoiseCategories(6, 'keyfighter');
+
+        $product = $this->product(
+            'Street Fighter 6: Year 2 Ultimate Pass (PC) - Steam Key - ROW',
+            'street-fighter-6',
+            'Game Key',
+            'game_keys'
+        );
+        $this->mapping($product);
+
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldReceive('products')
+                ->with('', '', \Mockery::on(fn ($id) => str_starts_with((string) $id, 'keyfighter-noise-')), \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => []]]);
+
+            $mock->shouldReceive('products')
+                ->once()
+                ->with('', '', 'digitalpins', \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => [
+                    $this->candidate('Digital Pins > Street Fighter 6 > ROW', 'sf6-digitalpins-live'),
+                ]]]);
+
+            $mock->shouldReceive('productAttributes')->once()->andReturn(['payload' => ['attribute_group_list' => []]]);
+            $mock->shouldReceive('upsertOffer')->once()->andReturn(['payload' => ['offer_id' => 'offer-sf6']]);
+        });
+
+        dispatch_sync(new SyncProductToG2GJob($product));
+
+        $mapping = G2GProductMapping::where('product_id', $product->id)->first();
+        $this->assertSame('synced', $mapping->status, $mapping->error ?? '');
+        $this->assertSame('digitalpins', $mapping->g2g_category_id);
+        $this->assertSame('sf6-digitalpins-live', $mapping->g2g_product_id);
+    }
+
+    /**
+     * Only "key"/"keys" were removed from the gift-card signal list --
+     * "gift", "voucher"/"vouchers", "wallet" and "pin"/"pins" still work
+     * exactly as before, generically, for any brand.
+     */
+    public function test_gift_voucher_wallet_and_pin_still_inject_the_gift_card_signal(): void
+    {
+        foreach (['wallet', 'voucher', 'pin', 'gift'] as $word) {
+            $product = $this->product("SomeBrand 10 USD {$word}", 'somebrand', 'other', 'other');
+
+            $tokens = $this->signalTokens($product);
+
+            $this->assertContains('gift', $tokens, "\"{$word}\" in the name must still inject the gift-card signal");
+            $this->assertContains('cards', $tokens);
+        }
+    }
+
+    /**
+     * End-to-end proof the surviving signal words still carry a product all
+     * the way to a confident match, not just into the token set: a product
+     * whose own category/store_category say nothing about gift cards is
+     * still found under "eGift Cards" purely because its name says "wallet".
+     */
+    public function test_a_wallet_named_product_still_resolves_to_a_gift_card_category_end_to_end(): void
+    {
+        G2GCategory::create(['category_id' => 'virtual_parent', 'service_id' => 'svc-1', 'category_name' => 'Gift Cards']);
+        G2GCategory::create(['category_id' => 'egift', 'service_id' => 'svc-1', 'category_name' => 'eGift Cards', 'parent_id' => 'virtual_parent']);
+        G2GCategory::create(['category_id' => 'retail', 'service_id' => 'svc-1', 'category_name' => 'Retail Gift Cards', 'parent_id' => 'virtual_parent']);
+
+        $product = $this->product('NewWalletBrand Wallet 25 EUR', 'newwalletbrand', 'other', 'other');
+        $this->mapping($product);
+
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldReceive('products')
+                ->once()
+                ->with('', '', 'retail', \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => [
+                    $this->candidate('Gift Cards > Zalando > PL', 'zalando-pl'),
+                ]]]);
+
+            $mock->shouldReceive('products')
+                ->once()
+                ->with('', '', 'egift', \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => [
+                    $this->candidate('Gift Cards > NewWalletBrand > Global', 'newwalletbrand-global'),
+                ]]]);
+
+            $mock->shouldReceive('productAttributes')->once()->andReturn(['payload' => ['attribute_group_list' => []]]);
+            $mock->shouldReceive('upsertOffer')->once()->andReturn(['payload' => ['offer_id' => 'offer-wallet']]);
+        });
+
+        dispatch_sync(new SyncProductToG2GJob($product));
+
+        $mapping = G2GProductMapping::where('product_id', $product->id)->first();
+        $this->assertSame('synced', $mapping->status, $mapping->error ?? '');
+        $this->assertSame('egift', $mapping->g2g_category_id);
+    }
 }
