@@ -133,6 +133,20 @@ Schedule::command('sync-logs:prune')
     ->withoutOverlapping()
     ->runInBackground();
 
+// G2G catalogue sync, daily. Brands first so g2g_brands is fresh before the
+// product walk reads it, an hour clear of every other schedule above.
+Schedule::command('g2g:sync-brands')
+    ->dailyAt('02:00')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Category discovery, not brand-based: reaches brands past G2G's 1,000-brand
+// listing cap that a brand-based run can never dispatch a job for at all.
+Schedule::command('g2g:sync-products --discover-by-category')
+    ->dailyAt('03:00')
+    ->withoutOverlapping()
+    ->runInBackground();
+
 /*
 | Still to add:
 |
