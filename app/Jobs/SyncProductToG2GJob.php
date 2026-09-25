@@ -1597,8 +1597,14 @@ class SyncProductToG2GJob implements ShouldQueue
      * Throws when a lock is set and the marketplace offers nothing matching it.
      * Falling back would publish against something the operator explicitly rejected,
      * and they would have no way of knowing.
+     *
+     * $attributeList is searched rather than always $group['attribute_list'] so a
+     * lock can also resolve a choice among a parent attribute's own
+     * sub_attribute_list children -- $group still identifies which group this is
+     * (its name is what decides whether a lock applies at all), it just isn't
+     * necessarily the list being picked from.
      */
-    private function lockedAttributeFor(array $group, ?MarketplaceProductOverride $override, ?string $parentAttributeId = null): ?array
+    private function lockedAttributeFor(array $group, ?MarketplaceProductOverride $override, array $attributeList, ?string $parentAttributeId = null): ?array
     {
         if (! $override || ! $override->hasLockedAttributes()) {
             return null;
@@ -1655,7 +1661,7 @@ class SyncProductToG2GJob implements ShouldQueue
             ? rtrim(rtrim(number_format((float) $wanted, 2, '.', ''), '0'), '.')
             : null;
 
-        foreach ($group['attribute_list'] as $attr) {
+        foreach ($attributeList as $attr) {
             if (! is_array($attr) || ! isset($attr['attribute_id'])) {
                 continue;
             }
@@ -1685,7 +1691,7 @@ class SyncProductToG2GJob implements ShouldQueue
             (string) $wanted,
             array_values(array_filter(array_map(
                 fn ($a) => is_array($a) ? ($a['attribute_name'] ?? null) : null,
-                $group['attribute_list']
+                $attributeList
             )))
         );
     }
@@ -1735,55 +1741,33 @@ class SyncProductToG2GJob implements ShouldQueue
     }
 
     /**
-     * Resolve one attribute group (top-level or nested) and, if it turns out
-     * to depend on a further group, resolve that too.
+     * Pick one attribute out of a list -- the heuristic first, then a locked
+     * override if one applies, exactly as resolveAttributeGroup() always did
+     * for a group's own top-level attribute_list. Factored out so the same
+     * rules apply identically one level down, when $attributeList is a
+     * parent attribute's own sub_attribute_list instead: neither the scoring
+     * nor the lock-matching needs to know which case it's in.
      *
-     * G2G's schema is not flat: picking one attribute can reveal an entirely
-     * new required group nested under it (attribute_list[n].sub_attribute_group_list)
-     * that has no other way of being discovered -- it is absent from the
-     * top-level attribute_group_list entirely, and upsertOffer() rejects the
-     * offer if it's owed but missing ("missing dependent attribute_group_id").
-     * $parentAttributeId is only ever the id of the attribute whose branch is
-     * being descended -- a sibling attribute's own sub-groups are never
-     * touched, so nothing here is scoped by product, category, or brand name.
-     *
-     * @return array<int, array{attribute_group_id: string, attribute_id: string}>
+     * Every candidate seen is still cached into G2GProductAttribute /
+     * G2GProductAttributeRelation here, parent or child, the same as before --
+     * this only changes which one of them is allowed to end up in
+     * offer_attributes, not what gets recorded locally.
      */
-    private function resolveAttributeGroup(
-        array $group,
+    private function selectAttribute(
+        array $attributeList,
+        string $groupId,
         string $g2gProductId,
         ?MarketplaceProductOverride $override,
         ?string $numericValue,
         ?string $currencyValue,
-        ?string $parentAttributeId
-    ): array {
-        if (empty($group['attribute_group_id'])) {
-            return [];
-        }
-
-        $groupId = (string) $group['attribute_group_id'];
-
-        G2GProductAttributeGroup::updateOrCreate(
-            [
-                'attribute_group_id' => $groupId,
-                'product_id'         => $g2gProductId,
-            ],
-            [
-                'attribute_group_name' => $group['attribute_group_name'] ?? 'Unknown Group',
-                'input_field'          => $group['input_field'] ?? 'select',
-                'is_required'          => isset($group['is_required']) ? (int) $group['is_required'] : 1,
-            ]
-        );
-
-        if (empty($group['attribute_list'])) {
-            return [];
-        }
-
+        ?string $parentAttributeId,
+        array $group
+    ): ?array {
         $selectedAttr = null;
         $bestScore    = 0;
         $tied         = false;
 
-        foreach ($group['attribute_list'] as $attr) {
+        foreach ($attributeList as $attr) {
             if (! is_array($attr) || ! isset($attr['attribute_id'])) continue;
 
             G2GProductAttribute::updateOrCreate(
@@ -1829,10 +1813,94 @@ class SyncProductToG2GJob implements ShouldQueue
          * their decision is silently undone on the next sync and the
          * listing goes back to being wrong with no indication why.
          */
-        $locked = $this->lockedAttributeFor($group, $override, $parentAttributeId);
+        $locked = $this->lockedAttributeFor($group, $override, $attributeList, $parentAttributeId);
 
         if ($locked !== null) {
             $selectedAttr = $locked;
+        }
+
+        return $selectedAttr;
+    }
+
+    /**
+     * Resolve one attribute group (top-level or nested) and, if it turns out
+     * to depend on a further group, resolve that too.
+     *
+     * G2G's schema is not flat: picking one attribute can reveal an entirely
+     * new required group nested under it (attribute_list[n].sub_attribute_group_list)
+     * that has no other way of being discovered -- it is absent from the
+     * top-level attribute_group_list entirely, and upsertOffer() rejects the
+     * offer if it's owed but missing ("missing dependent attribute_group_id").
+     * $parentAttributeId is only ever the id of the attribute whose branch is
+     * being descended -- a sibling attribute's own sub-groups are never
+     * touched, so nothing here is scoped by product, category, or brand name.
+     *
+     * @return array<int, array{attribute_group_id: string, attribute_id: string}>
+     */
+    private function resolveAttributeGroup(
+        array $group,
+        string $g2gProductId,
+        ?MarketplaceProductOverride $override,
+        ?string $numericValue,
+        ?string $currencyValue,
+        ?string $parentAttributeId
+    ): array {
+        if (empty($group['attribute_group_id'])) {
+            return [];
+        }
+
+        $groupId = (string) $group['attribute_group_id'];
+
+        G2GProductAttributeGroup::updateOrCreate(
+            [
+                'attribute_group_id' => $groupId,
+                'product_id'         => $g2gProductId,
+            ],
+            [
+                'attribute_group_name' => $group['attribute_group_name'] ?? 'Unknown Group',
+                'input_field'          => $group['input_field'] ?? 'select',
+                'is_required'          => isset($group['is_required']) ? (int) $group['is_required'] : 1,
+            ]
+        );
+
+        if (empty($group['attribute_list'])) {
+            return [];
+        }
+
+        $selectedAttr = $this->selectAttribute(
+            $group['attribute_list'],
+            $groupId,
+            $g2gProductId,
+            $override,
+            $numericValue,
+            $currencyValue,
+            $parentAttributeId,
+            $group
+        );
+
+        /*
+         * G2G's attribute_list is not always flat: a "parent" entry can carry
+         * its own sub_attribute_list of real, submittable children instead of
+         * being one itself ("Apple Music Plays" grouping "50,000 Music Plays",
+         * "25,000 Music Plays", ... -- upsertOffer() rejects a parent's own id
+         * outright, "cannot use parent_id 'X' as attribute_id"). Descended the
+         * exact same way a top-level pick is made -- same scoring, same lock
+         * check, just against the child list instead -- for as many levels as
+         * the data actually has; nothing here assumes exactly one. A flat
+         * group (every case that already worked) never enters this loop at
+         * all, since sub_attribute_list is empty/absent for a real leaf.
+         */
+        while ($selectedAttr !== null && ! empty($selectedAttr['sub_attribute_list'])) {
+            $selectedAttr = $this->selectAttribute(
+                $selectedAttr['sub_attribute_list'],
+                $groupId,
+                $g2gProductId,
+                $override,
+                $numericValue,
+                $currencyValue,
+                (string) $selectedAttr['attribute_id'],
+                $group
+            );
         }
 
         /*
@@ -1842,7 +1910,10 @@ class SyncProductToG2GJob implements ShouldQueue
          * option happened to come first — so a product could publish
          * against the wrong denomination or region and look perfectly
          * healthy. A required attribute nobody can decide goes to the
-         * review queue instead; an optional one is simply left out.
+         * review queue instead; an optional one is simply left out. A
+         * parent whose children couldn't be confidently narrowed down ends
+         * up here too -- its own id is never a fallback, exactly like any
+         * other undecidable case.
          */
         if (! $selectedAttr) {
             $isRequired = ! isset($group['is_required']) || (bool) $group['is_required'];

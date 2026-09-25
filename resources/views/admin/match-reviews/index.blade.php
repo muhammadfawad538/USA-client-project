@@ -83,8 +83,15 @@
                 @endforeach
             </select>
 
+            <select name="supplier" class="form-select form-select-sm" style="max-width:170px;">
+                <option value="">All suppliers</option>
+                @foreach ($suppliers as $key => $label)
+                    <option value="{{ $key }}" @selected($supplier === $key)>{{ $label }}</option>
+                @endforeach
+            </select>
+
             <button class="btn btn-sm btn-primary">Search</button>
-            @if ($search || $brand || $region || $marketplace !== \App\Models\MarketplaceOrder::MARKETPLACE_G2G)
+            @if ($search || $brand || $region || $supplier || $marketplace !== \App\Models\MarketplaceOrder::MARKETPLACE_G2G)
                 <a href="{{ route('admin.match.reviews.index', ['status' => $status]) }}" class="btn btn-sm btn-light">Reset</a>
             @endif
         </form>

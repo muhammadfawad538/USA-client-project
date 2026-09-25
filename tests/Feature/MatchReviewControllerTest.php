@@ -7,6 +7,7 @@ use App\Models\MarketplaceMatchReview;
 use App\Models\G2GProduct;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
+use App\Models\SupplierProductOffer;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
@@ -65,6 +66,20 @@ class MatchReviewControllerTest extends TestCase
     private function url(string $path = ''): string
     {
         return '/'.config('admin.prefix').'/match-reviews'.$path;
+    }
+
+    private function offer(Product $product, string $supplierKey): SupplierProductOffer
+    {
+        return SupplierProductOffer::create([
+            'product_id'      => $product->id,
+            'supplier_key'    => $supplierKey,
+            'supplier_sku'    => $supplierKey.'-sku-'.$product->id,
+            'cost_price'      => 5.00,
+            'currency'        => 'USD',
+            'stock_available' => true,
+            'stock_quantity'  => 10,
+            'is_paused'       => false,
+        ]);
     }
 
     public function test_queue_lists_pending_products_with_the_reason(): void
@@ -418,5 +433,143 @@ class MatchReviewControllerTest extends TestCase
             ->get($this->url('?status=resolved'))
             ->assertOk()
             ->assertSee('Aircash 10 EUR AT');
+    }
+
+    // ------------------------------------------------------- supplier filter
+
+    /** With no supplier picked ("All Suppliers"), nothing changes -- every review still shows, offer or not. */
+    public function test_all_suppliers_shows_every_review(): void
+    {
+        $this->offer($this->product, 'relograde');
+
+        $other = Product::create(['slug' => 'zendit-review-product', 'name' => 'Zendit Review Product']);
+        $this->offer($other, 'zendit');
+        MarketplaceMatchReview::create([
+            'product_id'      => $other->id,
+            'product_name'    => $other->name,
+            'parsed_brand'    => 'zenditbrand',
+            'best_score'      => 0.0,
+            'candidate_count' => 1,
+            'reason'          => 'no match',
+            'status'          => MarketplaceMatchReview::STATUS_PENDING,
+        ]);
+
+        $this->actingAs($this->admin)
+            ->get($this->url())
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT')
+            ->assertSee('Zendit Review Product');
+    }
+
+    /** Picking a supplier shows only reviews for products that supplier actually offers. */
+    public function test_supplier_dropdown_filters_the_list(): void
+    {
+        $this->offer($this->product, 'relograde');
+
+        $other = Product::create(['slug' => 'zendit-review-product', 'name' => 'Zendit Review Product']);
+        $this->offer($other, 'zendit');
+        MarketplaceMatchReview::create([
+            'product_id'      => $other->id,
+            'product_name'    => $other->name,
+            'parsed_brand'    => 'zenditbrand',
+            'best_score'      => 0.0,
+            'candidate_count' => 1,
+            'reason'          => 'no match',
+            'status'          => MarketplaceMatchReview::STATUS_PENDING,
+        ]);
+
+        $this->actingAs($this->admin)
+            ->get($this->url('?supplier=relograde'))
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT')
+            ->assertDontSee('Zendit Review Product');
+
+        $this->actingAs($this->admin)
+            ->get($this->url('?supplier=zendit'))
+            ->assertOk()
+            ->assertDontSee('Aircash 10 EUR AT')
+            ->assertSee('Zendit Review Product');
+    }
+
+    /** A product backed by more than one supplier must match on any of them, not just the first. */
+    public function test_supplier_dropdown_matches_a_product_with_multiple_supplier_offers(): void
+    {
+        $this->offer($this->product, 'relograde');
+        $this->offer($this->product, 'keybin');
+
+        $this->actingAs($this->admin)
+            ->get($this->url('?supplier=keybin'))
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT');
+    }
+
+    /** The supplier filter narrows the same way brand/region already do -- combining them is a plain AND. */
+    public function test_supplier_filter_combines_with_existing_search_and_brand_filter(): void
+    {
+        $this->offer($this->product, 'relograde');
+
+        $other = Product::create(['slug' => 'other-relograde-product', 'name' => 'Other Relograde Product']);
+        $this->offer($other, 'relograde');
+        MarketplaceMatchReview::create([
+            'product_id'      => $other->id,
+            'product_name'    => $other->name,
+            'parsed_brand'    => 'otherbrand',
+            'best_score'      => 0.0,
+            'candidate_count' => 1,
+            'reason'          => 'no match',
+            'status'          => MarketplaceMatchReview::STATUS_PENDING,
+        ]);
+
+        // Same supplier, but the search term only matches the Aircash product.
+        $this->actingAs($this->admin)
+            ->get($this->url('?supplier=relograde&q=Aircash'))
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT')
+            ->assertDontSee('Other Relograde Product');
+
+        // Same supplier, but the brand filter only matches the Aircash product.
+        $this->actingAs($this->admin)
+            ->get($this->url('?supplier=relograde&brand=aircash'))
+            ->assertOk()
+            ->assertSee('Aircash 10 EUR AT')
+            ->assertDontSee('Other Relograde Product');
+
+        // A supplier that offers neither product must return neither, even
+        // though the brand filter alone would have matched the Aircash one.
+        $this->actingAs($this->admin)
+            ->get($this->url('?supplier=zendit&brand=aircash'))
+            ->assertOk()
+            ->assertDontSee('Aircash 10 EUR AT');
+    }
+
+    /** Pagination links must carry the supplier filter forward, same as every other active filter. */
+    public function test_pagination_links_preserve_the_supplier_filter(): void
+    {
+        $this->offer($this->product, 'relograde');
+
+        for ($i = 0; $i < 30; $i++) {
+            $product = Product::create([
+                'slug' => "relograde-filler-{$i}",
+                'name' => "Relograde Filler {$i}",
+            ]);
+            $this->offer($product, 'relograde');
+
+            MarketplaceMatchReview::create([
+                'product_id'      => $product->id,
+                'product_name'    => $product->name,
+                'parsed_brand'    => 'aircash',
+                'parsed_region'   => 'AT',
+                'best_score'      => 0.0,
+                'candidate_count' => 1,
+                'reason'          => 'filler row',
+                'status'          => MarketplaceMatchReview::STATUS_PENDING,
+            ]);
+        }
+
+        $response = $this->actingAs($this->admin)
+            ->get($this->url('?supplier=relograde'))
+            ->assertOk();
+
+        $response->assertSee('supplier=relograde', false);
     }
 }

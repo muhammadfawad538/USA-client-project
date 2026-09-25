@@ -9,8 +9,11 @@ use App\Models\MarketplaceOrder;
 use App\Models\G2GProduct;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
+use App\Models\SupplierProductOffer;
+use App\Services\Suppliers\SupplierRegistry;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\View\View;
@@ -41,6 +44,13 @@ class MatchReviewController extends Controller
         $brand  = trim((string) $request->query('brand', ''));
         $region = trim((string) $request->query('region', ''));
 
+        // A review has no supplier column of its own -- a supplier is a fact about
+        // the product it's reviewing, read off supplier_product_offers. Filtering
+        // this way needs no supplier-specific code at all: any connector already
+        // registered in SupplierRegistry (see supplierFilterOptions() below) works
+        // here automatically the moment it has an offer on a reviewed product.
+        $supplier = trim((string) $request->query('supplier', ''));
+
         $reviews = MarketplaceMatchReview::with('product')
             ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
             ->when($status !== 'all', fn ($q) => $q->where('status', $status))
@@ -49,6 +59,10 @@ class MatchReviewController extends Controller
                 ->orWhere('parsed_brand', 'like', '%'.$search.'%')))
             ->when($brand !== '', fn ($q) => $q->where('parsed_brand', $brand))
             ->when($region !== '', fn ($q) => $q->where('parsed_region', $region))
+            ->when($supplier !== '', fn ($q) => $q->whereHas(
+                'product.supplierOffers',
+                fn ($sub) => $sub->where('supplier_key', $supplier)
+            ))
             ->when($marketplace !== 'all', fn ($q) => $q->forActiveProduct($marketplace))
             ->orderByDesc('created_at')
             ->paginate(25)
@@ -62,6 +76,8 @@ class MatchReviewController extends Controller
             'search'         => $search,
             'brand'          => $brand,
             'region'         => $region,
+            'supplier'       => $supplier,
+            'suppliers'      => $this->supplierFilterOptions($marketplace),
             'brands'         => MarketplaceMatchReview::query()
                 ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
                 ->whereNotNull('parsed_brand')->where('parsed_brand', '!=', '')
@@ -83,6 +99,42 @@ class MatchReviewController extends Controller
             'overrideCount'  => MarketplaceProductOverride::query()
                 ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
                 ->count(),
+        ]);
+    }
+
+    /**
+     * Supplier dropdown options: every supplier_key that actually backs a
+     * currently-reviewed product, scoped the same way the brand/region
+     * dropdowns above are.
+     *
+     * Reads directly off supplier_product_offers rather than a hardcoded list, so
+     * a supplier added later (a new SupplierConnector, per SupplierRegistry's own
+     * docblock: "adding an integration is a matter of registering it here and
+     * nothing downstream changes") appears in this filter the moment it has an
+     * offer on a reviewed product -- nothing here needs to change for that.
+     *
+     * @return Collection<string, string> supplier_key => display name
+     */
+    private function supplierFilterOptions(string $marketplace): Collection
+    {
+        $registry = app(SupplierRegistry::class);
+
+        $keys = SupplierProductOffer::query()
+            ->whereIn('product_id', MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->select('product_id'))
+            ->select('supplier_key')
+            ->distinct()
+            ->orderBy('supplier_key')
+            ->pluck('supplier_key');
+
+        // A registered connector's own displayName() is reused rather than a
+        // second, hand-maintained label list -- see SupplierRegistry. A key found
+        // in the data but not (or no longer) registered still shows, just without
+        // a curated label, so a stale supplier_key never hides a review from this
+        // filter.
+        return $keys->mapWithKeys(fn (string $key) => [
+            $key => $registry->has($key) ? $registry->get($key)->displayName() : ucfirst($key),
         ]);
     }
 

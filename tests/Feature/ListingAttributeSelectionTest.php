@@ -534,4 +534,143 @@ class ListingAttributeSelectionTest extends TestCase
         $this->assertSame('deno-grp', $attributes[1]['attribute_group_id']);
         $this->assertSame('attr-deno-25', $attributes[1]['attribute_id'], 'The platform lock must not have reached the nested group -- it must resolve via the ordinary "25" heuristic instead');
     }
+
+    // ---------------------------------------- parent/child attribute_list (422)
+
+    /**
+     * The live-verified Apple defect: an attribute_list entry can itself be a
+     * parent grouping ("Apple Music Plays") carrying the real, submittable
+     * options one level down in its own sub_attribute_list ("25,000 Music
+     * Plays" et al) rather than being a leaf itself -- upsertOffer() rejects
+     * a parent's own id outright ("cannot use parent_id 'X' as attribute_id").
+     * The parent still wins the ordinary heuristic here (its own name
+     * matches the product's own number), but its id must never reach
+     * offer_attributes -- only its child's id, found the same way one level
+     * down, may.
+     */
+    public function test_a_parent_attribute_with_children_resolves_to_the_child_id_not_the_parent(): void
+    {
+        $group = [
+            'attribute_group_id'   => 'grp-1',
+            'attribute_group_name' => 'Engagement',
+            'is_required'          => 1,
+            'attribute_list'       => [
+                [
+                    'attribute_id'   => 'parent-installs',
+                    'attribute_name' => 'App Store Installs',
+                    'sub_attribute_list' => [
+                        ['attribute_id' => 'child-installs-50', 'attribute_name' => '50 App Installs'],
+                    ],
+                ],
+                [
+                    'attribute_id'   => 'parent-plays',
+                    'attribute_name' => 'TestBrand 25 Music Plays',
+                    'sub_attribute_list' => [
+                        ['attribute_id' => 'child-plays-25', 'attribute_name' => 'TestBrand 25 Small Bundle'],
+                        ['attribute_id' => 'child-plays-other', 'attribute_name' => 'TestBrand Large Bundle'],
+                    ],
+                ],
+            ],
+        ];
+
+        $attributes = $this->build($this->product('TestBrand 25 GLOBAL'), [$group]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertSame('grp-1', $attributes[0]['attribute_group_id']);
+        $this->assertSame('child-plays-25', $attributes[0]['attribute_id'], 'Must be the child, never the parent id "parent-plays"');
+
+        $this->assertDatabaseHas('g2g_product_attribute_relations', [
+            'attribute_group_id'  => 'grp-1',
+            'attribute_id'        => 'child-plays-25',
+            'parent_attribute_id' => 'parent-plays',
+        ]);
+    }
+
+    /**
+     * A lock resolving to a parent must descend the same way an unlocked
+     * heuristic pick does. Real shape: an operator locks the platform
+     * ("apple"), which correctly picks the "Apple Music Plays" parent over
+     * "Google Play Points" -- but the parent's own id still isn't a valid
+     * answer, so the actual denomination child must still be found beneath
+     * it via the ordinary heuristic.
+     */
+    public function test_a_locked_parent_resolves_to_a_child_never_the_parent_id(): void
+    {
+        $group = [
+            'attribute_group_id'   => 'grp-2',
+            'attribute_group_name' => 'Engagement Platform',
+            'is_required'          => 1,
+            'attribute_list'       => [
+                [
+                    'attribute_id'   => 'parent-apple',
+                    'attribute_name' => 'Apple Music Plays',
+                    'sub_attribute_list' => [
+                        ['attribute_id' => 'child-apple-25', 'attribute_name' => '25000 Music Plays'],
+                        ['attribute_id' => 'child-apple-50', 'attribute_name' => '50000 Music Plays'],
+                    ],
+                ],
+                [
+                    'attribute_id'   => 'parent-google',
+                    'attribute_name' => 'Google Play Points',
+                    'sub_attribute_list' => [
+                        ['attribute_id' => 'child-google-25', 'attribute_name' => '25000 Points'],
+                    ],
+                ],
+            ],
+        ];
+
+        $product = $this->product('TestBrand 25000 GLOBAL');
+
+        $attributes = $this->build($product, [$group], $this->override($product, ['locked_platform' => 'apple']));
+
+        $this->assertCount(1, $attributes);
+        $this->assertSame('child-apple-25', $attributes[0]['attribute_id'], 'Must descend past the locked parent to its child, never submit "parent-apple"');
+
+        // Only the locked branch is ever descended into -- Google's own child
+        // must never have been touched, same rule sub_attribute_group_list
+        // recursion already follows.
+        $this->assertDatabaseMissing('g2g_product_attribute_relations', [
+            'attribute_id' => 'child-google-25',
+        ]);
+    }
+
+    /** A group with no sub_attribute_list anywhere in it must resolve exactly as it always has -- the new descent loop is a no-op here. */
+    public function test_a_flat_attribute_list_is_unaffected(): void
+    {
+        $attributes = $this->build($this->product('TestBrand 25 EUR'), [
+            $this->group('Denomination', ['EUR 10', 'EUR 25', 'EUR 50']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('eur-25', $attributes[0]['attribute_id']);
+    }
+
+    /**
+     * The parent scores well enough to be picked, but none of its own
+     * children can be confidently told apart -- the parent's id must still
+     * never be used as a fallback. Same "no arbitrary fallback" rule as an
+     * ordinary undecidable flat group, just one level deeper.
+     */
+    public function test_a_parent_whose_children_cannot_be_confidently_chosen_is_held_for_review(): void
+    {
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $group = [
+            'attribute_group_id'   => 'grp-4',
+            'attribute_group_name' => 'Engagement',
+            'is_required'          => 1,
+            'attribute_list'       => [
+                [
+                    'attribute_id'   => 'parent-x',
+                    'attribute_name' => 'TestBrand 25 Bundle',
+                    'sub_attribute_list' => [
+                        ['attribute_id' => 'child-x1', 'attribute_name' => 'Bundle Option One'],
+                        ['attribute_id' => 'child-x2', 'attribute_name' => 'Bundle Option Two'],
+                    ],
+                ],
+            ],
+        ];
+
+        $this->build($this->product('TestBrand 25 GLOBAL'), [$group]);
+    }
 }
