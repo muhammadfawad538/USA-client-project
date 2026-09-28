@@ -122,6 +122,18 @@ return [
         | actual settlement costs come in higher.
         */
         'buffer_percent' => env('FX_BUFFER_PERCENT', 2.5),
+
+        /*
+        | How close a G2G attribute option's converted amount has to land to a
+        | product's own face_value_amount to count as the same denomination in
+        | a different currency (SyncProductToG2GJob's currency-aware attribute
+        | fallback). Deliberately its own setting, not buffer_percent above --
+        | that one is calibrated for pessimistic cost estimation, a different
+        | question with a different acceptable margin. A candidate outside
+        | this tolerance is never selected, however close it is; "closest
+        | wins" is not a rule this fallback follows.
+        */
+        'fx_face_value_tolerance_percent' => env('FX_FACE_VALUE_TOLERANCE_PERCENT', 5),
     ],
 
     /*

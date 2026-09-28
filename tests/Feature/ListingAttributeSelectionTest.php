@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
+use App\Services\CurrencyConverter;
 use App\Services\Exceptions\AttributeUnresolvedException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -672,5 +673,280 @@ class ListingAttributeSelectionTest extends TestCase
         ];
 
         $this->build($this->product('TestBrand 25 GLOBAL'), [$group]);
+    }
+
+    // ---------------------------------------------- bare-titled products (#11)
+
+    private function productWithFaceValue(string $name, ?float $faceValue, ?string $currency, ?string $brandSlug = null): Product
+    {
+        return Product::create([
+            'slug'                => str($name)->slug().'-'.uniqid(),
+            'name'                => $name,
+            'face_value_amount'   => $faceValue,
+            'face_value_currency' => $currency,
+            'brand_slug'          => $brandSlug,
+        ]);
+    }
+
+    /**
+     * The #11 defect: "App Store & iTunes France" states no amount anywhere
+     * in its own name, even though face_value_amount/face_value_currency are
+     * correctly stored. The name-only heuristic used to see nothing at all
+     * and refuse every option identically -- the stored value must now be
+     * read as a fallback, never overriding a name that does state one.
+     */
+    public function test_a_bare_titled_product_falls_back_to_its_stored_face_value(): void
+    {
+        $product = $this->productWithFaceValue('App Store & iTunes France', 5.00, 'EUR');
+
+        $attributes = $this->build($product, [
+            $this->group('Apple (FR)', ['Apple Gift Card EUR 5 (FR)', 'Apple Gift Card EUR 10 (FR)']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('eur-5-fr', $attributes[0]['attribute_id']);
+    }
+
+    /** A name that already states its own amount is never overridden by the stored face value. */
+    public function test_a_name_stated_amount_still_wins_over_the_stored_face_value(): void
+    {
+        $product = $this->productWithFaceValue('Netflix 25 EUR EU', 10.00, 'EUR');
+
+        $attributes = $this->build($product, [
+            $this->group('Denomination', ['EUR 10', 'EUR 25']),
+        ]);
+
+        $this->assertStringContainsString('eur-25', $attributes[0]['attribute_id'], 'The name says 25, so the stored 10 must not win');
+    }
+
+    /**
+     * The second half of #11: even with the amount now resolved, "Apple Gift
+     * Card" and "iTunes Gift Card" both offer the same "EUR 5" and tie on
+     * amount/currency alone. The product's own brand_slug is what actually
+     * distinguishes them -- generic (any brand_slug, any pair of sibling
+     * wordings), nothing here names Apple specifically.
+     */
+    public function test_brand_slug_breaks_a_tie_between_identically_priced_sibling_options(): void
+    {
+        $product = $this->productWithFaceValue('App Store & iTunes France', 5.00, 'EUR', 'apple');
+
+        $group = [
+            'attribute_group_id'   => 'grp-apple',
+            'attribute_group_name' => 'Apple (FR)',
+            'is_required'          => 1,
+            'attribute_list'       => [
+                [
+                    'attribute_id'   => 'apple-parent',
+                    'attribute_name' => 'Apple Gift Card',
+                    'sub_attribute_list' => [
+                        ['attribute_id' => 'apple-5', 'attribute_name' => 'Apple Gift Card EUR 5 (FR)'],
+                        ['attribute_id' => 'apple-10', 'attribute_name' => 'Apple Gift Card EUR 10 (FR)'],
+                    ],
+                ],
+                [
+                    'attribute_id'   => 'itunes-parent',
+                    'attribute_name' => 'iTunes Gift Card',
+                    'sub_attribute_list' => [
+                        ['attribute_id' => 'itunes-5', 'attribute_name' => 'iTunes Gift Card EUR 5 (FR)'],
+                        ['attribute_id' => 'itunes-10', 'attribute_name' => 'iTunes Gift Card EUR 10 (FR)'],
+                    ],
+                ],
+            ],
+        ];
+
+        $attributes = $this->build($product, [$group]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertSame('apple-5', $attributes[0]['attribute_id'], 'brand_slug=apple must pick the Apple branch, and the amount must still pick EUR 5 within it');
+    }
+
+    /** Without a brand_slug at all, two identically-priced, differently-worded siblings still tie and are held for review -- no guess is invented. */
+    public function test_without_a_brand_slug_the_sibling_tie_is_still_held_for_review(): void
+    {
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $product = $this->productWithFaceValue('App Store & iTunes France', 5.00, 'EUR', null);
+
+        $group = [
+            'attribute_group_id'   => 'grp-apple',
+            'attribute_group_name' => 'Apple (FR)',
+            'is_required'          => 1,
+            'attribute_list'       => [
+                ['attribute_id' => 'apple-parent', 'attribute_name' => 'Apple Gift Card', 'sub_attribute_list' => [
+                    ['attribute_id' => 'apple-5', 'attribute_name' => 'Apple Gift Card EUR 5 (FR)'],
+                ]],
+                ['attribute_id' => 'itunes-parent', 'attribute_name' => 'iTunes Gift Card', 'sub_attribute_list' => [
+                    ['attribute_id' => 'itunes-5', 'attribute_name' => 'iTunes Gift Card EUR 5 (FR)'],
+                ]],
+            ],
+        ];
+
+        $this->build($product, [$group]);
+    }
+
+    /** A brand_slug that is merely a substring of an unrelated option must never win -- the same word-boundary guard the numeric check already has. */
+    public function test_brand_slug_is_word_boundary_matched_not_a_bare_substring(): void
+    {
+        $this->expectException(AttributeUnresolvedException::class);
+
+        // brand_slug "pc" must not win "PCMark Bundle" purely by substring containment.
+        $product = $this->productWithFaceValue('TestBrand Bundle', null, null, 'pc');
+
+        $group = [
+            'attribute_group_id'   => 'grp-pc',
+            'attribute_group_name' => 'Platform',
+            'is_required'          => 1,
+            'attribute_list'       => [
+                ['attribute_id' => 'a', 'attribute_name' => 'PCMark Bundle'],
+                ['attribute_id' => 'b', 'attribute_name' => 'Console Bundle'],
+            ],
+        ];
+
+        $this->build($product, [$group]);
+    }
+
+    // ------------------------------------------- currency-aware fallback
+
+    /** Binds a CurrencyConverter with fixed, test-only rates -- never a live HTTP call. */
+    private function withFxRates(array $rates): void
+    {
+        $this->app->instance(CurrencyConverter::class, new CurrencyConverter(rates: $rates));
+    }
+
+    /**
+     * The Mifinity defect: G2G only lists this brand in a handful of fixed
+     * USD (or other single-currency) amounts, while a supplier can price the
+     * same real voucher in the buyer's own local currency. No literal text
+     * match can ever bridge that -- only a real conversion can. A single
+     * candidate landing within tolerance, once converted, must resolve.
+     */
+    public function test_a_cross_currency_denomination_within_tolerance_resolves(): void
+    {
+        $this->withFxRates(['JPY' => 150]);
+
+        $attributes = $this->build($this->product('TestVoucher 1500 JPY GLOBAL'), [
+            $this->group('Denomination', ['TestVoucher USD 10 (Global)']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('usd-10-global', $attributes[0]['attribute_id']);
+    }
+
+    /** A candidate outside tolerance, however much closer than every alternative, is never selected. */
+    public function test_a_cross_currency_denomination_outside_tolerance_stays_unresolved(): void
+    {
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $this->withFxRates(['JPY' => 150]);
+
+        $this->build($this->product('TestVoucher 3000 JPY GLOBAL'), [
+            $this->group('Denomination', ['TestVoucher USD 10 (Global)', 'TestVoucher USD 25 (Global)']),
+        ]);
+    }
+
+    /** Two candidates both landing inside tolerance is not evidence of which is right -- "closest wins" is never used. */
+    public function test_multiple_candidates_within_tolerance_stay_unresolved(): void
+    {
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $this->withFxRates(['JPY' => 150, 'EUR' => 1, 'GBP' => 1]);
+
+        $this->build($this->product('TestVoucher 1500 JPY GLOBAL'), [
+            $this->group('Denomination', ['TestVoucher EUR 10 (X)', 'TestVoucher GBP 10 (Y)']),
+        ]);
+    }
+
+    /** A currency CurrencyConverter has no rate for is skipped, never guessed at. */
+    public function test_a_missing_fx_rate_stays_unresolved(): void
+    {
+        $this->expectException(AttributeUnresolvedException::class);
+
+        // Deliberately does not include JPY -- a non-empty rates array so
+        // CurrencyConverter never falls through to a live HTTP fetch.
+        $this->withFxRates(['USD' => 1, 'EUR' => 1]);
+
+        $this->build($this->product('TestVoucher 1500 JPY GLOBAL'), [
+            $this->group('Denomination', ['TestVoucher USD 10 (Global)']),
+        ]);
+    }
+
+    /**
+     * The exact real defect, live-verified: Mifinity's "Global" G2G product
+     * only offers 10 or 25 USD. A 6000 JPY voucher converts to roughly $39 --
+     * nowhere near either. A correct fix must NOT resolve this by picking
+     * the "closest" option; there is no real match here at all.
+     */
+    public function test_mifinity_6000_jpy_stays_unresolved(): void
+    {
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $this->withFxRates(['JPY' => 157]);
+
+        $product = $this->productWithFaceValue('mifinity 6000 JPY WW', 6000.00, 'JPY', 'mifinity');
+
+        $this->build($product, [
+            $this->group('Mifinity (Global)', [
+                'Mifinity eVoucher USD 25 (Global)',
+                'Mifinity eVoucher USD 10 (Global)',
+            ]),
+        ]);
+    }
+
+    /** Same defect, the other real product: 8500 INR converts to roughly $91 -- nowhere near either option either. */
+    public function test_mifinity_8500_inr_stays_unresolved(): void
+    {
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $this->withFxRates(['INR' => 96]);
+
+        $product = $this->productWithFaceValue('mifinity 8500 INR WW', 8500.00, 'INR', 'mifinity');
+
+        $this->build($product, [
+            $this->group('Mifinity (Global)', [
+                'Mifinity eVoucher USD 25 (Global)',
+                'Mifinity eVoucher USD 10 (Global)',
+            ]),
+        ]);
+    }
+
+    /**
+     * The #2074/#2083 shape: 1000 INR converts to roughly $10.75 -- genuinely
+     * the same voucher, just priced locally, off from "USD 10" by ~7% (this
+     * suite's test environment fixes FX_BUFFER_PERCENT=0 -- see phpunit.xml
+     * -- for deterministic assertions; a live buffer would widen the gap
+     * further, only making the point stronger). At the default 5% tolerance
+     * this still correctly stays unresolved; widening the configured
+     * tolerance is what a real operator decision to accept that margin
+     * looks like, and only then does it resolve -- proving the tolerance is
+     * actually configurable and load-bearing, not a hidden constant.
+     */
+    public function test_a_close_cross_currency_match_resolves_only_once_tolerance_permits_it(): void
+    {
+        $this->withFxRates(['INR' => 93]);
+
+        $product = $this->productWithFaceValue('mifinity 1000 INR WW', 1000.00, 'INR', 'mifinity');
+        $groups  = [
+            $this->group('Mifinity (Global)', [
+                'Mifinity eVoucher USD 25 (Global)',
+                'Mifinity eVoucher USD 10 (Global)',
+            ]),
+        ];
+
+        // At the default tolerance, the ~7% gap is not close enough.
+        try {
+            $this->build($product, $groups);
+            $this->fail('Expected the default tolerance to refuse this match.');
+        } catch (AttributeUnresolvedException $e) {
+            // expected
+        }
+
+        // An operator who decides that margin is acceptable widens the
+        // configured tolerance -- only then does it resolve.
+        config(['services.currency.fx_face_value_tolerance_percent' => 10]);
+
+        $attributes = $this->build($product, $groups);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('usd-10-global', $attributes[0]['attribute_id']);
     }
 }

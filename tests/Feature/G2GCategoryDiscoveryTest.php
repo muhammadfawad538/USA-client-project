@@ -1004,4 +1004,234 @@ class G2GCategoryDiscoveryTest extends TestCase
         $this->assertSame('synced', $mapping->status, $mapping->error ?? '');
         $this->assertSame('egift', $mapping->g2g_category_id);
     }
+
+    // ------------------------------------------- brand-slug normalization
+
+    /**
+     * The Free Fire defect: our own brand_slug drops the space a multi-word
+     * G2G brand keeps ("freefire" vs "Free Fire"). Confirmed live that G2G's
+     * own brand was genuinely cached, correctly, under the right service,
+     * and a plain SQL LIKE never matched it -- the whole search fell back to
+     * an unscoped, budget-exhausting category-alone search instead. Proven
+     * here by asserting the live products() call is brand-scoped
+     * (brand_id present), not the blank-brand fallback shape.
+     */
+    public function test_a_brand_slug_missing_a_space_still_finds_its_g2g_brand(): void
+    {
+        G2GBrand::create(['service_id' => 'games-svc', 'brand_id' => 'brand-freefire', 'brand_name' => 'Free Fire']);
+
+        $product = $this->product('Free Fire 100 Diamonds', 'freefire', 'gamecard', 'gaming_gift_cards');
+        $category = G2GCategory::create(['category_id' => 'topup', 'service_id' => 'games-svc', 'category_name' => 'Top Up']);
+
+        // Isolated to exactly what this fix changes -- the brand_id
+        // tryCategoryCandidate() resolves -- rather than a full dispatch,
+        // which would also depend on G2GProductMatcher's own separate,
+        // unrelated scoring of the returned candidate list.
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldReceive('products')->andReturn(['payload' => ['product_list' => []]]);
+        });
+
+        $job     = new SyncProductToG2GJob($product);
+        $tried   = [];
+        $attempt = (new \ReflectionMethod($job, 'tryCategoryCandidate'))
+            ->invokeArgs($job, [app(G2GService::class), $product, $category, &$tried]);
+
+        $this->assertSame('brand-freefire', $attempt['brand_id'], 'A brand_slug missing the space G2G\'s own name keeps must still resolve to the cached brand');
+    }
+
+    /** The reverse direction still works too -- a brand_slug that is a shorter prefix of G2G's own longer, space-separated name. */
+    public function test_a_brand_slug_shorter_than_the_g2g_brand_name_still_matches(): void
+    {
+        G2GBrand::create(['service_id' => 'svc-1', 'brand_id' => 'brand-psn', 'brand_name' => 'PlayStation Network']);
+
+        $product  = $this->product('PlayStation Network Gift Card 10 EUR', 'playstation', 'giftcard', 'gift_cards');
+        $category = G2GCategory::create(['category_id' => 'giftcards', 'service_id' => 'svc-1', 'category_name' => 'Gift Cards']);
+
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldReceive('products')->andReturn(['payload' => ['product_list' => []]]);
+        });
+
+        $job     = new SyncProductToG2GJob($product);
+        $tried   = [];
+        $attempt = (new \ReflectionMethod($job, 'tryCategoryCandidate'))
+            ->invokeArgs($job, [app(G2GService::class), $product, $category, &$tried]);
+
+        $this->assertSame('brand-psn', $attempt['brand_id']);
+    }
+
+    /** Normalization must never make two genuinely different brands agree -- unrelated brands must still fail to match. */
+    public function test_normalization_does_not_make_unrelated_brands_match(): void
+    {
+        G2GBrand::create(['service_id' => 'svc-1', 'brand_id' => 'brand-other', 'brand_name' => 'Totally Different Brand']);
+
+        $product  = $this->product('SomeBrand 10 EUR', 'somebrand', 'giftcard', 'gift_cards');
+        $category = G2GCategory::create(['category_id' => 'giftcards', 'service_id' => 'svc-1', 'category_name' => 'Gift Cards']);
+
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldReceive('products')->andReturn(['payload' => ['product_list' => []]]);
+        });
+
+        $job     = new SyncProductToG2GJob($product);
+        $tried   = [];
+        $attempt = (new \ReflectionMethod($job, 'tryCategoryCandidate'))
+            ->invokeArgs($job, [app(G2GService::class), $product, $category, &$tried]);
+
+        $this->assertNull($attempt['brand_id'], 'Normalization must never make two genuinely unrelated brands agree');
+    }
+
+    // ------------------------------------------- Tier 2/3 category type compatibility
+
+    /**
+     * The Mobile Legends defect: "Items > Mobile Legends" scored as a real
+     * G2G candidate for a Diamonds top-up, but its live attribute schema is
+     * an in-game item/skin gifting list with no denomination at all -- a
+     * genuinely different kind of listing, confirmed live. "Items" is
+     * skipped outright for a product whose own classification shows no
+     * item/skin signal, so the search reaches the real "Top Up" category
+     * that follows it instead.
+     */
+    public function test_an_item_gifting_category_is_skipped_for_a_diamonds_top_up(): void
+    {
+        G2GCategory::create(['category_id' => 'items', 'service_id' => 'items-svc', 'category_name' => 'Items']);
+        G2GCategory::create(['category_id' => 'topup', 'service_id' => 'games-svc', 'category_name' => 'Top Up']);
+
+        // Both score zero lexically and both have service history -- without
+        // the type-compatibility check, ranking order alone could still
+        // reach "Items" first.
+        G2GProduct::create(['product_id' => 'seed-items', 'service_id' => 'items-svc', 'brand_id' => 'brand-seed-items', 'product_name' => 'Items > SomeOtherGame']);
+        G2GProduct::create(['product_id' => 'seed-topup', 'service_id' => 'games-svc', 'brand_id' => 'brand-seed-topup', 'product_name' => 'Top Up > SomeOtherGame > Global']);
+
+        $product = $this->product('Mobile Legends 278 Diamonds', 'mobile legends', 'gamecard', 'gaming_gift_cards');
+        $this->mapping($product);
+
+        $this->mock(G2GService::class, function ($mock) {
+            // "Items" must never even be queried -- skipped before a search
+            // attempt is spent on it, not merely scored low.
+            $mock->shouldNotReceive('products')->with(\Mockery::any(), \Mockery::any(), 'items', \Mockery::any());
+
+            $mock->shouldReceive('products')
+                ->once()
+                ->with('', '', 'topup', \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => [
+                    $this->candidate('Top Up > Mobile Legends > Global', 'ml-topup'),
+                ]]]);
+
+            $mock->shouldReceive('productAttributes')->once()->andReturn(['payload' => ['attribute_group_list' => []]]);
+            $mock->shouldReceive('upsertOffer')->once()->andReturn(['payload' => ['offer_id' => 'offer-ml']]);
+        });
+
+        dispatch_sync(new SyncProductToG2GJob($product));
+
+        $mapping = G2GProductMapping::where('product_id', $product->id)->first();
+        $this->assertSame('synced', $mapping->status, $mapping->error ?? '');
+        $this->assertSame('topup', $mapping->g2g_category_id);
+    }
+
+    /**
+     * The Google defect: "Accounts > Google" scored as a candidate for a
+     * plain gift card, but its live schema is exclusively subscription
+     * account tiers -- no gift-card balance option exists there at all.
+     * Skipped for a product with no account/subscription signal of its own.
+     */
+    public function test_an_account_subscription_category_is_skipped_for_a_plain_gift_card(): void
+    {
+        G2GCategory::create(['category_id' => 'accounts', 'service_id' => 'accounts-svc', 'category_name' => 'Accounts']);
+        G2GCategory::create(['category_id' => 'giftcards', 'service_id' => 'gift-svc', 'category_name' => 'Gift Cards']);
+
+        G2GProduct::create(['product_id' => 'seed-accounts', 'service_id' => 'accounts-svc', 'brand_id' => 'brand-seed-accounts', 'product_name' => 'Accounts > SomeOtherBrand > Global']);
+        G2GProduct::create(['product_id' => 'seed-giftcards', 'service_id' => 'gift-svc', 'brand_id' => 'brand-seed-giftcards', 'product_name' => 'Gift Cards > SomeOtherBrand > Global']);
+
+        $product = $this->product('NewBrand 10 EUR', 'newbrand', 'giftcard', 'gift_cards');
+        $this->mapping($product);
+
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldNotReceive('products')->with(\Mockery::any(), \Mockery::any(), 'accounts', \Mockery::any());
+
+            $mock->shouldReceive('products')
+                ->once()
+                ->with('', '', 'giftcards', \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => [
+                    $this->candidate('Gift Cards > NewBrand > Global', 'newbrand-global'),
+                ]]]);
+
+            $mock->shouldReceive('productAttributes')->once()->andReturn(['payload' => ['attribute_group_list' => []]]);
+            $mock->shouldReceive('upsertOffer')->once()->andReturn(['payload' => ['offer_id' => 'offer-newbrand']]);
+        });
+
+        dispatch_sync(new SyncProductToG2GJob($product));
+
+        $mapping = G2GProductMapping::where('product_id', $product->id)->first();
+        $this->assertSame('synced', $mapping->status, $mapping->error ?? '');
+        $this->assertSame('giftcards', $mapping->g2g_category_id);
+    }
+
+    /**
+     * The gate must not become "Accounts/Items are never reachable at
+     * all": a product whose own classification genuinely signals that kind
+     * (an account-type local category) must still be able to reach it.
+     */
+    public function test_an_account_category_still_resolves_for_a_genuinely_account_type_product(): void
+    {
+        G2GCategory::create(['category_id' => 'accounts', 'service_id' => 'accounts-svc', 'category_name' => 'Accounts']);
+
+        $product = $this->product('NewBrand Premium Account', 'newbrand', 'account', 'gift_cards');
+        $this->mapping($product);
+
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldReceive('products')
+                ->once()
+                ->with('', '', 'accounts', \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => [
+                    $this->candidate('Accounts > NewBrand > Global', 'newbrand-account'),
+                ]]]);
+
+            $mock->shouldReceive('productAttributes')->once()->andReturn(['payload' => ['attribute_group_list' => []]]);
+            $mock->shouldReceive('upsertOffer')->once()->andReturn(['payload' => ['offer_id' => 'offer-account']]);
+        });
+
+        dispatch_sync(new SyncProductToG2GJob($product));
+
+        $mapping = G2GProductMapping::where('product_id', $product->id)->first();
+        $this->assertSame('synced', $mapping->status, $mapping->error ?? '');
+        $this->assertSame('accounts', $mapping->g2g_category_id);
+    }
+
+    /**
+     * The core regression guard: zero-lexical-overlap categories with an
+     * ordinary name must still be reachable exactly as before -- the type
+     * gate only ever intervenes for a category whose name specifically
+     * claims to be an account/subscription or item/skin listing.
+     */
+    public function test_zero_overlap_broad_discovery_to_an_ordinary_category_is_unaffected(): void
+    {
+        G2GCategory::create(['category_id' => 'topup', 'service_id' => 'games-svc', 'category_name' => 'Top Up']);
+        G2GProduct::create(['product_id' => 'seed-1', 'service_id' => 'games-svc', 'brand_id' => 'brand-seed-1', 'product_name' => 'Top Up > SomeOtherBrand > Global']);
+
+        $this->seedNoiseCategories(5, 'gaming2');
+
+        $product = $this->product('NewGame 100 Diamonds', 'newgame', 'gamecard', 'gaming_gift_cards');
+        $this->mapping($product);
+
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldReceive('products')
+                ->with('', '', \Mockery::on(fn ($id) => str_starts_with((string) $id, 'gaming2-noise-')), \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => []]]);
+
+            $mock->shouldReceive('products')
+                ->once()
+                ->with('', '', 'topup', \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => [
+                    $this->candidate('Top Up > NewGame > Global', 'newgame-global'),
+                ]]]);
+
+            $mock->shouldReceive('productAttributes')->once()->andReturn(['payload' => ['attribute_group_list' => []]]);
+            $mock->shouldReceive('upsertOffer')->once()->andReturn(['payload' => ['offer_id' => 'offer-newgame']]);
+        });
+
+        dispatch_sync(new SyncProductToG2GJob($product));
+
+        $mapping = G2GProductMapping::where('product_id', $product->id)->first();
+        $this->assertSame('synced', $mapping->status, $mapping->error ?? '');
+        $this->assertSame('topup', $mapping->g2g_category_id);
+    }
 }

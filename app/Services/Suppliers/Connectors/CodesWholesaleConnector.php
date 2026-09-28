@@ -11,6 +11,7 @@ use App\Services\Suppliers\Data\SupplierOrderResult;
 use App\Services\Suppliers\Data\SupplierProductData;
 use App\Services\Suppliers\Exceptions\SupplierAuthException;
 use App\Services\Suppliers\Exceptions\SupplierNotConfiguredException;
+use App\Services\Suppliers\NameFaceValueParser;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Cache;
@@ -385,6 +386,13 @@ class CodesWholesaleConnector extends AbstractSupplierConnector
 
         $quantity = isset($item['quantity']) ? (int) $item['quantity'] : null;
 
+        // Same gap as Keybin, same fix: CodesWholesale's API states no
+        // structured denomination either, so a title that unambiguously
+        // names one ("50 EUR") is read off it instead of always leaving
+        // fixed-amount cards to collapse onto the shared 'VAR' identity
+        // slot a null face value falls back to.
+        $faceValue = NameFaceValueParser::parse($name);
+
         return new SupplierProductData(
             supplierSku: (string) ($item['productId'] ?? ''),
             name: $name,
@@ -396,8 +404,8 @@ class CodesWholesaleConnector extends AbstractSupplierConnector
             region: $region,
             platform: $matcher->detectPlatform($item['platform'] ?? $name),
             brand: $matcher->normalizeBrand($name),
-            faceValue: null,
-            faceValueCurrency: null,
+            faceValue: $faceValue['amount'],
+            faceValueCurrency: $faceValue['currency'],
             raw: $item,
         );
     }

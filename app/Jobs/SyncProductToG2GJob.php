@@ -17,6 +17,7 @@ use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
 use App\Models\SyncLog;
 use App\Services\Catalog\StoreCategory;
+use App\Services\CurrencyConverter;
 use App\Services\Exceptions\ApiRateLimitException;
 use App\Services\Exceptions\AttributeUnresolvedException;
 use App\Services\Exceptions\CategoryUnresolvedException;
@@ -624,6 +625,10 @@ class SyncProductToG2GJob implements ShouldQueue
                 continue;
             }
 
+            if (! $this->isCategoryTypeCompatible($product, $candidate)) {
+                continue;
+            }
+
             $attempt = $this->tryCategoryCandidate($g2gService, $product, $candidate, $tried);
             $attempts++;
 
@@ -679,15 +684,41 @@ class SyncProductToG2GJob implements ShouldQueue
         // service it was listed under, so this is scoped to the candidate's own
         // service, never a same-named brand cached under a different one.
         //
-        // A blank brand_slug must not run the LIKE query at all -- '%' . '' . '%'
-        // is '%%', which matches every brand row and hands back an arbitrary one
-        // via first(), silently scoping the whole search to the wrong brand.
+        // A blank brand_slug must not run a lookup at all -- comparing '' against
+        // every brand name would match every row and hand back an arbitrary one,
+        // silently scoping the whole search to the wrong brand.
+        //
+        // Matched in PHP rather than a SQL LIKE: our own brand_slug and G2G's own
+        // brand_name spell a multi-word brand differently ("freefire" vs "Free
+        // Fire") often enough that a raw substring test misses a brand that is
+        // genuinely cached, correctly, under that exact service -- confirmed live
+        // for Free Fire, where "Free Fire" sat right there in g2g_brands and
+        // never matched. brandComparisonKey() collapses both sides to the same
+        // lowercase, separator-free form first, so the two agree regardless of
+        // which side happens to keep a space.
         $matchedBrand = null;
 
         if (trim((string) $product->brand_slug) !== '') {
-            $matchedBrand = G2GBrand::where('service_id', $serviceId)
-                ->where('brand_name', 'LIKE', '%' . $product->brand_slug . '%')
-                ->first();
+            // A bare instance, not app(G2GProductMatcher::class): normalizeBrand()
+            // is pure string parsing with nothing to fake in a test, unlike
+            // match() itself (called below through the container, where tests do
+            // stub it) -- going through the container here would mean any test
+            // that mocks only match() breaks on this too. Same reasoning as
+            // categoryFromBrandHistory()'s own bare instance above.
+            $matcher   = new G2GProductMatcher();
+            $targetKey = $this->brandComparisonKey($matcher, (string) $product->brand_slug);
+
+            if ($targetKey !== '') {
+                $matchedBrand = G2GBrand::where('service_id', $serviceId)
+                    ->get(['brand_id', 'brand_name'])
+                    ->first(function ($brand) use ($matcher, $targetKey) {
+                        $brandKey = $this->brandComparisonKey($matcher, (string) $brand->brand_name);
+
+                        return $brandKey !== '' && (
+                            str_contains($brandKey, $targetKey) || str_contains($targetKey, $brandKey)
+                        );
+                    });
+            }
         }
 
         $brandId = $matchedBrand->brand_id ?? null;
@@ -708,6 +739,22 @@ class SyncProductToG2GJob implements ShouldQueue
             'match'       => $matchResult,
             'confident'   => $matchResult['confident'] ?? false,
         ];
+    }
+
+    /**
+     * A brand identity key for comparing our own brand_slug against G2G's own
+     * brand_name -- lowercase, alphanumeric only, every separator (space,
+     * hyphen, punctuation) removed entirely. Reuses
+     * G2GProductMatcher::normalizeBrand() first so ordinary noise words agree
+     * the same way brand scoring already treats them, then collapses
+     * whatever text is left to a bare key. "Free Fire" and "freefire" must
+     * resolve to the same identity regardless of which side happens to keep
+     * the space -- neither spelling is more correct than the other, and
+     * nothing here is specific to any one brand.
+     */
+    private function brandComparisonKey(G2GProductMatcher $matcher, string $value): string
+    {
+        return preg_replace('/[^a-z0-9]/', '', strtolower($matcher->normalizeBrand($value))) ?? '';
     }
 
     /**
@@ -1352,7 +1399,7 @@ class SyncProductToG2GJob implements ShouldQueue
      * the last thing that matched. The number is worth more than the currency,
      * because the currency alone cannot separate options within one group.
      */
-    private function scoreAttributeName(string $attributeName, ?string $numericValue, string $currencyValue): int
+    private function scoreAttributeName(string $attributeName, ?string $numericValue, string $currencyValue, ?string $brandSlug = null): int
     {
         $score = 0;
 
@@ -1361,6 +1408,20 @@ class SyncProductToG2GJob implements ShouldQueue
         }
 
         if ($currencyValue !== '' && preg_match('/\b'.preg_quote($currencyValue, '/').'\b/i', $attributeName)) {
+            $score += 1;
+        }
+
+        /*
+         * A modest tie-breaker, never worth more than the currency match --
+         * when an attribute_list splits into differently-worded sibling
+         * options that don't differ by amount at all ("Apple Gift Card" vs
+         * "iTunes Gift Card", both later offering the same "EUR 5"), the
+         * product's own brand_slug is the one signal that says which
+         * wording it actually is. Word-boundary matched, the same guard
+         * the numeric check above already uses, so a short brand can never
+         * win by being a bare substring of an unrelated, longer name.
+         */
+        if ($brandSlug !== null && $brandSlug !== '' && preg_match('/\b'.preg_quote($brandSlug, '/').'\b/i', $attributeName)) {
             $score += 1;
         }
 
@@ -1408,6 +1469,49 @@ class SyncProductToG2GJob implements ShouldQueue
                 'status'              => MarketplaceMatchReview::STATUS_PENDING,
             ]
         );
+    }
+
+    /**
+     * Whether a ranked-category candidate is even the right KIND of listing
+     * for this product, before Tier 2/3 ever spends a search attempt on it.
+     *
+     * Deliberately not the same rule as Tier 1's historyTypeCompatible: that
+     * one *requires* shared vocabulary to accept a hint, which is right for
+     * a single cached guess but would be wrong here -- Tier 2/3's whole
+     * broad-discovery mechanism exists precisely to reach a category that
+     * shares no words at all with the product (Free Fire/Mobile Legends
+     * correctly reaching "Top Up" despite "gaming gift card" and "top up"
+     * having nothing in common lexically). Gating on overlap here would
+     * break exactly that.
+     *
+     * What this catches instead is narrower and one-directional: a
+     * candidate whose own name claims to be a specialised kind of listing
+     * (an account/subscription service, an in-game item/skin gifting
+     * service) that the product itself shows no sign of being at all --
+     * "Items > Mobile Legends" for a Diamonds top-up, "Accounts > Google"
+     * for a plain gift card, confirmed live as real, currently-wrong
+     * matches. An ordinary category name (Top Up, Retail Gift Cards,
+     * Digital Pins, Game coins, ...) makes no such claim and is never
+     * touched by this check, whatever it does or doesn't share with the
+     * product otherwise.
+     */
+    private function isCategoryTypeCompatible(Product $product, G2GCategory $category): bool
+    {
+        $categoryTokens = $this->tokenize($category->category_name);
+
+        foreach ([self::ACCOUNT_CATEGORY_KEYWORDS, self::ITEM_CATEGORY_KEYWORDS] as $keywords) {
+            if (array_intersect($categoryTokens, $keywords) === []) {
+                continue; // this candidate doesn't claim to be this specialised kind at all
+            }
+
+            // The candidate claims to be this specialised kind -- only proceed if
+            // the product's own classification shows the same signal somewhere.
+            if (array_intersect($this->categorySignalTokens($product), $keywords) === []) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -1489,6 +1593,32 @@ class SyncProductToG2GJob implements ShouldQueue
     private const TOP_UP_SIGNAL_KEYWORDS = ['diamond', 'diamonds', 'gem', 'gems', 'coin', 'coins', 'point', 'points', 'credit', 'credits'];
 
     private const GIFT_CARD_SIGNAL_KEYWORDS = ['gift', 'voucher', 'vouchers', 'wallet', 'pin', 'pins'];
+
+    /**
+     * ISO codes a G2G attribute option's own name might state its amount in
+     * -- read by parseAttributeDenomination() for the currency-aware
+     * selection fallback. Not tied to any one brand; a code missing from
+     * this list simply means that option is skipped by the fallback, the
+     * same as an option CurrencyConverter has no rate for.
+     */
+    private const ATTRIBUTE_DENOMINATION_CURRENCIES = [
+        'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'CHF', 'JPY', 'INR', 'PLN', 'NOK',
+        'SEK', 'DKK', 'CZK', 'RUB', 'CNY', 'ZAR', 'MXN', 'BRL', 'TRY', 'AED', 'SAR',
+    ];
+
+    /**
+     * Category names that mark a candidate as a specialised kind of
+     * listing -- checked by isCategoryTypeCompatible() below. Not every
+     * category needs a keyword group here: an ordinary name (Top Up, Retail
+     * Gift Cards, Digital Pins, Game coins, ...) is never gated by this
+     * check at all, whatever it does or doesn't share with the product --
+     * these two lists exist only for the narrower, specific claim "this is
+     * an account/subscription service" or "this is an item/skin gifting
+     * service", which most categories never make.
+     */
+    private const ACCOUNT_CATEGORY_KEYWORDS = ['account', 'accounts', 'subscription', 'subscriptions'];
+
+    private const ITEM_CATEGORY_KEYWORDS = ['item', 'items', 'skin', 'skins'];
 
     /**
      * The words this product offers as evidence of its own category: the storefront
@@ -1716,6 +1846,23 @@ class SyncProductToG2GJob implements ShouldQueue
         preg_match('/\b(USD|EUR|GBP|SEK|AED|MXN|JPY|TRY|AUD|CAD|CHF|PLN|BRL|RUB|INR|SAR)\b/i', $product->name, $currMatch);
         $currencyValue = strtoupper($currMatch[0] ?? '');
 
+        /*
+         * A bare-titled product -- "App Store & iTunes France", nothing
+         * else -- states its denomination nowhere in its own name, even
+         * though the database already has it in face_value_amount /
+         * face_value_currency (Product::withDenomination() already reads
+         * these as a fallback for the storefront's own display name, for
+         * exactly this reason). Read only when the name itself said
+         * nothing, so a name that does state one is never overridden.
+         */
+        if ($numericValue === null && $product->face_value_amount !== null) {
+            $numericValue = rtrim(rtrim(number_format((float) $product->face_value_amount, 2, '.', ''), '0'), '.');
+        }
+
+        if ($currencyValue === '' && $product->face_value_currency) {
+            $currencyValue = strtoupper($product->face_value_currency);
+        }
+
         if (! empty($apiResponse['payload']['attribute_group_list'])) {
             foreach ($apiResponse['payload']['attribute_group_list'] as $group) {
                 $offerAttributes = array_merge($offerAttributes, $this->resolveAttributeGroup(
@@ -1724,7 +1871,8 @@ class SyncProductToG2GJob implements ShouldQueue
                     $override,
                     $numericValue,
                     $currencyValue,
-                    null
+                    null,
+                    $product->brand_slug
                 ));
             }
         }
@@ -1761,7 +1909,8 @@ class SyncProductToG2GJob implements ShouldQueue
         ?string $numericValue,
         ?string $currencyValue,
         ?string $parentAttributeId,
-        array $group
+        array $group,
+        ?string $brandSlug = null
     ): ?array {
         $selectedAttr = null;
         $bestScore    = 0;
@@ -1787,7 +1936,7 @@ class SyncProductToG2GJob implements ShouldQueue
             );
 
             $attrName = $attr['attribute_name'] ?? '';
-            $score    = $this->scoreAttributeName($attrName, $numericValue, $currencyValue);
+            $score    = $this->scoreAttributeName($attrName, $numericValue, $currencyValue, $brandSlug);
 
             if ($score > $bestScore) {
                 $bestScore    = $score;
@@ -1819,7 +1968,116 @@ class SyncProductToG2GJob implements ShouldQueue
             $selectedAttr = $locked;
         }
 
+        /*
+         * A currency-aware fallback, tried only once literal matching and a
+         * lock have both had their chance and found nothing -- never in
+         * place of them. Some suppliers (Mifinity is the case this was
+         * found against) price the same real-world voucher in the buyer's
+         * local currency, while G2G only lists it in a handful of fixed
+         * amounts in one currency; no literal text match can ever bridge
+         * that, only a real conversion can.
+         */
+        if ($selectedAttr === null) {
+            $selectedAttr = $this->selectByCurrencyConvertedFaceValue($attributeList, $numericValue, $currencyValue);
+        }
+
         return $selectedAttr;
+    }
+
+    /**
+     * Select a candidate by converting its own stated denomination into the
+     * product's currency and comparing it to the product's own face value --
+     * strictly. Only ever engaged as a fallback (see selectAttribute()), and
+     * only ever selects when it can prove a single, unambiguous match:
+     *
+     *   - A candidate whose currency the rate provider does not know, or
+     *     whose name states no clear amount+currency at all, is skipped --
+     *     never guessed at.
+     *   - "Closest" is never good enough on its own: a candidate only
+     *     counts when it lands within config('services.currency.fx_face_value_tolerance_percent')
+     *     of the product's face value, however far every other candidate is.
+     *   - Zero candidates within tolerance, or more than one, both leave the
+     *     product unresolved -- the exact same "no arbitrary fallback" rule
+     *     the literal heuristic above already follows for a plain numeric
+     *     tie. Two candidates both landing inside tolerance is not evidence
+     *     of which one is right, only that tolerance alone cannot decide.
+     *
+     * Candidates already sharing the product's own currency are skipped
+     * here -- literal matching just had its full, unmodified chance at
+     * those, and this fallback adds nothing for them.
+     */
+    private function selectByCurrencyConvertedFaceValue(array $attributeList, ?string $numericValue, string $currencyValue): ?array
+    {
+        if ($numericValue === null || $currencyValue === '') {
+            return null;
+        }
+
+        $faceValue = (float) $numericValue;
+
+        if ($faceValue <= 0) {
+            return null;
+        }
+
+        $fx = app(CurrencyConverter::class);
+
+        $faceValueUsd = $fx->toUsd($faceValue, $currencyValue);
+
+        // The product's own currency has no known rate -- nothing here can
+        // be compared to anything, for any candidate.
+        if ($faceValueUsd === null) {
+            return null;
+        }
+
+        $tolerancePercent = (float) config('services.currency.fx_face_value_tolerance_percent', 5);
+        $matches          = [];
+
+        foreach ($attributeList as $attr) {
+            if (! is_array($attr) || ! isset($attr['attribute_id'], $attr['attribute_name'])) continue;
+
+            $parsed = $this->parseAttributeDenomination((string) $attr['attribute_name']);
+
+            if ($parsed['amount'] === null || $parsed['currency'] === null) continue;
+
+            if (strtoupper($parsed['currency']) === strtoupper($currencyValue)) continue;
+
+            $candidateUsd = $fx->toUsd($parsed['amount'], $parsed['currency']);
+
+            if ($candidateUsd === null || $candidateUsd <= 0) continue;
+
+            $percentOff = abs($candidateUsd - $faceValueUsd) / $faceValueUsd * 100;
+
+            if ($percentOff <= $tolerancePercent) {
+                $matches[] = $attr;
+            }
+        }
+
+        return count($matches) === 1 ? $matches[0] : null;
+    }
+
+    /**
+     * A G2G attribute option's own stated currency + amount, read off its
+     * name -- "Mifinity eVoucher USD 25 (Global)", "...RUB 15,000 (RU)".
+     * Comma-grouped thousands are handled, since several real G2G
+     * denominations are written that way. No match -> null/null, never
+     * guessed -- selectByCurrencyConvertedFaceValue() already treats that
+     * the same as any other candidate it can't compare.
+     *
+     * @return array{amount: ?float, currency: ?string}
+     */
+    private function parseAttributeDenomination(string $attributeName): array
+    {
+        $codes         = implode('|', self::ATTRIBUTE_DENOMINATION_CURRENCIES);
+        $amountPattern = '(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?';
+
+        if (preg_match('/\b('.$codes.')\s*('.$amountPattern.')\b/i', $attributeName, $m)) {
+            return ['amount' => (float) str_replace(',', '', $m[2]), 'currency' => strtoupper($m[1])];
+        }
+
+        if (preg_match('/\b('.$amountPattern.')\s*('.$codes.')\b/i', $attributeName, $m)) {
+            return ['amount' => (float) str_replace(',', '', $m[1]), 'currency' => strtoupper($m[2])];
+        }
+
+        return ['amount' => null, 'currency' => null];
     }
 
     /**
@@ -1843,7 +2101,8 @@ class SyncProductToG2GJob implements ShouldQueue
         ?MarketplaceProductOverride $override,
         ?string $numericValue,
         ?string $currencyValue,
-        ?string $parentAttributeId
+        ?string $parentAttributeId,
+        ?string $brandSlug = null
     ): array {
         if (empty($group['attribute_group_id'])) {
             return [];
@@ -1875,7 +2134,8 @@ class SyncProductToG2GJob implements ShouldQueue
             $numericValue,
             $currencyValue,
             $parentAttributeId,
-            $group
+            $group,
+            $brandSlug
         );
 
         /*
@@ -1899,7 +2159,8 @@ class SyncProductToG2GJob implements ShouldQueue
                 $numericValue,
                 $currencyValue,
                 (string) $selectedAttr['attribute_id'],
-                $group
+                $group,
+                $brandSlug
             );
         }
 
@@ -1948,7 +2209,8 @@ class SyncProductToG2GJob implements ShouldQueue
                 $override,
                 $numericValue,
                 $currencyValue,
-                (string) $selectedAttr['attribute_id']
+                (string) $selectedAttr['attribute_id'],
+                $brandSlug
             ));
         }
 
