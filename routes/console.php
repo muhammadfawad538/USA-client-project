@@ -147,6 +147,21 @@ Schedule::command('g2g:sync-products --discover-by-category')
     ->withoutOverlapping()
     ->runInBackground();
 
+// Brand-based, scoped to brands our own catalogue actually sells (--only-mapped)
+// rather than the full G2G brand list: the bare command would dispatch one job
+// per G2G brand regardless of whether we carry it at all -- 6,450 jobs against
+// this catalogue's own snapshot, most of them for brands nobody here sells.
+// --only-mapped cuts that to what DigVault's own products need (roughly a
+// thousand), which is what fills in a brand's products the first time for a
+// service that has no real category at all to be reached by discovery above
+// (Apple's case, confirmed) -- discovery and this command are complementary,
+// neither replaces the other. An hour clear of the category-discovery run.
+Schedule::command('g2g:sync-products --only-mapped')
+    ->dailyAt('04:00')
+    ->withoutOverlapping()
+    ->runInBackground()
+    ->appendOutputTo(storage_path('logs/g2g-sync-products-mapped.log'));
+
 /*
 | Still to add:
 |

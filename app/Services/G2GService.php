@@ -115,23 +115,34 @@ class G2GService
         return 'g2g-catalogue:v'.self::cacheVersion().':';
     }
 
+    /**
+     * $params is accepted for compatibility with every existing call site
+     * (only brands() ever passes a non-empty array, for its `after` cursor)
+     * but is deliberately never folded into the signature.
+     *
+     * It used to be: a non-empty $params sorted itself into a query string and
+     * signed `$endpoint . '?' . $queryString`, which is exactly why brands()
+     * failed with a 40100001 "Signature Mismatched" on every page after the
+     * first -- page 1 sends no params and signed correctly by accident, but
+     * page 2 onward always carries `after` and signed a string G2G's server
+     * never expected. fetchProducts() was never affected because it has
+     * always signed the bare endpoint only, regardless of its own query
+     * parameters (category_id, brand_id, service_id, after) -- confirmed live
+     * against the real API: product pagination with `after` has worked
+     * throughout, while brands() pagination never got past page one. This
+     * brings brands() in line with that already-correct, already-proven
+     * scheme rather than inventing a third one.
+     */
     protected function authHeaders(string $endpoint, array $params = []): array
     {
         $timestamp = (string) round(microtime(true) * 1000);
-        $queryString = '';
-
-        if (!empty($params)) {
-            ksort($params);
-            $queryString = http_build_query($params);
-        }
 
         $apiKey    = Settings::getByKey('g2g_api_key');
         $userId    = Settings::getByKey('g2g_user_id');
         $secretKey = Settings::getByKey('g2g_secret_key');
 
-        $canonicalEndpoint = !empty($queryString) ? $endpoint . '?' . $queryString : $endpoint;
-        $canonicalString   = $canonicalEndpoint . $apiKey . $userId . $timestamp;
-        $signature         = hash_hmac('sha256', $canonicalString, $secretKey);
+        $canonicalString = $endpoint . $apiKey . $userId . $timestamp;
+        $signature       = hash_hmac('sha256', $canonicalString, $secretKey);
 
         return [
             'g2g-api-key'   => $apiKey,

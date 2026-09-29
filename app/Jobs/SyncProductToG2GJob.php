@@ -62,6 +62,22 @@ class SyncProductToG2GJob implements ShouldQueue
     private const MAX_PRODUCT_SEARCH_PAGES = 10;
 
     /**
+     * The same bound, but for the category-alone tier specifically -- the one
+     * reached only once both the service+brand and brand+category tiers came
+     * back empty, which happens exactly when the brand isn't known locally at
+     * all (a brand past G2G's 1,000-brand listing cap, or one whose service has
+     * no real category for brand-based sync to ever reach). That tier has no
+     * brand filter, so it returns *every* brand's products under the category --
+     * "Accounts" alone already has 999 recorded products under one real
+     * category in this catalogue's own snapshot, right at MAX_PRODUCT_SEARCH_PAGES's
+     * edge. Kept as its own constant rather than raising MAX_PRODUCT_SEARCH_PAGES
+     * itself, since the brand-scoped tiers have no evidence of needing more and
+     * a uniform increase would raise live request cost everywhere for a problem
+     * that is concentrated in this one fallback tier.
+     */
+    private const MAX_CATEGORY_ONLY_SEARCH_PAGES = 20;
+
+    /**
      * How many distinct G2G categories resolveBrandAndCategory() will verify
      * against live candidates before giving up. Shared across every source of
      * candidates (brand history, lexical ranking, sibling expansion, and the
@@ -785,7 +801,9 @@ class SyncProductToG2GJob implements ShouldQueue
         }
 
         if (empty($productList) && ! empty($categoryId)) {
-            $productList = $this->searchG2GProductsPaginated($g2gService, $product, '', '', $categoryId);
+            $productList = $this->searchG2GProductsPaginated(
+                $g2gService, $product, '', '', $categoryId, self::MAX_CATEGORY_ONLY_SEARCH_PAGES
+            );
         }
 
         return $productList;
@@ -1011,7 +1029,9 @@ class SyncProductToG2GJob implements ShouldQueue
         }
 
         if (empty($productList) && ! empty($queryCategoryId)) {
-            $productList = $this->searchG2GProductsPaginated($g2gService, $product, '', '', $queryCategoryId);
+            $productList = $this->searchG2GProductsPaginated(
+                $g2gService, $product, '', '', $queryCategoryId, self::MAX_CATEGORY_ONLY_SEARCH_PAGES
+            );
         }
 
         // The pre-computed match result is only valid alongside the exact
@@ -1070,18 +1090,24 @@ class SyncProductToG2GJob implements ShouldQueue
      * test's mocked response, which has no `after`) never calls the matcher here at
      * all, leaving resolveG2GProduct() as the one place that happens, same as
      * before this method existed.
+     *
+     * $maxPages defaults to MAX_PRODUCT_SEARCH_PAGES (the brand-scoped bound);
+     * callers searching the category-alone tier pass MAX_CATEGORY_ONLY_SEARCH_PAGES
+     * explicitly instead, since that tier's much larger candidate pool is the one
+     * actually near the smaller bound.
      */
     private function searchG2GProductsPaginated(
         G2GService $g2gService,
         Product $product,
         string $serviceId,
         string $brandId,
-        string $categoryId
+        string $categoryId,
+        int $maxPages = self::MAX_PRODUCT_SEARCH_PAGES
     ): array {
         $candidates = [];
         $after      = null;
 
-        for ($page = 0; $page < self::MAX_PRODUCT_SEARCH_PAGES; $page++) {
+        for ($page = 0; $page < $maxPages; $page++) {
             // Omitting `after` entirely (rather than passing it as null) on the
             // first page keeps this call identical in shape to the single call
             // every tier made before pagination existed.

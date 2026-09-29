@@ -295,13 +295,16 @@ class G2GProductSearchPaginationTest extends TestCase
     // --------------------------------------------------------- page-limit cap
 
     /**
-     * An enormous category that never turns up a confident match, and always
-     * hands back another cursor, must stop at MAX_PRODUCT_SEARCH_PAGES (10)
-     * requests rather than following `after` forever.
+     * An enormous brand's own listing that never turns up a confident match,
+     * and always hands back another cursor, must stop at MAX_PRODUCT_SEARCH_PAGES
+     * (10) requests rather than following `after` forever. This is the
+     * service+brand tier -- the one MAX_PRODUCT_SEARCH_PAGES still governs
+     * after MAX_CATEGORY_ONLY_SEARCH_PAGES was introduced for the separate
+     * category-alone tier below.
      */
-    public function test_pagination_stops_at_the_page_limit(): void
+    public function test_brand_scoped_search_stops_at_ten_pages(): void
     {
-        $this->seedCategory();
+        $this->seedCategoryAndBrand();
 
         $product = $this->product();
         G2GProductMapping::create(['product_id' => $product->id]);
@@ -310,7 +313,7 @@ class G2GProductSearchPaginationTest extends TestCase
             // First call has no `after`.
             $mock->shouldReceive('products')
                 ->once()
-                ->with('', '', 'cat-1', \Mockery::any())
+                ->with('svc-1', 'brand-1', '', \Mockery::any())
                 ->andReturn(['payload' => ['product_list' => $this->noiseCandidates(1, 'p0'), 'after' => 'cursor-0']]);
 
             // Every subsequent call always returns another cursor, so nothing
@@ -320,7 +323,7 @@ class G2GProductSearchPaginationTest extends TestCase
             for ($i = 1; $i <= 9; $i++) {
                 $mock->shouldReceive('products')
                     ->once()
-                    ->with('', '', 'cat-1', \Mockery::any(), "cursor-" . ($i - 1))
+                    ->with('svc-1', 'brand-1', '', \Mockery::any(), "cursor-" . ($i - 1))
                     ->andReturn(['payload' => ['product_list' => $this->noiseCandidates(1, "p{$i}"), 'after' => "cursor-{$i}"]]);
             }
         });
@@ -334,5 +337,83 @@ class G2GProductSearchPaginationTest extends TestCase
             'product_id' => $product->id,
             'status'     => MarketplaceMatchReview::STATUS_PENDING,
         ]);
+    }
+
+    /**
+     * The category-alone tier -- reached only once the brand isn't known
+     * locally at all, so it carries no brand filter and can see every brand's
+     * products under the category -- gets its own, higher bound
+     * (MAX_CATEGORY_ONLY_SEARCH_PAGES = 20) rather than the brand-scoped
+     * tiers' 10, since it is the one tier a real category (this catalogue's
+     * own "Accounts" category already has 999 recorded products) can
+     * plausibly exceed.
+     */
+    public function test_category_only_search_can_continue_to_twenty_pages(): void
+    {
+        $this->seedCategory();
+
+        $product = $this->product();
+        G2GProductMapping::create(['product_id' => $product->id]);
+
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldReceive('products')
+                ->once()
+                ->with('', '', 'cat-1', \Mockery::any())
+                ->andReturn(['payload' => ['product_list' => $this->noiseCandidates(1, 'p0'), 'after' => 'cursor-0']]);
+
+            // 19 more calls (20 total) -- a 21st would fail this test, since no
+            // expectation covers "cursor-19".
+            for ($i = 1; $i <= 19; $i++) {
+                $mock->shouldReceive('products')
+                    ->once()
+                    ->with('', '', 'cat-1', \Mockery::any(), "cursor-" . ($i - 1))
+                    ->andReturn(['payload' => ['product_list' => $this->noiseCandidates(1, "p{$i}"), 'after' => "cursor-{$i}"]]);
+            }
+        });
+
+        dispatch_sync(new SyncProductToG2GJob($product));
+
+        $this->assertDatabaseHas('marketplace_match_reviews', [
+            'product_id' => $product->id,
+            'status'     => MarketplaceMatchReview::STATUS_PENDING,
+        ]);
+    }
+
+    /** The category-alone tier's higher cap must not disable its own early exit. */
+    public function test_category_only_search_still_stops_early_on_a_confident_match(): void
+    {
+        $this->seedCategory();
+
+        $product = $this->product();
+        G2GProductMapping::create(['product_id' => $product->id]);
+
+        $this->mock(G2GService::class, function ($mock) {
+            $mock->shouldReceive('products')
+                ->once() // strictly one call: a second would fail this expectation
+                ->with('', '', 'cat-1', \Mockery::any())
+                ->andReturn([
+                    'payload' => [
+                        'product_list' => [$this->candidate('Gift Cards > Amazon > TR', 'amazon-tr')],
+                        // 'after' present -- more pages exist on G2G's side, but
+                        // they must never be requested once this page is confident,
+                        // however high the tier's own page cap is.
+                        'after' => 'cursor-1',
+                    ],
+                ]);
+        });
+
+        dispatch_sync(new SyncProductToG2GJob($product));
+
+        // What this test actually proves is the call count: Mockery's own
+        // ->once() expectation above means a second request (the "after":
+        // "cursor-1" page that a lower cap would still have room to fetch)
+        // would fail it outright. The candidate here carries no brand_id of
+        // its own (the category-alone tier's whole point), which is a
+        // separate, pre-existing constraint elsewhere in the job -- unrelated
+        // to this fix -- that lands the mapping on "failed" rather than a
+        // successful sync; that downstream status is not what this test is
+        // about.
+        $mapping = G2GProductMapping::where('product_id', $product->id)->first();
+        $this->assertSame('failed', $mapping->status);
     }
 }

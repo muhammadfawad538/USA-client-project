@@ -12,6 +12,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 class ProcessG2GProductsSync implements ShouldQueue
@@ -21,6 +22,19 @@ class ProcessG2GProductsSync implements ShouldQueue
     public $tries = 2;
 
     public $backoff = 5;
+
+    /**
+     * How long a saved pagination cursor is trusted before a fresh dispatch for
+     * the same service/brand/category is treated as a brand new walk rather than
+     * a resume.
+     *
+     * Longer than retryUntil()'s own 2-hour window, so a cursor a throttled
+     * retry is still legitimately going to use never expires out from under it
+     * mid-wait. Short enough that a job abandoned for good (tries exhausted, or
+     * simply never retried) does not have tomorrow's fresh scheduled dispatch
+     * quietly resume from a day-old cursor instead of walking from the start.
+     */
+    private const CURSOR_TTL_HOURS = 3;
 
     /**
      * A throttled job is released back to the queue, and a release burns an attempt.
@@ -78,6 +92,17 @@ class ProcessG2GProductsSync implements ShouldQueue
         return ! empty(trim((string) $this->categoryId));
     }
 
+    /**
+     * Identifies this exact walk -- service, brand and category together, the
+     * same triple the constructor takes -- so a saved cursor is only ever read
+     * back by another dispatch for the identical walk, never a different brand
+     * or category that happens to share a service.
+     */
+    private function cursorCacheKey(): string
+    {
+        return 'g2g-products-cursor:'.$this->serviceId.'|'.$this->brandId.'|'.($this->categoryId ?? '');
+    }
+
     public function handle(G2GService $g2g): void
     {
         $logContext = "Service: {$this->serviceId} | Brand: {$this->brandName} ({$this->brandId})";
@@ -99,7 +124,10 @@ class ProcessG2GProductsSync implements ShouldQueue
             : $this->serviceId;
 
         try {
-            $after = null;
+            // Resumed from a throttled retry's last successfully processed page,
+            // if one is on record for this exact walk -- otherwise this is a
+            // fresh dispatch and starts at page 1, same as before.
+            $after = Cache::get($this->cursorCacheKey());
             $anyUpserted = false;
 
             do {
@@ -188,9 +216,25 @@ class ProcessG2GProductsSync implements ShouldQueue
 
                 $after = isset($response['payload']['after']) ? trim($response['payload']['after']) : null;
 
+                // Saved after this page's own upserts have already landed, so a
+                // throttle on the *next* request resumes here rather than
+                // repeating a page already written -- and rather than losing it
+                // entirely and walking from page 1 again, which is what used to
+                // happen: this whole do-while sat inside one try/catch, so any
+                // exception here dropped $after along with it.
+                if ($after !== null && $after !== '') {
+                    Cache::put($this->cursorCacheKey(), $after, now()->addHours(self::CURSOR_TTL_HOURS));
+                }
+
                 usleep(200000);
 
             } while ($after);
+
+            // The walk reached its own natural end -- nothing left to resume, so
+            // a fresh dispatch later (the next scheduled run, or a manual retry)
+            // must start at page 1 again, not read a cursor from a walk that
+            // already finished.
+            Cache::forget($this->cursorCacheKey());
 
             if ($anyUpserted) {
                 // G2G's product catalogue just changed, so the cached product lists
