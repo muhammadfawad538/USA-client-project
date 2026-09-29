@@ -202,6 +202,32 @@ class MarketplaceListingsController extends Controller
         ]);
     }
 
+    /**
+     * How many of a given set of product ids are already enabled for each
+     * marketplace.
+     *
+     * Backs the "Enable G2G"/"Enable G2A" header checkboxes reflecting the true
+     * state of the whole selection -- which can span far more products than one
+     * page renders toggles for -- rather than only the rows currently on screen.
+     * Read-only: a count query, nothing is changed here.
+     */
+    public function selectionStatus(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'product_ids'   => 'required|array|min:1',
+            'product_ids.*' => 'integer',
+        ]);
+
+        $ids = array_values(array_unique($validated['product_ids']));
+
+        return response()->json([
+            'status'      => true,
+            'total'       => count($ids),
+            'g2g_enabled' => MarketplaceListing::forMarketplace('g2g')->enabled()->whereIn('product_id', $ids)->count(),
+            'g2a_enabled' => MarketplaceListing::forMarketplace('g2a')->enabled()->whereIn('product_id', $ids)->count(),
+        ]);
+    }
+
     /** Turn a single product on or off for one marketplace. */
     public function toggle(Request $request): JsonResponse
     {

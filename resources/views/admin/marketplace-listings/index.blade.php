@@ -89,30 +89,12 @@
             <span class="fw-semibold" style="font-size:0.82rem;">
                 <span id="bulkCount">0</span> selected
             </span>
-            <select id="bulkMarketplace" class="form-select form-select-sm" style="width:auto;">
-                <option value="g2g">G2G</option>
-                <option value="g2a">G2A</option>
-            </select>
-            <button class="btn btn-sm btn-primary" id="bulkEnable">Enable selected</button>
-            <button class="btn btn-sm btn-outline-secondary" id="bulkDisable">Disable selected</button>
             <button class="btn btn-sm btn-success" id="bulkSync">Push Selected to G2G</button>
             <button type="button" class="btn btn-sm btn-link p-0" id="clearSelection">Clear selection</button>
             <span class="text-muted ms-auto" style="font-size:0.74rem;">
+                Use the "Enable G2G" / "Enable G2A" checkboxes in the table header to enable selected products.
                 G2A charges per offer created, so enabling there has a cost.
             </span>
-        </div>
-
-        {{--
-            Selecting across pages. Checkboxes on a 25-row page cannot reach the
-            ~9,000/~6,000 products the client needs to push in one run, so this
-            fetches every id matching the filters actually applied above — never a
-            catalogue-wide select-all with no filters.
-        --}}
-        <div class="d-flex align-items-center gap-2 mb-3" style="font-size:0.78rem;">
-            <button type="button" class="btn btn-sm btn-outline-primary" id="selectAllFiltered">
-                Select all {{ number_format($products->total()) }} filtered product(s)
-            </button>
-            <span class="text-muted">Selection is kept while you move between pages.</span>
         </div>
 
         <div class="mb-2">{{ $products->onEachSide(1)->links() }}</div>
@@ -126,8 +108,24 @@
                                         title="Select every product on this page">
                                 </th>
                                 <th class="py-3">Product</th>
-                                <th class="py-3 text-center" style="width:150px;">G2G</th>
-                                <th class="py-3 text-center" style="width:150px;">G2A</th>
+                                <th class="py-3 text-center" style="width:150px;">
+                                    <div class="form-check form-switch d-inline-flex align-items-center gap-1 m-0">
+                                        <input type="checkbox" class="form-check-input" role="switch"
+                                            id="enableAllG2G" title="Enable G2G for every selected product">
+                                        <label for="enableAllG2G" class="form-check-label mb-0" style="cursor:pointer;">
+                                            Enable G2G
+                                        </label>
+                                    </div>
+                                </th>
+                                <th class="py-3 text-center" style="width:150px;">
+                                    <div class="form-check form-switch d-inline-flex align-items-center gap-1 m-0">
+                                        <input type="checkbox" class="form-check-input" role="switch"
+                                            id="enableAllG2A" title="Enable G2A for every selected product">
+                                        <label for="enableAllG2A" class="form-check-label mb-0" style="cursor:pointer;">
+                                            Enable G2A
+                                        </label>
+                                    </div>
+                                </th>
                                 <th class="py-3 pe-4" style="width:220px;">Status</th>
                             </tr>
                         </thead>
@@ -200,6 +198,7 @@
             const bulkUrl = @json(route('admin.marketplace.listings.bulk'));
             const syncUrl = @json(route('admin.marketplace.listings.sync'));
             const filteredIdsUrl = @json(route('admin.marketplace.listings.filteredIds'));
+            const selectionStatusUrl = @json(route('admin.marketplace.listings.selectionStatus'));
             const csrf = @json(csrf_token());
             const feedback = document.getElementById('toggleFeedback');
 
@@ -242,19 +241,116 @@
 
             const selected = () => Array.from(selectedIds);
 
+            /*
+             * Whether the whole filtered dataset (not just this page) is selected.
+             *
+             * Fetching and diffing thousands of ids on every page load to prove this
+             * would be needless traffic for something the app already knows the
+             * moment it happens: this flag is set only when the "Select" header
+             * itself was used to pull in the full filtered set, and cleared the
+             * moment a row is manually unchecked -- the one action that can make it
+             * false. Scoped to the filter (page number aside), so moving to another
+             * filter never inherits a flag that describes a different dataset.
+             */
+            const SELECT_ALL_KEY = 'mp-listing-select-all-filter';
+
+            function currentFilterKey() {
+                const params = new URLSearchParams(window.location.search);
+                params.delete('page');
+                params.sort();
+                return params.toString();
+            }
+
+            function markAllFilteredSelected() {
+                try { localStorage.setItem(SELECT_ALL_KEY, currentFilterKey()); } catch (e) {}
+            }
+
+            function clearAllFilteredFlag() {
+                try { localStorage.removeItem(SELECT_ALL_KEY); } catch (e) {}
+            }
+
+            function isAllFilteredSelected() {
+                try { return localStorage.getItem(SELECT_ALL_KEY) === currentFilterKey(); } catch (e) { return false; }
+            }
+
             function refreshBulkBar() {
                 const n = selectedIds.size;
                 countEl.textContent = n;
                 bar.classList.toggle('d-none', n === 0);
                 bar.classList.toggle('d-flex', n > 0);
+                refreshEnableAllCheckboxes();
             }
 
-            /** Reflect the persisted selection onto this page's own checkboxes. */
+            /*
+             * The G2G/G2A header checkboxes reflect the *entire* selection, which can
+             * span far more products than this page renders toggles for -- so this
+             * asks the backend how many of the selected ids are already enabled,
+             * rather than only inspecting whatever happens to be on screen. All
+             * enabled -> checked. None -> unchecked. Some -> indeterminate. Disabled
+             * entirely only when nothing at all is selected.
+             */
+            let enableAllRequestId = 0;
+
+            function refreshEnableAllCheckboxes() {
+                const headerG2G = document.getElementById('enableAllG2G');
+                const headerG2A = document.getElementById('enableAllG2A');
+
+                if (selectedIds.size === 0) {
+                    [headerG2G, headerG2A].forEach(h => {
+                        if (!h) return;
+                        h.disabled = true;
+                        h.checked = false;
+                        h.indeterminate = false;
+                    });
+                    return;
+                }
+
+                [headerG2G, headerG2A].forEach(h => { if (h) h.disabled = false; });
+
+                const requestId = ++enableAllRequestId;
+
+                fetch(selectionStatusUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': csrf,
+                        'Accept': 'application/json',
+                    },
+                    body: JSON.stringify({ product_ids: selected() }),
+                })
+                    .then(r => r.json())
+                    .then(res => {
+                        // A newer selection change has since superseded this request.
+                        if (requestId !== enableAllRequestId) return;
+
+                        [[headerG2G, res.g2g_enabled], [headerG2A, res.g2a_enabled]].forEach(([header, enabledCount]) => {
+                            if (!header) return;
+                            header.checked = res.total > 0 && enabledCount === res.total;
+                            header.indeterminate = enabledCount > 0 && enabledCount < res.total;
+                        });
+                    })
+                    .catch(() => {
+                        // Leave the checkboxes enabled but do not claim a state that
+                        // could not be confirmed.
+                    });
+            }
+
+            /** Reflect the persisted selection, and whether it covers the whole
+             * filtered dataset, onto this page's own checkboxes. */
             function applySelectionToPage() {
                 const boxes = rowCheckboxes();
                 boxes.forEach(c => { c.checked = selectedIds.has(parseInt(c.value, 10)); });
+
                 if (selectAll) {
-                    selectAll.checked = boxes.length > 0 && boxes.every(c => c.checked);
+                    if (isAllFilteredSelected()) {
+                        selectAll.checked = true;
+                        selectAll.indeterminate = false;
+                    } else {
+                        const allOn = boxes.length > 0 && boxes.every(c => c.checked);
+                        const noneOn = boxes.every(c => !c.checked);
+                        selectAll.checked = allOn;
+                        selectAll.indeterminate = !allOn && !noneOn;
+                    }
                 }
             }
 
@@ -263,125 +359,153 @@
 
             rowCheckboxes().forEach(c => c.addEventListener('change', () => {
                 const id = parseInt(c.value, 10);
-                if (c.checked) selectedIds.add(id); else selectedIds.delete(id);
-                saveSelection(selectedIds);
-                if (selectAll) {
-                    const boxes = rowCheckboxes();
-                    selectAll.checked = boxes.every(cb => cb.checked);
+                if (c.checked) {
+                    selectedIds.add(id);
+                } else {
+                    selectedIds.delete(id);
+                    // The dataset is no longer fully selected the moment one row
+                    // is dropped from it.
+                    clearAllFilteredFlag();
                 }
+                saveSelection(selectedIds);
+                applySelectionToPage();
                 refreshBulkBar();
             }));
 
+            /*
+             * Checking the header selects every product matching the filters
+             * currently applied above -- across every page, not just this one --
+             * never everything regardless of filter. Unchecking it deselects
+             * everything, since the header's whole job is "all" or "none" for the
+             * current view.
+             */
             if (selectAll) {
                 selectAll.addEventListener('change', () => {
-                    rowCheckboxes().forEach(c => {
-                        c.checked = selectAll.checked;
-                        const id = parseInt(c.value, 10);
-                        if (selectAll.checked) selectedIds.add(id); else selectedIds.delete(id);
-                    });
-                    saveSelection(selectedIds);
-                    refreshBulkBar();
+                    const checking = selectAll.checked;
+                    selectAll.disabled = true;
+
+                    if (!checking) {
+                        selectedIds = new Set();
+                        saveSelection(selectedIds);
+                        clearAllFilteredFlag();
+                        applySelectionToPage();
+                        refreshBulkBar();
+                        selectAll.disabled = false;
+                        return;
+                    }
+
+                    fetch(filteredIdsUrl + window.location.search, {
+                        headers: { 'Accept': 'application/json' },
+                    })
+                        .then(r => r.json())
+                        .then(res => {
+                            selectedIds = new Set((res.product_ids || []).map(id => parseInt(id, 10)));
+                            saveSelection(selectedIds);
+                            markAllFilteredSelected();
+                            applySelectionToPage();
+                            refreshBulkBar();
+                            feedback.style.display = 'block';
+                            feedback.textContent = `${res.count ?? selectedIds.size} product(s) selected.`;
+                        })
+                        .catch(() => {
+                            feedback.style.display = 'block';
+                            feedback.textContent = 'Could not select all filtered products.';
+                            selectAll.checked = false;
+                        })
+                        .finally(() => { selectAll.disabled = false; });
                 });
             }
 
             document.getElementById('clearSelection')?.addEventListener('click', () => {
                 selectedIds = new Set();
                 saveSelection(selectedIds);
+                clearAllFilteredFlag();
                 applySelectionToPage();
                 refreshBulkBar();
             });
 
             /*
-             * Select every product matching the filters currently applied above —
-             * never everything regardless of filter. Merged into whatever is
-             * already selected rather than replacing it, so switching filters to
-             * pick up a second batch does not lose the first.
+             * The header checkboxes are the enable/disable action itself, one per
+             * marketplace, applied to whatever is currently selected — replacing the
+             * old marketplace dropdown + separate Enable/Disable buttons, which the
+             * client found did not match how they actually work through a filtered
+             * batch. Reuses the same bulkToggle endpoint as before; only how it is
+             * triggered from the UI has changed.
              */
-            document.getElementById('selectAllFiltered')?.addEventListener('click', () => {
-                const button = document.getElementById('selectAllFiltered');
-                button.disabled = true;
+            function wireEnableAllCheckbox(checkboxId, marketplace) {
+                const checkbox = document.getElementById(checkboxId);
+                if (!checkbox) return;
 
-                fetch(filteredIdsUrl + window.location.search, {
-                    headers: { 'Accept': 'application/json' },
-                })
+                checkbox.addEventListener('change', () => {
+                    const ids = selected();
+                    const enabling = checkbox.checked;
+
+                    if (!ids.length) {
+                        feedback.style.display = 'block';
+                        feedback.textContent = 'Select products first.';
+                        checkbox.checked = !enabling;
+                        return;
+                    }
+
+                    /*
+                     * Confirm before enabling, never before disabling. Creating offers is
+                     * the action that costs money, and on G2A it costs per offer, so the
+                     * number is put in front of the person clicking rather than left to
+                     * appear on an invoice.
+                     */
+                    if (enabling) {
+                        const cost = marketplace === 'g2a'
+                            ? `\n\nG2A charges a fee for every offer created, so this will cost money.`
+                            : '';
+                        if (!confirm(`List ${ids.length} product(s) on ${marketplace.toUpperCase()}?${cost}`)) {
+                            refreshEnableAllCheckboxes();
+                            return;
+                        }
+                    }
+
+                    checkbox.disabled = true;
+
+                    fetch(bulkUrl, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': csrf,
+                            'Accept': 'application/json',
+                        },
+                        body: JSON.stringify({ product_ids: ids, marketplace: marketplace, enabled: enabling }),
+                    })
                     .then(r => r.json())
                     .then(res => {
-                        (res.product_ids || []).forEach(id => selectedIds.add(parseInt(id, 10)));
-                        saveSelection(selectedIds);
-                        applySelectionToPage();
-                        refreshBulkBar();
                         feedback.style.display = 'block';
-                        feedback.textContent = `${res.count ?? 0} filtered product(s) selected.`;
+                        feedback.textContent = res.message || 'Done.';
+                        if (res.status) {
+                            setTimeout(() => location.reload(), 900);
+                        } else {
+                            refreshEnableAllCheckboxes();
+                        }
                     })
                     .catch(() => {
                         feedback.style.display = 'block';
-                        feedback.textContent = 'Could not load the filtered product list.';
-                    })
-                    .finally(() => { button.disabled = false; });
-            });
-
-            function runBulk(enabled) {
-                const ids = selected();
-                const marketplace = document.getElementById('bulkMarketplace').value;
-
-                if (!ids.length) return;
-
-                /*
-                 * Confirm before enabling, never before disabling. Creating offers is
-                 * the action that costs money, and on G2A it costs per offer, so the
-                 * number is put in front of the person clicking rather than left to
-                 * appear on an invoice.
-                 */
-                if (enabled) {
-                    const cost = marketplace === 'g2a'
-                        ? `\n\nG2A charges a fee for every offer created, so this will cost money.`
-                        : '';
-                    if (!confirm(`List ${ids.length} product(s) on ${marketplace.toUpperCase()}?${cost}`)) return;
-                }
-
-                document.getElementById('bulkEnable').disabled = true;
-                document.getElementById('bulkDisable').disabled = true;
-
-                fetch(bulkUrl, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-CSRF-TOKEN': csrf,
-                        'Accept': 'application/json',
-                    },
-                    body: JSON.stringify({ product_ids: ids, marketplace: marketplace, enabled: enabled }),
-                })
-                .then(r => r.json())
-                .then(res => {
-                    feedback.style.display = 'block';
-                    feedback.textContent = res.message || 'Done.';
-                    if (res.status) setTimeout(() => location.reload(), 900);
-                    else {
-                        document.getElementById('bulkEnable').disabled = false;
-                        document.getElementById('bulkDisable').disabled = false;
-                    }
-                })
-                .catch(() => {
-                    feedback.style.display = 'block';
-                    feedback.textContent = 'That did not go through. Nothing was changed.';
-                    document.getElementById('bulkEnable').disabled = false;
-                    document.getElementById('bulkDisable').disabled = false;
+                        feedback.textContent = 'That did not go through. Nothing was changed.';
+                        refreshEnableAllCheckboxes();
+                    });
                 });
             }
 
-            document.getElementById('bulkEnable')?.addEventListener('click', () => runBulk(true));
-            document.getElementById('bulkDisable')?.addEventListener('click', () => runBulk(false));
+            wireEnableAllCheckbox('enableAllG2G', 'g2g');
+            wireEnableAllCheckbox('enableAllG2A', 'g2a');
 
             /*
              * Push, the one sync operation, moved here from the products screen.
              *
              * Pushing only touches listings already enabled for that marketplace. It
              * never enables anything, because enabling is the step that costs money
-             * and it should stay a separate, deliberate click.
+             * and it should stay a separate, deliberate click. This button only ever
+             * pushes to G2G -- G2A has no push path yet, and the label says so.
              */
             document.getElementById('bulkSync')?.addEventListener('click', () => {
                 const ids = selected();
-                const marketplace = document.getElementById('bulkMarketplace').value;
+                const marketplace = 'g2g';
 
                 if (!ids.length) return;
 
@@ -436,12 +560,14 @@
                             feedback.style.color = res.status ? '#10b981' : '#ef4444';
                             feedback.textContent = res.message ?? 'Could not update.';
                             if (!res.status) input.checked = !wanted;
+                            refreshEnableAllCheckboxes();
                         })
                         .catch(() => {
                             input.checked = !wanted;
                             feedback.style.display = 'block';
                             feedback.style.color = '#ef4444';
                             feedback.textContent = 'Could not update the listing.';
+                            refreshEnableAllCheckboxes();
                         })
                         .finally(() => { input.disabled = false; });
                 });
