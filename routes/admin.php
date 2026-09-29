@@ -282,6 +282,7 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
         Route::group(['prefix' => 'marketplace-listings'], function () {
             Route::controller(MarketplaceListingsController::class)->group(function () {
                 Route::get('/', 'index')->name('marketplace.listings.index');
+                Route::get('filtered-ids', 'filteredIds')->name('marketplace.listings.filteredIds');
                 Route::post('toggle', 'toggle')->name('marketplace.listings.toggle');
                 Route::post('bulk-toggle', 'bulkToggle')->name('marketplace.listings.bulk');
 

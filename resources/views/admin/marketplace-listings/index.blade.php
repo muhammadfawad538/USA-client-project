@@ -95,10 +95,24 @@
             </select>
             <button class="btn btn-sm btn-primary" id="bulkEnable">Enable selected</button>
             <button class="btn btn-sm btn-outline-secondary" id="bulkDisable">Disable selected</button>
-            <button class="btn btn-sm btn-success" id="bulkSync">Push selected to marketplace</button>
+            <button class="btn btn-sm btn-success" id="bulkSync">Push Selected to G2G</button>
+            <button type="button" class="btn btn-sm btn-link p-0" id="clearSelection">Clear selection</button>
             <span class="text-muted ms-auto" style="font-size:0.74rem;">
                 G2A charges per offer created, so enabling there has a cost.
             </span>
+        </div>
+
+        {{--
+            Selecting across pages. Checkboxes on a 25-row page cannot reach the
+            ~9,000/~6,000 products the client needs to push in one run, so this
+            fetches every id matching the filters actually applied above — never a
+            catalogue-wide select-all with no filters.
+        --}}
+        <div class="d-flex align-items-center gap-2 mb-3" style="font-size:0.78rem;">
+            <button type="button" class="btn btn-sm btn-outline-primary" id="selectAllFiltered">
+                Select all {{ number_format($products->total()) }} filtered product(s)
+            </button>
+            <span class="text-muted">Selection is kept while you move between pages.</span>
         </div>
 
         <div class="mb-2">{{ $products->onEachSide(1)->links() }}</div>
@@ -185,34 +199,126 @@
             const url = @json(route('admin.marketplace.listings.toggle'));
             const bulkUrl = @json(route('admin.marketplace.listings.bulk'));
             const syncUrl = @json(route('admin.marketplace.listings.sync'));
+            const filteredIdsUrl = @json(route('admin.marketplace.listings.filteredIds'));
             const csrf = @json(csrf_token());
             const feedback = document.getElementById('toggleFeedback');
 
             /* ---------------- bulk selection ---------------- */
 
+            /*
+             * Selection persists in localStorage, scoped to this screen, because
+             * pagination here is a full page reload, not an SPA — the checkboxes
+             * on the DOM are gone on the next page. A Set survives that; keying it
+             * per browser only (never sent anywhere but this screen's own
+             * requests) is enough for what this is: one admin working through a
+             * few thousand rows across several page loads.
+             */
+            const STORAGE_KEY = 'mp-listing-selection';
+
+            function loadSelection() {
+                try {
+                    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+                    return new Set(Array.isArray(raw) ? raw : []);
+                } catch (e) {
+                    return new Set();
+                }
+            }
+
+            function saveSelection(set) {
+                try {
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(set)));
+                } catch (e) {
+                    // Storage can be unavailable (private mode, quota); the bulk bar
+                    // still works for the current page in that case.
+                }
+            }
+
+            let selectedIds = loadSelection();
+
             const bar = document.getElementById('bulkBar');
             const countEl = document.getElementById('bulkCount');
             const selectAll = document.getElementById('selectAllListings');
+            const rowCheckboxes = () => Array.from(document.querySelectorAll('.listing-select'));
 
-            const selected = () => Array.from(document.querySelectorAll('.listing-select:checked'))
-                .map(c => parseInt(c.value, 10));
+            const selected = () => Array.from(selectedIds);
 
             function refreshBulkBar() {
-                const n = selected().length;
+                const n = selectedIds.size;
                 countEl.textContent = n;
                 bar.classList.toggle('d-none', n === 0);
                 bar.classList.toggle('d-flex', n > 0);
             }
 
-            document.querySelectorAll('.listing-select').forEach(c =>
-                c.addEventListener('change', refreshBulkBar));
+            /** Reflect the persisted selection onto this page's own checkboxes. */
+            function applySelectionToPage() {
+                const boxes = rowCheckboxes();
+                boxes.forEach(c => { c.checked = selectedIds.has(parseInt(c.value, 10)); });
+                if (selectAll) {
+                    selectAll.checked = boxes.length > 0 && boxes.every(c => c.checked);
+                }
+            }
+
+            applySelectionToPage();
+            refreshBulkBar();
+
+            rowCheckboxes().forEach(c => c.addEventListener('change', () => {
+                const id = parseInt(c.value, 10);
+                if (c.checked) selectedIds.add(id); else selectedIds.delete(id);
+                saveSelection(selectedIds);
+                if (selectAll) {
+                    const boxes = rowCheckboxes();
+                    selectAll.checked = boxes.every(cb => cb.checked);
+                }
+                refreshBulkBar();
+            }));
 
             if (selectAll) {
                 selectAll.addEventListener('change', () => {
-                    document.querySelectorAll('.listing-select').forEach(c => { c.checked = selectAll.checked; });
+                    rowCheckboxes().forEach(c => {
+                        c.checked = selectAll.checked;
+                        const id = parseInt(c.value, 10);
+                        if (selectAll.checked) selectedIds.add(id); else selectedIds.delete(id);
+                    });
+                    saveSelection(selectedIds);
                     refreshBulkBar();
                 });
             }
+
+            document.getElementById('clearSelection')?.addEventListener('click', () => {
+                selectedIds = new Set();
+                saveSelection(selectedIds);
+                applySelectionToPage();
+                refreshBulkBar();
+            });
+
+            /*
+             * Select every product matching the filters currently applied above —
+             * never everything regardless of filter. Merged into whatever is
+             * already selected rather than replacing it, so switching filters to
+             * pick up a second batch does not lose the first.
+             */
+            document.getElementById('selectAllFiltered')?.addEventListener('click', () => {
+                const button = document.getElementById('selectAllFiltered');
+                button.disabled = true;
+
+                fetch(filteredIdsUrl + window.location.search, {
+                    headers: { 'Accept': 'application/json' },
+                })
+                    .then(r => r.json())
+                    .then(res => {
+                        (res.product_ids || []).forEach(id => selectedIds.add(parseInt(id, 10)));
+                        saveSelection(selectedIds);
+                        applySelectionToPage();
+                        refreshBulkBar();
+                        feedback.style.display = 'block';
+                        feedback.textContent = `${res.count ?? 0} filtered product(s) selected.`;
+                    })
+                    .catch(() => {
+                        feedback.style.display = 'block';
+                        feedback.textContent = 'Could not load the filtered product list.';
+                    })
+                    .finally(() => { button.disabled = false; });
+            });
 
             function runBulk(enabled) {
                 const ids = selected();

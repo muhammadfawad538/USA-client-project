@@ -111,34 +111,13 @@ class MarketplaceListingsController extends Controller
 
     public function index(Request $request): View
     {
-        $search = trim((string) $request->query('q', ''));
-        $filter = $request->query('listed', 'all');
-
-        // Which supplier carries the product. Asked for by the client: with four
-        // catalogues feeding one list there was no way to work through a single
-        // supplier's stock when deciding what to list.
+        $search   = trim((string) $request->query('q', ''));
+        $filter   = $request->query('listed', 'all');
         $supplier = trim((string) $request->query('supplier', ''));
-
-        // And which of the seven storefront categories it belongs to, since two of
-        // them carry a rule about what may be listed at all.
         $category = trim((string) $request->query('category', ''));
+        $region   = trim((string) $request->query('region', ''));
 
-        // Region, asked for on 25 Aug. It decides storefront reach, so being able to
-        // work through one region at a time matters when deciding what to list.
-        $region = trim((string) $request->query('region', ''));
-
-        $products = Product::query()
-            ->when($search !== '', fn ($q) => $q->where('name', 'like', '%'.$search.'%'))
-            ->when($supplier !== '', fn ($q) => $q->whereHas('supplierOffers',
-                fn ($o) => $o->where('supplier_key', $supplier)))
-            ->when($category !== '', fn ($q) => $q->where('store_category', $category))
-            ->when($region !== '', fn ($q) => $q->where('region_code', $region))
-            ->when($filter === 'g2g', fn ($q) => $q->whereHas('marketplaceListings',
-                fn ($l) => $l->forMarketplace('g2g')->enabled()))
-            ->when($filter === 'g2a', fn ($q) => $q->whereHas('marketplaceListings',
-                fn ($l) => $l->forMarketplace('g2a')->enabled()))
-            ->when($filter === 'none', fn ($q) => $q->whereDoesntHave('marketplaceListings',
-                fn ($l) => $l->enabled()))
+        $products = $this->filteredProductsQuery($request)
             ->with('marketplaceListings')
             ->orderBy('name')
             ->paginate(25)
@@ -161,6 +140,65 @@ class MarketplaceListingsController extends Controller
                 'g2a'   => MarketplaceListing::forMarketplace('g2a')->enabled()->count(),
                 'total' => Product::count(),
             ],
+        ]);
+    }
+
+    /**
+     * The same product filter used by the index screen, shared with filteredIds()
+     * so the two never drift apart.
+     *
+     * Which supplier carries the product. Asked for by the client: with four
+     * catalogues feeding one list there was no way to work through a single
+     * supplier's stock when deciding what to list.
+     *
+     * And which of the seven storefront categories it belongs to, since two of
+     * them carry a rule about what may be listed at all.
+     *
+     * Region, asked for on 25 Aug. It decides storefront reach, so being able to
+     * work through one region at a time matters when deciding what to list.
+     */
+    private function filteredProductsQuery(Request $request)
+    {
+        $search   = trim((string) $request->query('q', ''));
+        $filter   = $request->query('listed', 'all');
+        $supplier = trim((string) $request->query('supplier', ''));
+        $category = trim((string) $request->query('category', ''));
+        $region   = trim((string) $request->query('region', ''));
+
+        return Product::query()
+            ->when($search !== '', fn ($q) => $q->where('name', 'like', '%'.$search.'%'))
+            ->when($supplier !== '', fn ($q) => $q->whereHas('supplierOffers',
+                fn ($o) => $o->where('supplier_key', $supplier)))
+            ->when($category !== '', fn ($q) => $q->where('store_category', $category))
+            ->when($region !== '', fn ($q) => $q->where('region_code', $region))
+            ->when($filter === 'g2g', fn ($q) => $q->whereHas('marketplaceListings',
+                fn ($l) => $l->forMarketplace('g2g')->enabled()))
+            ->when($filter === 'g2a', fn ($q) => $q->whereHas('marketplaceListings',
+                fn ($l) => $l->forMarketplace('g2a')->enabled()))
+            ->when($filter === 'none', fn ($q) => $q->whereDoesntHave('marketplaceListings',
+                fn ($l) => $l->enabled()));
+    }
+
+    /**
+     * Every product id matching the current filters, not just the current page.
+     *
+     * Powers "select all filtered" on the index screen: with ~9,000 Keybin keys and
+     * ~6,000 Zendit cards to push, working through 25-row pages by hand is not a
+     * workflow, but a catalogue-wide "select everything" with no filters applied
+     * would be exactly the kind of blind bulk action the client's own constraint on
+     * this screen exists to prevent. So this always runs through the same filters
+     * as the index, never bypassing them, and never running unfiltered by mistake
+     * — a search/supplier/category/region must actually narrow the set for this to
+     * be used deliberately rather than as a global select-all.
+     */
+    public function filteredIds(Request $request): JsonResponse
+    {
+        $ids = $this->filteredProductsQuery($request)->pluck('id');
+
+        return response()->json([
+            'status'       => true,
+            'product_ids'  => $ids,
+            'count'        => $ids->count(),
         ]);
     }
 
