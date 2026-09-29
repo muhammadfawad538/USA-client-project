@@ -515,8 +515,8 @@ class ZenditConnector extends AbstractSupplierConnector
             region: $country !== '' ? $matcher->normalizeRegion($country) : null,
             platform: $matcher->detectPlatform($name),
             brand: $matcher->normalizeBrand($brandName !== '' ? $brandName : (string) ($item['brand'] ?? '')),
-            faceValue: $this->money($item['price'] ?? null),
-            faceValueCurrency: $this->currencyOf($item['price'] ?? null),
+            faceValue: $this->money($this->faceValueBlock($item)),
+            faceValueCurrency: $this->currencyOf($this->faceValueBlock($item)),
             /*
              * Artwork and copy come from the brand, not the offer.
              *
@@ -640,14 +640,28 @@ class ZenditConnector extends AbstractSupplierConnector
 
     private function faceValueLabel(array $item): string
     {
-        $value    = $this->money($item['price'] ?? null);
-        $currency = $this->currencyOf($item['price'] ?? null);
+        $value    = $this->money($this->faceValueBlock($item));
+        $currency = $this->currencyOf($this->faceValueBlock($item));
 
         if ($value === null || $currency === null) {
             return '';
         }
 
         return rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.').' '.$currency;
+    }
+
+    /**
+     * The face value block for an offer.
+     *
+     * `sendBenefits` is what the recipient actually receives, which is not always
+     * the same as `price` (e.g. a promotional offer sold at face value but delivering
+     * a bonus amount). It is preferred wherever Zendit supplies it; `price` is kept
+     * as a fallback for the offers where `sendBenefits` is absent, so those do not
+     * lose a face value entirely.
+     */
+    private function faceValueBlock(array $item): ?array
+    {
+        return $item['sendBenefits'] ?? $item['price'] ?? null;
     }
 
     /**
