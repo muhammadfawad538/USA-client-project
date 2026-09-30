@@ -294,6 +294,37 @@ return [
          */
         'catalogue_cache_minutes' => (int) env('G2G_CATALOGUE_CACHE_MINUTES', 360),
 
+        /*
+         * The "How to Redeem" and closing-signature blocks appended to every G2G
+         * offer's description, below the product's own text — see
+         * SyncProductToG2GJob::buildG2GOfferDescription(). Kept here rather than
+         * hardcoded in the job so copy can be changed without a deploy. Generic
+         * on purpose: it has to read sensibly under a gift card, a game key, a
+         * top-up or a subscription alike, since nothing here knows which one a
+         * given product is.
+         */
+        'offer_redeem_instructions' => env(
+            'G2G_OFFER_REDEEM_INSTRUCTIONS',
+            "How to Redeem:\n".
+            "1. Visit the official platform or service associated with your purchased product.\n".
+            "2. Sign in to your account if required.\n".
+            "3. Find the appropriate Redeem, Activate, or Code Redemption section.\n".
+            "4. Enter the provided code exactly as shown and follow the on-screen instructions.\n".
+            "5. Complete the redemption process and confirm that your product, content, or balance has been successfully added.\n".
+            "\n".
+            "Important:\n".
+            "\xE2\x80\xA2 Make sure the product and region are correct before redeeming.\n".
+            "\xE2\x80\xA2 Do not share your code with anyone.\n".
+            "\xE2\x80\xA2 Once a code has been redeemed, it generally cannot be transferred or reused.\n".
+            "\xE2\x80\xA2 For platform-specific redemption issues, please contact the relevant platform's support team."
+        ),
+
+        'offer_signature' => env(
+            'G2G_OFFER_SIGNATURE',
+            'Thank you for choosing us! We truly appreciate your business and hope you enjoy your purchase. '.
+            'If you have any questions regarding your order, please feel free to contact us.'
+        ),
+
     ],
 
     /*

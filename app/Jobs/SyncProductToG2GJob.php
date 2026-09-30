@@ -233,6 +233,12 @@ class SyncProductToG2GJob implements ShouldQueue
                 // retrying it would just repeat the same failure.
                 $usedCachedProductId = (bool) $g2gProductId;
 
+                // Computed once so the exact string sent to G2G below is the exact
+                // string persistLocalOffer() writes into g2g_offers.description --
+                // never recomputed between the two, however many retries this run
+                // takes.
+                $offerDescription = $this->buildG2GOfferDescription($product);
+
                 if (! $g2gProductId) {
                     $g2gProductId = $this->lookupG2GProductId(
                         $g2gService, $product, $serviceId, $categoryId, $brandId, $preFetchedCandidates, $preComputedMatch
@@ -248,7 +254,7 @@ class SyncProductToG2GJob implements ShouldQueue
 
                 try {
                     [$returnedOfferId, $apiQty] = $this->pushG2GOffer(
-                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency
+                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency, $offerDescription
                     );
                 } catch (G2GOfferNotFoundException $e) {
                     Log::warning(sprintf(
@@ -278,7 +284,7 @@ class SyncProductToG2GJob implements ShouldQueue
                     // nested try, so a second failure here propagates straight to
                     // handle()'s outer catches rather than looping.
                     [$returnedOfferId, $apiQty] = $this->pushG2GOffer(
-                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency
+                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency, $offerDescription
                     );
                 } catch (G2GProductNotFoundException $e) {
                     if (! $usedCachedProductId) {
@@ -319,7 +325,7 @@ class SyncProductToG2GJob implements ShouldQueue
                     // outer catch below same as any other failure -- no further
                     // recovery attempt, so this cannot loop.
                     [$returnedOfferId, $apiQty] = $this->pushG2GOffer(
-                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency
+                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency, $offerDescription
                     );
                 }
 
@@ -331,7 +337,8 @@ class SyncProductToG2GJob implements ShouldQueue
                     strtoupper($listCurrency),
                     $apiQty,
                     $serviceId,
-                    $brandId
+                    $brandId,
+                    $offerDescription
                 );
             } else {
                 $returnedOfferId = $mapping->g2g_offer_id ?? null; 
@@ -1159,7 +1166,8 @@ class SyncProductToG2GJob implements ShouldQueue
         G2GProductMapping $mapping,
         string $g2gProductId,
         float $finalG2GPrice,
-        string $listCurrency
+        string $listCurrency,
+        string $offerDescription
     ): array {
         $liveAttributesResponse = $g2gService->productAttributes($g2gProductId, priority: true);
         $offerAttributes = $this->buildAndStoreOfferAttributes(
@@ -1192,6 +1200,7 @@ class SyncProductToG2GJob implements ShouldQueue
             'low_stock_alert_qty'      => 2,
             'sales_territory_settings' => ['settings_type' => 'global', 'countries' => []],
             'delivery_method_ids'      => $this->extractDeliveryMethods($liveAttributesResponse),
+            'description'              => $offerDescription,
         ];
 
         if (empty($mapping->g2g_offer_id)) {
@@ -1379,7 +1388,8 @@ class SyncProductToG2GJob implements ShouldQueue
         string $currency,
         int $apiQty,
         ?string $serviceId,
-        ?string $brandId
+        ?string $brandId,
+        string $description
     ): void {
         if ($serviceId === null || $brandId === null) {
             $catalogueEntry = G2GProduct::where('product_id', $g2gProductId)->first();
@@ -1403,8 +1413,33 @@ class SyncProductToG2GJob implements ShouldQueue
                 'unit_price'    => $price,
                 'available_qty' => $apiQty,
                 'api_qty'       => $apiQty,
+                // The exact string sent to G2G in this same run -- never re-read
+                // from the API response, same reasoning as price/quantity above.
+                'description'   => $description,
             ]
         );
+    }
+
+    /**
+     * The full description sent for a G2G offer: the product's own text, a
+     * "how to redeem" block, and a closing signature.
+     *
+     * G2G-only and isolated here on purpose -- Product::description itself is
+     * untouched, and nothing else reads this. The redeem/signature copy lives
+     * in config (services.g2g.offer_redeem_instructions / offer_signature) so
+     * it can be changed without a deploy.
+     */
+    private function buildG2GOfferDescription(Product $product): string
+    {
+        $sections = array_filter([
+            trim((string) $product->description),
+            // The config value already carries its own "How to Redeem:" header,
+            // so it is used as-is rather than wrapped in another one here.
+            trim((string) config('services.g2g.offer_redeem_instructions')),
+            trim((string) config('services.g2g.offer_signature')),
+        ], fn (string $section) => $section !== '');
+
+        return implode("\n\n", $sections);
     }
 
     /**

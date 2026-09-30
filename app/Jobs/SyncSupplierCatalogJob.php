@@ -588,6 +588,31 @@ class SyncSupplierCatalogJob implements ShouldQueue
                 ])->saveQuietly();
             }
 
+            /*
+             * The face value itself, kept in sync on every re-import rather than
+             * only backfilled when blank.
+             *
+             * A product row can already hold a face value computed from the wrong
+             * source field — Zendit's row before commit 1320109 stored `price`,
+             * not `sendBenefits` — so waiting for the column to be empty would
+             * never correct it, however many times it re-syncs. Only a comparison
+             * against the freshly computed value catches that.
+             */
+            if ($product->faceValue !== null) {
+                $currentAmount = $catalogProduct->face_value_amount !== null
+                    ? (float) $catalogProduct->face_value_amount
+                    : null;
+
+                if ($currentAmount !== (float) $product->faceValue
+                    || $catalogProduct->face_value_currency !== $product->faceValueCurrency
+                ) {
+                    $catalogProduct->forceFill([
+                        'face_value_amount'   => $product->faceValue,
+                        'face_value_currency' => $product->faceValueCurrency,
+                    ])->saveQuietly();
+                }
+            }
+
             if ($catalogProduct->tags === null) {
                 $catalogProduct->forceFill([
                     'tags' => \App\Services\Catalog\ProductTagger::tagsFor($catalogProduct),
