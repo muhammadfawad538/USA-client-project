@@ -949,4 +949,105 @@ class ListingAttributeSelectionTest extends TestCase
         $this->assertCount(1, $attributes);
         $this->assertStringContainsString('usd-10-global', $attributes[0]['attribute_id']);
     }
+
+    // ------------------------------ comma-formatted denominations (2100)
+
+    /**
+     * The #2100 defect: "Mobile Legends 6012 Diamonds" scored 0 against every
+     * one of G2G's own 16 real options, including the exact "Mobile Legends
+     * 6,012 Diamonds (Global)" match, because \b6012\b never matches text
+     * containing "6,012" -- the comma splits it into "6" and "012". Not a
+     * near-miss: every option at or above 1,000 fails identically, regardless
+     * of product or currency, since G2G formats large numbers with thousands
+     * commas. Reproduced with the real 16-option shape reported live, not a
+     * trimmed-down fixture, so a fix that only handles one option in
+     * isolation can't pass by accident.
+     */
+    public function test_a_comma_formatted_denomination_is_matched_among_the_real_mobile_legends_options(): void
+    {
+        $attributes = $this->build($this->product('Mobile Legends 6012 Diamonds'), [
+            $this->group('Mobile Legends (Global)', [
+                'Mobile Legends 12,000 Diamonds (Global)',
+                'Mobile Legends 6,012 Diamonds (Global)',
+                'Mobile Legends 6,000 Diamonds (Global)',
+                'Mobile Legends 3,005 Diamonds (Global)',
+                'Mobile Legends 2,975 Diamonds (Global)',
+                'Mobile Legends 1,783 Diamonds (Global)',
+                'Mobile Legends 1,765 Diamonds (Global)',
+                'Mobile Legends 1,167 Diamonds (Global)',
+                'Mobile Legends 1,155 Diamonds (Global)',
+                'Mobile Legends 571 Diamonds (Global)',
+                'Mobile Legends 565 Diamonds (Global)',
+                'Mobile Legends 278 Diamonds (Global)',
+                'Mobile Legends 275 Diamonds (Global)',
+                'Mobile Legends 56 Diamonds (Global)',
+                'Mobile Legends 55 Diamonds (Global)',
+                'Mobile Legends 11 Diamonds (Global)',
+            ]),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('mobile-legends-6012-diamonds-global', $attributes[0]['attribute_id']);
+    }
+
+    /**
+     * face_value_amount plays no part here -- confirmed in the investigation
+     * that a monetary face value (this product's supplier states $100 USD,
+     * the bundle's real retail price, nothing to do with the diamond count)
+     * must never be read when the name already states its own number. Set
+     * deliberately to a value that would pick the wrong option ("100
+     * Diamonds" doesn't even exist in the list) if it were ever consulted.
+     */
+    public function test_the_stored_monetary_face_value_is_never_used_when_the_name_states_its_own_number(): void
+    {
+        $product = $this->productWithFaceValue('Mobile Legends 6012 Diamonds', 100.00, 'USD');
+
+        $attributes = $this->build($product, [
+            $this->group('Mobile Legends (Global)', [
+                'Mobile Legends 6,012 Diamonds (Global)',
+                'Mobile Legends 100 Diamonds (Global)',
+            ]),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('mobile-legends-6012-diamonds-global', $attributes[0]['attribute_id']);
+    }
+
+    /** Plain (non-comma) numbers must keep matching exactly as before -- the fix must not require a comma to work. */
+    public function test_a_plain_non_comma_denomination_still_matches(): void
+    {
+        $attributes = $this->build($this->product('Mobile Legends 571 Diamonds'), [
+            $this->group('Mobile Legends (Global)', [
+                'Mobile Legends 571 Diamonds (Global)',
+                'Mobile Legends 55 Diamonds (Global)',
+            ]),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('mobile-legends-571-diamonds-global', $attributes[0]['attribute_id']);
+    }
+
+    /**
+     * The same comma defect, via a locked value instead of the unlocked
+     * heuristic. "Mobile Legends (Global)" is a brand-named group exactly
+     * like "1-800-FLOWERS (US)" -- it needs a matching locked_platform too,
+     * same as test_a_locked_value_resolves_a_brand_named_group(), or the
+     * lock never routes to this group at all.
+     */
+    public function test_a_locked_value_matches_a_comma_formatted_option(): void
+    {
+        $product = $this->product('Mobile Legends Diamonds');
+
+        $attributes = $this->build(
+            $product,
+            [$this->group('Mobile Legends (Global)', [
+                'Mobile Legends 12,000 Diamonds (Global)',
+                'Mobile Legends 6,012 Diamonds (Global)',
+            ])],
+            $this->override($product, ['locked_platform' => 'Mobile Legends', 'locked_value' => 6012])
+        );
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('mobile-legends-6012-diamonds-global', $attributes[0]['attribute_id']);
+    }
 }

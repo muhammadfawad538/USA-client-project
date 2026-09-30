@@ -720,6 +720,7 @@ class SyncProductToG2GJob implements ShouldQueue
         // lowercase, separator-free form first, so the two agree regardless of
         // which side happens to keep a space.
         $matchedBrand = null;
+        $matcher      = new G2GProductMatcher();
 
         if (trim((string) $product->brand_slug) !== '') {
             // A bare instance, not app(G2GProductMatcher::class): normalizeBrand()
@@ -728,7 +729,6 @@ class SyncProductToG2GJob implements ShouldQueue
             // stub it) -- going through the container here would mean any test
             // that mocks only match() breaks on this too. Same reasoning as
             // categoryFromBrandHistory()'s own bare instance above.
-            $matcher   = new G2GProductMatcher();
             $targetKey = $this->brandComparisonKey($matcher, (string) $product->brand_slug);
 
             if ($targetKey !== '') {
@@ -739,6 +739,41 @@ class SyncProductToG2GJob implements ShouldQueue
 
                         return $brandKey !== '' && (
                             str_contains($brandKey, $targetKey) || str_contains($targetKey, $brandKey)
+                        );
+                    });
+            }
+        }
+
+        /*
+         * A Game Key's brand_slug is its publisher (Product::brand_name for a
+         * game deliberately reads the publisher, not the title -- see
+         * SyncSupplierCatalogJob's own comment on why). G2G has no notion of
+         * "publisher" here: it lists the game's own title as the brand
+         * ("No Man's Sky", "7 Days to Die"), so a publisher-scoped lookup
+         * above finds nothing for the vast majority of Game Keys, and finds
+         * nothing at all when brand_slug is blank.
+         *
+         * Falls back to the same normalised title identityFor() already
+         * computes for a Game Key's own unified_key -- reused as-is, not
+         * reparsed -- and searches it the exact same way the publisher
+         * lookup above does. This only changes which brand_id narrows
+         * searchOneCategory()'s search; it never selects a product or
+         * attribute by itself, and every existing G2GProductMatcher
+         * confidence/review rule below still applies unchanged.
+         */
+        if ($matchedBrand === null && $product->store_category === StoreCategory::GAME_KEYS) {
+            $titleKey = $this->brandComparisonKey($matcher, Product::normaliseTitle(
+                $product->name, $product->platform, $product->region_code
+            ));
+
+            if ($titleKey !== '') {
+                $matchedBrand = G2GBrand::where('service_id', $serviceId)
+                    ->get(['brand_id', 'brand_name'])
+                    ->first(function ($brand) use ($matcher, $titleKey) {
+                        $brandKey = $this->brandComparisonKey($matcher, (string) $brand->brand_name);
+
+                        return $brandKey !== '' && (
+                            str_contains($brandKey, $titleKey) || str_contains($titleKey, $brandKey)
                         );
                     });
             }
@@ -1464,7 +1499,17 @@ class SyncProductToG2GJob implements ShouldQueue
     {
         $score = 0;
 
-        if ($numericValue !== null && preg_match('/\b'.preg_quote($numericValue, '/').'\b/', $attributeName)) {
+        // G2G formats a four-digit-or-larger option with thousands commas --
+        // "Mobile Legends 6,012 Diamonds (Global)" -- while $numericValue is a
+        // bare run of digits straight from the product's own name ("6012").
+        // The comma splits the option's number into "6" and "012", so a plain
+        // \b6012\b never matches it at all: not a near-miss, a hard zero, for
+        // every option at or above 1,000 regardless of product or currency.
+        // Comparing against a comma-stripped copy is enough -- $numericValue
+        // itself can never contain a comma, since it comes from \b\d+\b.
+        if ($numericValue !== null
+            && preg_match('/\b'.preg_quote($numericValue, '/').'\b/', str_replace(',', '', $attributeName))
+        ) {
             $score += 2;
         }
 
@@ -1859,9 +1904,12 @@ class SyncProductToG2GJob implements ShouldQueue
 
             $name = strtolower((string) ($attr['attribute_name'] ?? ''));
 
+            // Same comma-formatting mismatch scoreAttributeName() has: G2G
+            // writes "6,012" for a locked value of 6012, and a plain \b6012\b
+            // never matches a number split by a thousands comma.
             $numericMatch = $numericToken !== null
                 && $numericToken !== ''
-                && preg_match('/\b'.preg_quote($numericToken, '/').'\b/', $name) === 1;
+                && preg_match('/\b'.preg_quote($numericToken, '/').'\b/', str_replace(',', '', $name)) === 1;
 
             // A locked region of "EU" must still match "Europe (EU)" -- so this
             // stays a substring-style comparison, not exact equality -- but it
