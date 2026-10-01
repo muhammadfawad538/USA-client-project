@@ -157,12 +157,21 @@ class SubscriptionService
      * Claim the tier's one-time DV Gift Card perk (Gold/Diamond).
      *
      * Returns null when the tier has no claimable card or it has already been
-     * claimed for this subscription. The returned code is shown once — see
-     * GiftCardService::issue().
+     * claimed for this subscription -- one claim per subscription, regardless of
+     * whether it was kept or sent (checked before either path below).
      *
+     * $recipient, when given a non-empty 'email', sends the card straight to that
+     * person via the same purchaseForRecipient() a paid gift-card purchase uses --
+     * nothing here duplicates its issuing/emailing logic. With no recipient email,
+     * this keeps today's self-issue behavior, code shown once in the response.
+     *
+     * The amount and expiry always come from the tier's own config, never from
+     * $recipient or any other caller-supplied value.
+     *
+     * @param array{name?: ?string, email?: ?string, message?: ?string}|null $recipient
      * @return array{card: \App\Models\GiftCard, code: string}|null
      */
-    public function claimGiftCard(Subscription $subscription): ?array
+    public function claimGiftCard(Subscription $subscription, ?array $recipient = null): ?array
     {
         $config = $this->tierConfig($subscription->tier);
         $amount = $config['claimable_gift_card_amount'] ?? 0;
@@ -179,13 +188,26 @@ class SubscriptionService
             return null;
         }
 
-        return DB::transaction(function () use ($subscription, $config, $amount) {
-            $issued = $this->giftCards->issue(
-                $amount,
-                $subscription->currency,
-                $subscription->customer,
-                $config['gift_card_expiry_months'] ?? 6
-            );
+        $recipientEmail = trim((string) ($recipient['email'] ?? ''));
+        $expiryMonths   = $config['gift_card_expiry_months'] ?? 6;
+
+        return DB::transaction(function () use ($subscription, $amount, $expiryMonths, $recipientEmail, $recipient) {
+            $issued = $recipientEmail !== ''
+                ? $this->giftCards->purchaseForRecipient(
+                    $subscription->customer,
+                    $amount,
+                    $subscription->currency,
+                    trim((string) ($recipient['name'] ?? '')),
+                    $recipientEmail,
+                    $recipient['message'] ?? null,
+                    $expiryMonths
+                )
+                : $this->giftCards->issue(
+                    $amount,
+                    $subscription->currency,
+                    $subscription->customer,
+                    $expiryMonths
+                );
 
             SubscriptionPerkClaim::create([
                 'subscription_id' => $subscription->id,

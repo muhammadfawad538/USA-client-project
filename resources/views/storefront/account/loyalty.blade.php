@@ -35,6 +35,20 @@
             @endif
         </div>
 
+        <h2 class="dv-section-title">{{ __('Redeem for store credit') }}</h2>
+        <div class="dv-account-card">
+            @foreach ($milestones as $points => $credit)
+                <form method="POST" action="{{ route('shop.loyalty.redeem') }}" class="dv-basket-line dv-ticket-line">
+                    @csrf
+                    <input type="hidden" name="points" value="{{ $points }}">
+                    <span class="dv-basket-name">{{ __(':points points', ['points' => number_format($points)]) }}</span>
+                    <button type="submit" class="dv-form-submit" @disabled($balance < $points)>
+                        {{ __('Redeem for :amount :currency', ['amount' => number_format($credit, 2), 'currency' => $retailCurrency]) }}
+                    </button>
+                </form>
+            @endforeach
+        </div>
+
         <h2 class="dv-section-title">{{ __('Your points') }}</h2>
 
         @if ($history->isEmpty())

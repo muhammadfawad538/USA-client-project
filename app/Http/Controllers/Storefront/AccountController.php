@@ -155,7 +155,39 @@ class AccountController extends Controller
             'standing'      => $this->loyalty->standing($customer),
             'expiringSoon'  => $this->loyalty->expiringSoon($customer),
             'history'       => $this->loyalty->history($customer),
+            'milestones'    => LoyaltyLedger::milestones(),
         ] + $this->chrome());
+    }
+
+    /**
+     * Redeem one of the fixed DV Gold milestones (500/1000/2000 points) for store
+     * credit.
+     *
+     * The request carries only which milestone was chosen -- never a points amount
+     * or a credit amount of its own. `in:` enforces that against the exact published
+     * milestone keys, so a tampered "points=501" or "points=-500" never reaches the
+     * service at all. The customer is always the one from the authenticated guard,
+     * never a value the browser could supply.
+     */
+    public function redeemLoyalty(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'points' => ['required', 'integer', 'in:'.implode(',', array_keys(LoyaltyLedger::milestones()))],
+        ]);
+
+        $customer = Auth::guard('customer')->user();
+        $credit   = $this->loyalty->redeemMilestone($customer, (int) $validated['points']);
+
+        if ($credit === null) {
+            return back()->with('storefront_notice', "You don't have enough points for that yet.");
+        }
+
+        return back()->with('storefront_notice', sprintf(
+            '%s points redeemed for %s %s store credit.',
+            number_format($validated['points']),
+            number_format($credit->amount, 2),
+            $credit->currency
+        ));
     }
 
     /** What the storefront layout needs on every page. */

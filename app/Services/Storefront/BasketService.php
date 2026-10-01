@@ -2,6 +2,7 @@
 
 namespace App\Services\Storefront;
 
+use App\Models\Bundle;
 use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Customer;
@@ -96,12 +97,103 @@ class BasketService
             return;
         }
 
+        // A bundle's three lines were priced as one flat package, not individually
+        // -- changing one line's quantity would make the group no longer add up
+        // to that price. Removing the whole bundle (remove(), below) is still
+        // available; only a partial quantity edit is refused.
+        if ($item->bundle_id !== null) {
+            return;
+        }
+
         $quantity < 1 ? $item->delete() : $item->update(['quantity' => $quantity]);
     }
 
     public function remove(int $itemId): void
     {
-        $this->current()->items()->where('id', $itemId)->delete();
+        $cart = $this->current();
+        $item = $cart->items()->find($itemId);
+
+        if ($item === null) {
+            return;
+        }
+
+        // A bundle is one purchase split across three rows -- removing one of
+        // them and leaving the other two would silently turn a promotional
+        // package into leftover, individually-priced items nobody chose at that
+        // price. The whole group goes together.
+        $item->bundle_id !== null
+            ? $cart->items()->where('bundle_id', $item->bundle_id)->delete()
+            : $item->delete();
+    }
+
+    /**
+     * Add a promotional bundle as one group of three cart lines, priced at the
+     * bundle's own flat price split evenly across them.
+     *
+     * Returns null when the bundle cannot be bought right now: not running (see
+     * Bundle::isRunning()), not holding exactly three products -- the client's
+     * own rule, re-checked here rather than trusted from wherever the bundle was
+     * built, the same reasoning add() already applies to a single product's own
+     * visibility -- or any one of those three carrying a quantity other than 1.
+     * evenShares() below splits the bundle's price into one flat share per item,
+     * not per unit, so a BundleItem.quantity of 2 would double that line's
+     * contribution to Cart::total() (unit_price * quantity) and push the basket
+     * total above the bundle's own configured price. The admin bundle form
+     * always writes quantity 1, but the column itself carries no such
+     * constraint, so it is enforced here rather than trusted.
+     *
+     * @return CartItem[]|null the three lines created, or null if ineligible
+     */
+    public function addBundle(Bundle $bundle): ?array
+    {
+        $bundle->loadMissing('items');
+
+        if (! $bundle->isRunning() || $bundle->items->count() !== 3) {
+            return null;
+        }
+
+        if ($bundle->items->contains(fn ($item) => $item->quantity !== 1)) {
+            return null;
+        }
+
+        $cart = $this->current();
+
+        // Already in the basket -- adding it again would double-charge for the
+        // same package rather than increasing a quantity that was never meant to
+        // vary per product.
+        if ($cart->items()->where('bundle_id', $bundle->id)->exists()) {
+            return null;
+        }
+
+        // Split evenly, the remainder absorbed by the last line so the three
+        // unit prices still sum to exactly the bundle's own price -- no hidden
+        // rounding gain or loss.
+        $shares = $this->evenShares((float) $bundle->price_amount, $bundle->items->count());
+
+        $created = [];
+
+        foreach ($bundle->items as $index => $bundleItem) {
+            $created[] = $cart->items()->create([
+                'product_id' => $bundleItem->product_id,
+                'bundle_id'  => $bundle->id,
+                'quantity'   => max(1, $bundleItem->quantity),
+                'unit_price' => $shares[$index],
+                'currency'   => $bundle->currency,
+            ]);
+        }
+
+        return $created;
+    }
+
+    /** @return float[] */
+    private function evenShares(float $total, int $count): array
+    {
+        $base  = round($total / $count, 2);
+        $sum   = round($base * ($count - 1), 2);
+        $shares = array_fill(0, $count - 1, $base);
+        $shares[] = round($total - $sum, 2);
+
+        return $shares;
     }
 
     public function clear(): void

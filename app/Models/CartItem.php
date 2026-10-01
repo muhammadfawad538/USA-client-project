@@ -15,13 +15,19 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class CartItem extends Model
 {
-    protected $fillable = ['cart_id', 'product_id', 'quantity', 'unit_price', 'currency'];
+    protected $fillable = ['cart_id', 'product_id', 'bundle_id', 'quantity', 'unit_price', 'currency'];
 
     protected $casts = ['unit_price' => 'decimal:2', 'quantity' => 'integer'];
 
     public function product(): BelongsTo
     {
         return $this->belongsTo(Product::class);
+    }
+
+    /** The bundle this line was added as part of, if it was not added on its own. */
+    public function bundle(): BelongsTo
+    {
+        return $this->belongsTo(Bundle::class);
     }
 
     public function lineTotal(): float

@@ -111,6 +111,64 @@ class SubscriptionUiTest extends TestCase
             ->assertSee('save this now');
     }
 
+    public function test_claiming_can_be_sent_to_a_recipient_instead(): void
+    {
+        \Illuminate\Support\Facades\Mail::fake();
+
+        $customer     = $this->customer();
+        $subscription = app(SubscriptionService::class)->subscribe($customer, Subscription::TIER_GOLD);
+
+        $this->actingAs($customer, 'customer')
+            ->post(route('shop.account.subscription.claim-gift-card', $subscription), [
+                'recipient_name'  => 'Alex Friend',
+                'recipient_email' => 'alex@example.test',
+            ])
+            ->assertRedirect(route('shop.account.subscription'))
+            ->assertSessionMissing('subscription_gift_card_claim');
+
+        $this->assertSame('alex@example.test', \App\Models\GiftCard::sole()->recipient_email);
+    }
+
+    /** A recipient email with no name must be rejected rather than silently sent with a blank name. */
+    public function test_a_recipient_email_requires_a_recipient_name(): void
+    {
+        $customer     = $this->customer();
+        $subscription = app(SubscriptionService::class)->subscribe($customer, Subscription::TIER_GOLD);
+
+        $this->actingAs($customer, 'customer')
+            ->post(route('shop.account.subscription.claim-gift-card', $subscription), [
+                'recipient_email' => 'alex@example.test',
+            ])
+            ->assertSessionHasErrors('recipient_name');
+
+        $this->assertSame(0, \App\Models\GiftCard::count());
+    }
+
+    /** The request cannot control the amount, expiry, subscription or customer -- only recipient details are ever read. */
+    public function test_the_request_cannot_override_amount_expiry_or_whose_subscription_it_is(): void
+    {
+        \Illuminate\Support\Facades\Mail::fake();
+
+        $customer     = $this->customer();
+        $subscription = app(SubscriptionService::class)->subscribe($customer, Subscription::TIER_GOLD);
+        $other        = app(SubscriptionService::class)->subscribe($this->customer('other@example.test'), Subscription::TIER_DIAMOND);
+
+        $this->actingAs($customer, 'customer')
+            ->post(route('shop.account.subscription.claim-gift-card', $subscription), [
+                'recipient_name'  => 'Alex',
+                'recipient_email' => 'alex@example.test',
+                'amount'               => 9999,
+                'gift_card_expiry_months' => 1,
+                'subscription_id'      => $other->id,
+                'customer_id'          => $other->customer_id,
+            ]);
+
+        $card = \App\Models\GiftCard::sole();
+        $this->assertSame('5.00', $card->initial_balance, "Gold's fixed amount must win, never the posted one");
+        $this->assertTrue($card->expires_at->isSameDay(now()->addMonths(6)));
+        $this->assertSame($customer->id, $card->purchased_by, 'Must be the authenticated owner, never a posted id');
+    }
+
     public function test_the_gift_card_cannot_be_claimed_twice(): void
     {
         $customer     = $this->customer();

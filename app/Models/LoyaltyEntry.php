@@ -32,11 +32,19 @@ class LoyaltyEntry extends Model
         return $this->belongsTo(Customer::class);
     }
 
-    /** Earnings that still have points on them and have not expired. */
+    /**
+     * Earnings (and manual admin credits) that still have points on them and have
+     * not expired.
+     *
+     * A positive TYPE_ADJUST row is spendable the same way an ordinary earning is
+     * -- an admin correction has to actually be usable, not just visible on the
+     * ledger -- so it counts here too. A debit (negative points/zero remaining)
+     * is never selected either way, since points_remaining > 0 already excludes it.
+     */
     public function scopeSpendable(Builder $query): Builder
     {
         return $query
-            ->where('type', self::TYPE_EARN)
+            ->whereIn('type', [self::TYPE_EARN, self::TYPE_ADJUST])
             ->where('points_remaining', '>', 0)
             ->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', now()));
     }

@@ -35,6 +35,13 @@
                         @if ($bundle->ends_at)
                             <p class="dv-form-alt">{{ __('Ends :date', ['date' => $bundle->ends_at->format('j M Y')]) }}</p>
                         @endif
+
+                        @if ($bundle->items->count() === 3)
+                            <form method="POST" action="{{ route('shop.basket.add-bundle', $bundle) }}">
+                                @csrf
+                                <button type="submit" class="dv-form-submit">{{ __('Add bundle to basket') }}</button>
+                            </form>
+                        @endif
                     </div>
                 @endforeach
             </div>

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Subscription;
 use App\Models\SupportTicket;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
@@ -20,7 +21,8 @@ class SupportQueueController extends Controller
 {
     public function index(Request $request): View
     {
-        $status = $request->query('status', SupportTicket::STATUS_OPEN);
+        $status        = $request->query('status', SupportTicket::STATUS_OPEN);
+        $hasPriorityTiers = $this->priorityTiers() !== [];
 
         $tickets = SupportTicket::query()
             ->with(['customer', 'assignee'])
@@ -33,6 +35,11 @@ class SupportQueueController extends Controller
                         ->orWhere('order_reference', 'like', '%'.$term.'%');
                 });
             })
+            // Priority tickets first, newest first within each group. Skipped
+            // entirely if no tier currently carries priority support, so the
+            // query never does pointless subquery work for a misconfigured or
+            // empty tier list.
+            ->when($hasPriorityTiers, fn ($q) => $q->addSelect(['is_priority' => $this->priorityTicketSubquery()])->orderByDesc('is_priority'))
             ->latest()
             ->paginate(25)
             ->withQueryString();
@@ -46,6 +53,40 @@ class SupportQueueController extends Controller
                 'resolved' => SupportTicket::where('status', SupportTicket::STATUS_RESOLVED)->count(),
             ],
         ]);
+    }
+
+    /**
+     * The tiers that currently carry priority support, read from config rather
+     * than hardcoded -- stays correct if the client's tier perks ever change
+     * without this needing a matching code change.
+     *
+     * @return list<string>
+     */
+    private function priorityTiers(): array
+    {
+        return collect(config('subscriptions.tiers', []))
+            ->filter(fn (array $tier) => $tier['priority_support'] ?? false)
+            ->keys()
+            ->all();
+    }
+
+    /**
+     * A correlated subquery counting whether a ticket's customer currently holds
+     * a priority-tier subscription -- the exact same active/tier condition
+     * Customer::hasPrioritySupport() already uses, expressed at the database
+     * level so the queue can be ordered by it. Never a stored/denormalized flag:
+     * a cancelled or expired subscription drops out of this count the moment its
+     * status or period says so, the same way hasPrioritySupport() already reads
+     * it live.
+     */
+    private function priorityTicketSubquery(): \Illuminate\Database\Eloquent\Builder
+    {
+        return Subscription::query()
+            ->selectRaw('count(*)')
+            ->whereColumn('subscriptions.customer_id', 'support_tickets.customer_id')
+            ->where('status', Subscription::STATUS_ACTIVE)
+            ->where(fn ($q) => $q->whereNull('current_period_ends_at')->orWhere('current_period_ends_at', '>', now()))
+            ->whereIn('tier', $this->priorityTiers());
     }
 
     public function show(string $reference): View

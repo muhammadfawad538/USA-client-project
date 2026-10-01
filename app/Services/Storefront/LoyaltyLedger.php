@@ -4,14 +4,16 @@ namespace App\Services\Storefront;
 
 use App\Models\Customer;
 use App\Models\LoyaltyEntry;
+use App\Models\StoreCredit;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 
 /**
  * DV Gold: earning, spending and expiring.
  *
- * The rules are the client's, from the brand portfolio: five points per unit spent,
- * a hundred points worth one unit back, and points expire six months after they were
- * earned.
+ * The rules are the client's, from config/loyalty.php: points earned per unit spent,
+ * a hundred points worth one unit back, and points expire a configured number of
+ * months after they were earned (currently 5 points per $2 spent / 3 months).
  *
  * Two decisions here are worth keeping.
  *
@@ -25,6 +27,29 @@ use Illuminate\Support\Facades\DB;
  */
 class LoyaltyLedger
 {
+    /**
+     * Fixed points -> store credit milestones, exactly as the client specified.
+     *
+     * Deliberately not a formula: a customer (or a tampered request) must never be
+     * able to redeem an arbitrary point amount for a proportional credit. Only these
+     * three exact amounts exist.
+     */
+    private const MILESTONES = [
+        500  => 5.00,
+        1000 => 10.00,
+        2000 => 20.00,
+    ];
+
+    public function __construct(private StoreCreditLedger $storeCredit)
+    {
+    }
+
+    /** The published milestones, for the storefront page to render. */
+    public static function milestones(): array
+    {
+        return self::MILESTONES;
+    }
+
     /**
      * Award points for money spent.
      *
@@ -119,6 +144,122 @@ class LoyaltyLedger
     }
 
     /**
+     * Redeem one of the fixed points milestones (500/1000/2000) for store credit.
+     *
+     * Reuses redeem() as-is for the points side -- oldest-expiry-first, row-locked,
+     * all-or-nothing -- rather than touching LoyaltyEntry rows directly. The points
+     * spend and the store credit grant are wrapped in one transaction (redeem()'s own
+     * transaction becomes a savepoint within it), so a failure on either side leaves
+     * neither the points nor the credit changed.
+     *
+     * $points must be exactly one of self::MILESTONES -- never a value computed from
+     * a request, since that would let a tampered request redeem an arbitrary amount.
+     *
+     * @throws InvalidArgumentException when $points is not a published milestone
+     */
+    public function redeemMilestone(Customer $customer, int $points): ?StoreCredit
+    {
+        if (! isset(self::MILESTONES[$points])) {
+            throw new InvalidArgumentException("\"{$points}\" is not a valid DV Gold redemption milestone.");
+        }
+
+        return DB::transaction(function () use ($customer, $points) {
+            if (! $this->redeem($customer, $points, 'loyalty_milestone:'.$points)) {
+                return null;
+            }
+
+            return $this->storeCredit->grant(
+                $customer,
+                self::MILESTONES[$points],
+                $customer->currency ?: 'USD',
+                StoreCredit::SOURCE_LOYALTY_REDEMPTION
+            );
+        });
+    }
+
+    /**
+     * A manual admin correction -- a goodwill credit or a fix for a support
+     * dispute -- recorded through the existing TYPE_ADJUST entry type rather
+     * than as a disguised earning or redemption.
+     *
+     * A positive $points credits the account: a new, immediately spendable entry
+     * (no expiry -- an admin correction should not quietly vanish on the
+     * standard earning schedule). A negative $points debits it: spent oldest
+     * first across every spendable entry (earnings and prior positive
+     * adjustments alike) the exact same way redeem() already does, and refused
+     * if the balance cannot cover it, so an adjustment can never push a balance
+     * negative.
+     *
+     * @throws InvalidArgumentException when $points is 0
+     */
+    public function adjust(Customer $customer, int $points, string $description, ?string $reference = null): LoyaltyEntry
+    {
+        if ($points === 0) {
+            throw new InvalidArgumentException('An adjustment of 0 points does nothing.');
+        }
+
+        if ($points > 0) {
+            return LoyaltyEntry::create([
+                'customer_id'      => $customer->id,
+                'type'             => LoyaltyEntry::TYPE_ADJUST,
+                'points'           => $points,
+                'points_remaining' => $points,
+                'expires_at'       => null,
+                'description'      => $description,
+                'reference'        => $reference,
+            ]);
+        }
+
+        $debit = abs($points);
+
+        if ($this->balance($customer) < $debit) {
+            throw new InvalidArgumentException("Cannot deduct {$debit} points: the customer only holds {$this->balance($customer)}.");
+        }
+
+        return DB::transaction(function () use ($customer, $debit, $description, $reference) {
+            $this->spendOldestFirst($customer, $debit);
+
+            return LoyaltyEntry::create([
+                'customer_id'      => $customer->id,
+                'type'             => LoyaltyEntry::TYPE_ADJUST,
+                'points'           => -$debit,
+                'points_remaining' => 0,
+                'description'      => $description,
+                'reference'        => $reference,
+            ]);
+        });
+    }
+
+    /**
+     * Decrement spendable entries oldest-expiry-first until $points is covered.
+     *
+     * The same selection and locking redeem() already uses, kept as its own
+     * method only so adjust()'s debit path can reuse it without touching
+     * redeem() itself or duplicating its row-locking query.
+     */
+    private function spendOldestFirst(Customer $customer, int $points): void
+    {
+        $outstanding = $points;
+
+        $entries = LoyaltyEntry::forCustomer($customer->id)
+            ->spendable()
+            ->orderByRaw('expires_at is null, expires_at asc')
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($entries as $entry) {
+            if ($outstanding < 1) {
+                break;
+            }
+
+            $taken = min($outstanding, $entry->points_remaining);
+            $entry->decrement('points_remaining', $taken);
+            $outstanding -= $taken;
+        }
+    }
+
+    /**
      * Retire points that have run out of time.
      *
      * Written as its own ledger row rather than by quietly zeroing the earning, so a
@@ -145,7 +286,7 @@ class LoyaltyLedger
                             'type'             => LoyaltyEntry::TYPE_EXPIRE,
                             'points'           => -$points,
                             'points_remaining' => 0,
-                            'description'      => 'Expired six months after being earned',
+                            'description'      => 'Loyalty points expired after reaching their expiry date.',
                             'reference'        => $entry->reference,
                         ]);
                     });

@@ -8,10 +8,10 @@ return [
     |--------------------------------------------------------------------------
     |
     | The rules from the brand portfolio, in one place because they are the sort of
-    | numbers a business changes: "earn 5 points for every 1 dollar spent (earn 500
-    | points to get 5 dollars of your next purchase). Expiration Policy - 6 months."
+    | numbers a business changes: currently 5 points for every 2 dollars spent (earn
+    | 500 points to get 5 dollars of your next purchase). Expiration Policy - 3 months.
     |
-    | So 5 points per unit spent, and 100 points is worth one unit back. Points are
+    | So 2.5 points per unit spent, and 100 points is worth one unit back. Points are
     | held in the retail currency's terms; the ledger stores points, never money, so
     | a change of retail currency does not silently revalue everyone's balance.
     |

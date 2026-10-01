@@ -87,18 +87,53 @@ class SubscriptionController extends Controller
     }
 
     /**
-     * Claim the tier's one-time DV Gift Card perk. The code is shown once, on
-     * the redirect back — see GiftCardService::issue().
+     * Claim the tier's one-time DV Gift Card perk, either keeping it (the code is
+     * shown once, on the redirect back — see GiftCardService::issue()) or sending
+     * it straight to a friend/family member's inbox via purchaseForRecipient().
+     *
+     * Only the recipient's name/email/message are ever read from the request --
+     * the amount, expiry, subscription and customer are always the authenticated
+     * customer's own active subscription and its tier config, never a value the
+     * browser could supply.
      */
-    public function claimGiftCard(Subscription $subscription): RedirectResponse
+    public function claimGiftCard(Request $request, Subscription $subscription): RedirectResponse
     {
         $this->authorizeOwnership($subscription, Auth::guard('customer')->user());
 
-        $issued = $this->subscriptions->claimGiftCard($subscription);
+        $validated = $request->validate([
+            'recipient_email' => ['nullable', 'email', 'max:255'],
+            'recipient_name'  => ['nullable', 'string', 'max:255', 'required_with:recipient_email'],
+            'gift_message'    => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $recipientEmail = trim((string) ($validated['recipient_email'] ?? ''));
+
+        $recipient = $recipientEmail !== '' ? [
+            'name'    => trim((string) ($validated['recipient_name'] ?? '')),
+            'email'   => $recipientEmail,
+            'message' => $validated['gift_message'] ?? null,
+        ] : null;
+
+        $issued = $this->subscriptions->claimGiftCard($subscription, $recipient);
 
         if ($issued === null) {
             return redirect()->route('shop.account.subscription')
                 ->with('storefront_notice', 'There is no gift card left to claim on this subscription.');
+        }
+
+        // Sent straight to the recipient's inbox -- purchaseForRecipient() never
+        // hands the code back to the purchaser, so there is nothing to show here
+        // beyond confirming it was sent.
+        if ($recipient !== null) {
+            return redirect()->route('shop.account.subscription')->with(
+                'storefront_notice',
+                sprintf(
+                    'Sent a %s %s gift card to %s.',
+                    number_format((float) $issued['card']->initial_balance, 2),
+                    $issued['card']->currency,
+                    $recipientEmail
+                )
+            );
         }
 
         return redirect()->route('shop.account.subscription')->with('subscription_gift_card_claim', [

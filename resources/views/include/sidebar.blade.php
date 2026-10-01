@@ -104,6 +104,23 @@
                 <span class="g2g-text">Banners</span>
             </a>
         </div>
+        {{-- Vault subscriptions, store credit and DV Gold -- read-only plus the
+             manual corrections the ledgers already support. --}}
+        <div class="g2g-menu-item {{ request()->routeIs('admin.subscriptions.*') ? 'is-active' : '' }}"
+            data-title="Subscriptions">
+            <a href="{{ route('admin.subscriptions.index') }}" class="g2g-menu-link">
+                <i class="bi bi-gem"></i>
+                <span class="g2g-text">Subscriptions</span>
+            </a>
+        </div>
+        {{-- Three products sold together at one package price. --}}
+        <div class="g2g-menu-item {{ request()->routeIs('admin.bundles.*') ? 'is-active' : '' }}"
+            data-title="Bundles">
+            <a href="{{ route('admin.bundles.index') }}" class="g2g-menu-link">
+                <i class="bi bi-box-seam"></i>
+                <span class="g2g-text">Bundles</span>
+            </a>
+        </div>
         {{-- Customers asking for things we do not carry. Sits with the operational
              screens because it is a list somebody has to work through. --}}
         <div class="g2g-menu-item {{ request()->routeIs('admin.product-requests.*') ? 'is-active' : '' }}"

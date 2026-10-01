@@ -19,6 +19,12 @@ class StoreCredit extends Model
 
     public const SOURCE_MONTHLY = 'subscription_monthly';
 
+    /** Granted by redeeming a fixed DV Gold points milestone -- see LoyaltyLedger::redeemMilestone(). */
+    public const SOURCE_LOYALTY_REDEMPTION = 'loyalty_redemption';
+
+    /** Granted by hand from the admin panel -- a goodwill or support correction, not an automatic perk. */
+    public const SOURCE_ADMIN_GRANT = 'admin_grant';
+
     protected $fillable = [
         'customer_id', 'subscription_id', 'amount', 'amount_remaining',
         'currency', 'source', 'expires_at',

@@ -72,6 +72,7 @@ Route::name('shop.')->middleware('storefront.locale')->group(function () {
          */
         Route::get('/basket', [BasketController::class, 'show'])->name('basket');
         Route::post('/basket/add/{slug}', [BasketController::class, 'add'])->name('basket.add');
+        Route::post('/basket/add-bundle/{bundle}', [BasketController::class, 'addBundle'])->name('basket.add-bundle');
         Route::post('/basket/{item}', [BasketController::class, 'update'])->name('basket.update');
         Route::delete('/basket/{item}', [BasketController::class, 'remove'])->name('basket.remove');
 
@@ -160,6 +161,7 @@ Route::name('shop.')->middleware('storefront.locale')->group(function () {
         Route::middleware('auth:customer')->group(function () {
             Route::get('/account', [AccountController::class, 'dashboard'])->name('account');
             Route::get('/account/dv-gold', [AccountController::class, 'loyalty'])->name('loyalty');
+            Route::post('/account/dv-gold/redeem', [AccountController::class, 'redeemLoyalty'])->name('loyalty.redeem');
             Route::get('/account/subscription', [SubscriptionController::class, 'dashboard'])->name('account.subscription');
             Route::post('/account/subscription/{subscription}/cancel', [SubscriptionController::class, 'cancel'])->name('account.subscription.cancel');
             Route::post('/account/subscription/{subscription}/claim-gift-card', [SubscriptionController::class, 'claimGiftCard'])->name('account.subscription.claim-gift-card');

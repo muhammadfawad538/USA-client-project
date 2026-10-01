@@ -4,8 +4,12 @@ namespace Tests\Feature;
 
 use App\Models\Customer;
 use App\Models\LoyaltyEntry;
+use App\Models\StoreCredit;
+use App\Models\Subscription;
 use App\Services\Storefront\LoyaltyLedger;
+use App\Services\Storefront\SubscriptionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use InvalidArgumentException;
 use Tests\TestCase;
 
 /**
@@ -179,6 +183,13 @@ class LoyaltyLedgerTest extends TestCase
         // answer.
         $this->assertSame(1, LoyaltyEntry::where('type', LoyaltyEntry::TYPE_EXPIRE)->count());
         $this->assertSame(-100, LoyaltyEntry::where('type', LoyaltyEntry::TYPE_EXPIRE)->first()->points);
+
+        // The record must not hardcode a duration that can drift from the
+        // configured expiry period.
+        $this->assertStringNotContainsString(
+            'six months',
+            LoyaltyEntry::where('type', LoyaltyEntry::TYPE_EXPIRE)->first()->description
+        );
     }
 
     /** Expired points are not spendable even before the job has run. */
@@ -301,5 +312,181 @@ class LoyaltyLedgerTest extends TestCase
         $this->artisan('loyalty:expire')->assertExitCode(0);
 
         $this->assertSame(0, $this->ledger()->balance($customer));
+    }
+
+    // ------------------------------------------------- milestone redemption
+
+    /** A: exactly $5 for 500 points, not a penny more or less. */
+    public function test_500_points_redeems_for_exactly_5_store_credit(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 1000.00); // 2500 pts at the default 2.5/unit rate
+
+        $credit = $this->ledger()->redeemMilestone($customer, 500);
+
+        $this->assertSame(5.0, (float) $credit->amount);
+    }
+
+    /** B */
+    public function test_1000_points_redeems_for_exactly_10_store_credit(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 1000.00);
+
+        $credit = $this->ledger()->redeemMilestone($customer, 1000);
+
+        $this->assertSame(10.0, (float) $credit->amount);
+    }
+
+    /** C */
+    public function test_2000_points_redeems_for_exactly_20_store_credit(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 1000.00);
+
+        $credit = $this->ledger()->redeemMilestone($customer, 2000);
+
+        $this->assertSame(20.0, (float) $credit->amount);
+    }
+
+    /** D: not enough points returns null and changes nothing. */
+    public function test_insufficient_points_are_rejected(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 10.00); // 25 points, nowhere near 500
+
+        $this->assertNull($this->ledger()->redeemMilestone($customer, 500));
+        $this->assertSame(0, StoreCredit::count());
+    }
+
+    /** E: only the three published milestones exist -- nothing else is even attempted. */
+    public function test_arbitrary_milestone_values_are_rejected(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 10000.00); // plenty of points either way
+
+        foreach ([501, 750, 1500, -500, 0, 1] as $bogus) {
+            try {
+                $this->ledger()->redeemMilestone($customer, $bogus);
+                $this->fail("Expected \"{$bogus}\" to be rejected as an invalid milestone.");
+            } catch (InvalidArgumentException $e) {
+                // expected
+            }
+        }
+
+        $this->assertSame(0, StoreCredit::count());
+    }
+
+    /** F: the credit amount is always the server's own fixed mapping, never whatever the request also sent. */
+    public function test_the_http_endpoint_ignores_a_manipulated_credit_amount(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 1000.00);
+
+        $this->actingAs($customer, 'customer')
+            ->post(route('shop.loyalty.redeem'), ['points' => 500, 'amount' => 999, 'credit' => 999])
+            ->assertRedirect();
+
+        $this->assertSame(5.0, (float) StoreCredit::sole()->amount, 'The extra request fields must have no effect');
+    }
+
+    /** E (HTTP layer): the route itself must refuse anything outside the three milestones with a 422, not just the service. */
+    public function test_the_http_endpoint_rejects_non_milestone_point_values(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 10000.00);
+
+        foreach ([501, 750, 1500, -500, 0] as $bogus) {
+            $this->actingAs($customer, 'customer')
+                ->post(route('shop.loyalty.redeem'), ['points' => $bogus])
+                ->assertSessionHasErrors('points');
+        }
+
+        $this->assertSame(0, StoreCredit::count());
+    }
+
+    /** G: points are actually deducted through the real ledger, oldest-first, same as any other redemption. */
+    public function test_redeeming_a_milestone_deducts_points_through_the_existing_ledger(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 1000.00); // 2500 points
+
+        $this->ledger()->redeemMilestone($customer, 500);
+
+        $this->assertSame(2000, $this->ledger()->balance($customer));
+        $this->assertSame(1, LoyaltyEntry::where('type', LoyaltyEntry::TYPE_REDEEM)->where('points', -500)->count());
+    }
+
+    /** H: the store credit row itself is real, with the right currency and source. */
+    public function test_redeeming_a_milestone_creates_a_real_store_credit_grant(): void
+    {
+        $customer = $this->customer(); // currency not set -> USD fallback
+
+        $this->ledger()->award($customer, 1000.00);
+
+        $credit = $this->ledger()->redeemMilestone($customer, 1000);
+
+        $this->assertDatabaseHas('store_credits', [
+            'id'               => $credit->id,
+            'customer_id'      => $customer->id,
+            'amount'           => '10.00',
+            'amount_remaining' => '10.00',
+            'currency'         => 'USD',
+            'source'           => StoreCredit::SOURCE_LOYALTY_REDEMPTION,
+        ]);
+    }
+
+    /** I: a rejected redemption (insufficient points) must never leave a store credit behind. */
+    public function test_a_failed_redemption_creates_no_store_credit(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 1.00); // 2 points
+
+        $this->ledger()->redeemMilestone($customer, 500);
+
+        $this->assertSame(0, StoreCredit::count());
+    }
+
+    /** J: this is loyalty, not a subscriber perk -- a customer with no subscription at all must be able to redeem. */
+    public function test_a_standard_non_subscriber_customer_can_redeem(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 1000.00);
+
+        $this->assertNull(app(SubscriptionService::class)->activeSubscription($customer));
+
+        $credit = $this->ledger()->redeemMilestone($customer, 500);
+
+        $this->assertNotNull($credit);
+    }
+
+    /** K: cancelling a subscription must not touch points already earned, or the ability to redeem them. */
+    public function test_a_customer_with_a_cancelled_subscription_can_still_redeem_already_earned_points(): void
+    {
+        $customer     = $this->customer();
+        $subscription = app(SubscriptionService::class)->subscribe($customer, Subscription::TIER_GOLD);
+
+        $this->ledger()->award($customer, 1000.00);
+
+        app(SubscriptionService::class)->cancel($subscription);
+
+        $credit = $this->ledger()->redeemMilestone($customer, 500);
+
+        $this->assertNotNull($credit);
+        $this->assertSame(2000, $this->ledger()->balance($customer));
+    }
+
+    /** L: once 500 points are spent, a second redemption attempt for the same points must fail, not double-spend. */
+    public function test_the_same_points_cannot_be_redeemed_twice(): void
+    {
+        $customer = $this->customer();
+        $this->ledger()->award($customer, 200.00); // exactly 500 points, nothing left over
+
+        $first  = $this->ledger()->redeemMilestone($customer, 500);
+        $second = $this->ledger()->redeemMilestone($customer, 500);
+
+        $this->assertNotNull($first);
+        $this->assertNull($second, 'The points were already spent by the first redemption');
+        $this->assertSame(1, StoreCredit::count());
     }
 }

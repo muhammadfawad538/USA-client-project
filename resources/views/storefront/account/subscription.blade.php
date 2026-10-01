@@ -49,9 +49,18 @@
             </div>
 
             @if (($tiers[$subscription->tier]['claimable_gift_card_amount'] ?? 0) > 0)
-                <form method="POST" action="{{ route('shop.account.subscription.claim-gift-card', $subscription) }}" class="mt-3">
+                <form method="POST" action="{{ route('shop.account.subscription.claim-gift-card', $subscription) }}" class="mt-3" id="giftCardClaimForm">
                     @csrf
-                    <button type="submit" class="dv-form-submit">
+                    <p>
+                        <label><input type="radio" name="claim_mode" value="self" checked onchange="document.getElementById('giftCardRecipientFields').hidden = true"> {{ __('Keep gift card for myself') }}</label>
+                        <label><input type="radio" name="claim_mode" value="send" onchange="document.getElementById('giftCardRecipientFields').hidden = false"> {{ __('Send gift card to someone') }}</label>
+                    </p>
+                    <div id="giftCardRecipientFields" hidden>
+                        <input type="text" name="recipient_name" maxlength="255" placeholder="{{ __('Recipient name') }}">
+                        <input type="email" name="recipient_email" maxlength="255" placeholder="{{ __('Recipient email') }}">
+                        <textarea name="gift_message" maxlength="1000" placeholder="{{ __('Message (optional)') }}"></textarea>
+                    </div>
+                    <button type="submit" class="dv-form-submit" onclick="if (document.querySelector('[name=claim_mode]:checked').value === 'self') { document.querySelectorAll('#giftCardRecipientFields input, #giftCardRecipientFields textarea').forEach(f => f.value = ''); }">
                         {{ __('Claim your :amount :currency DV Gift Card', [
                             'amount'   => number_format($tiers[$subscription->tier]['claimable_gift_card_amount'], 2),
                             'currency' => config('subscriptions.currency'),

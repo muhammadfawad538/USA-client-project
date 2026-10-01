@@ -117,6 +117,16 @@ Schedule::command('subscriptions:issue-credits')
     ->withoutOverlapping()
     ->runInBackground();
 
+// Bookkeeping only -- a cancelled subscription whose period has actually run out
+// becomes "expired" so reporting isn't full of long-over "cancelled" rows. Stops
+// nothing on its own: cancel() already stops every perk the moment it runs, well
+// before this ever sees the row. Offset a few minutes clear of the credit rollover
+// above so the two never raced over the same table.
+Schedule::command('subscriptions:expire-lapsed-cancellations')
+    ->dailyAt('02:35')
+    ->withoutOverlapping()
+    ->runInBackground();
+
 // Subscription store credit expiry, daily. Same reasoning as DV Gold above: a
 // balance that still counts credit nobody can spend sends a customer to checkout
 // expecting money that is not there.
