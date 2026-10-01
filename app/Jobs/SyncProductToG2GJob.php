@@ -384,7 +384,14 @@ class SyncProductToG2GJob implements ShouldQueue
             // where a person can pin it, rather than being published as a guess.
             Log::warning(sprintf('[G2G SYNC] "%s" needs a listing attribute set by hand: %s', $product->name, $e->getMessage()));
 
-            $this->queueAttributeReview($product, $e);
+            // An operator who already resolved this product's mapping by hand
+            // ($override, loaded above) made the authoritative call -- an
+            // unrelated attribute group G2G also wants decided is not a reason
+            // to undo that and send it back to Manual Mapping looking unresolved
+            // again. Only reopen the review when there is no override to defer to.
+            if (! $override) {
+                $this->queueAttributeReview($product, $e);
+            }
 
             $mapping->update([
                 'g2g_product_id'  => $g2gProductId ?? $mapping->g2g_product_id,
