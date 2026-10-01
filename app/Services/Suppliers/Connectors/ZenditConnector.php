@@ -653,15 +653,18 @@ class ZenditConnector extends AbstractSupplierConnector
     /**
      * The face value block for an offer.
      *
-     * `sendBenefits` is what the recipient actually receives, which is not always
-     * the same as `price` (e.g. a promotional offer sold at face value but delivering
-     * a bonus amount). It is preferred wherever Zendit supplies it; `price` is kept
-     * as a fallback for the offers where `sendBenefits` is absent, so those do not
-     * lose a face value entirely.
+     * `send` is what the recipient actually receives, which is not always the same
+     * as `price` (e.g. a promotional offer sold at face value but delivering a bonus
+     * amount) -- confirmed live for ADIDAS_AT_001: send 5.00 EUR vs price 6.50 USD,
+     * two different currencies entirely, not just two amounts. This is the current
+     * API's field name for it. `sendBenefits` is kept as a second-choice fallback for
+     * an older field name of the same concept, in case any offer still carries it
+     * instead; `price` remains the last resort for the offers where neither is
+     * present, so those do not lose a face value entirely.
      */
     private function faceValueBlock(array $item): ?array
     {
-        return $item['sendBenefits'] ?? $item['price'] ?? null;
+        return $item['send'] ?? $item['sendBenefits'] ?? $item['price'] ?? null;
     }
 
     /**
