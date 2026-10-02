@@ -138,24 +138,14 @@ a { color: inherit; text-decoration: none; }
 .dv-logo { display: inline-flex; align-items: center; gap: 10px; flex: none; }
 
 .dv-logo-mark {
-  display: inline-grid;
-  place-items: center;
-  /* ~25% larger than the original 38px, per the client's "increase the size a
-     bit" feedback — enough presence to notice, not so large it crowds the nav
-     row beneath it. */
+  /* The client's own transparent PNG mark, sat directly on the header's
+     #0d0d0d -- no badge box/background/border/gradient/padding behind it.
+     Sized to the same ~48px footprint the old gold badge held, so the
+     header's layout and spacing are unaffected. */
+  display: block;
   width: 48px;
   height: 48px;
-  border-radius: 14px;
-  background: linear-gradient(140deg, var(--dv-gold-bright), var(--dv-gold));
-  /* --dv-purple, the same rich purple the region/currency selectors are filled
-     with (see `select { background-color: var(--dv-purple) }` below) — not
-     --dv-purple-bright, which reads as a light, washed-out pastel against the
-     gold and doesn't match those badges. This is the site's actual accent, not
-     an approximation of it. */
-  color: var(--dv-purple);
-  font-weight: 800;
-  font-size: 1.2rem;
-  letter-spacing: 0.5px;
+  object-fit: contain;
 }
 
 .dv-logo-text {

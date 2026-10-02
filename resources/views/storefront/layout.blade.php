@@ -32,7 +32,7 @@
         <div class="dv-container dv-header-inner">
             <div class="dv-header-top">
                 <a href="{{ route('shop.home') }}" class="dv-logo">
-                    <span class="dv-logo-mark">DV</span>
+                    <img src="{{ asset('images/dv-logo-mark.png') }}" alt="DigVault" class="dv-logo-mark">
                     <span class="dv-logo-text">DigVault</span>
                 </a>
 
