@@ -1768,8 +1768,21 @@ class SyncProductToG2GJob implements ShouldQueue
         }
 
         $tokens = $this->tokenize(implode(' ', $parts));
+        $tokens = $this->expandGenericCategoryKeywords($tokens, $this->tokenize((string) $product->name));
 
-        return $this->expandGenericCategoryKeywords($tokens, $this->tokenize((string) $product->name));
+        // A Game Key's own vocabulary ("Game Keys", "Steam Key") shares no
+        // word with G2G's real taxonomy for these listings, which are
+        // catalogued under Gift Cards (confirmed against cached G2GProduct
+        // rows: "Gift Cards > <Title> PC - Steam > Global"). "key"/"keys" is
+        // deliberately excluded from GIFT_CARD_SIGNAL_KEYWORDS (see its own
+        // docblock -- a game activation key is not a gift card), so this is
+        // gated on store_category directly rather than reusing that
+        // name-keyword path, and applies to nothing else.
+        if ($product->store_category === StoreCategory::GAME_KEYS) {
+            $tokens = array_values(array_unique(array_merge($tokens, ['gift', 'cards'])));
+        }
+
+        return $tokens;
     }
 
     /**

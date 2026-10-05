@@ -869,19 +869,42 @@ class G2GCategoryDiscoveryTest extends TestCase
         return (new \ReflectionMethod($job, 'categorySignalTokens'))->invoke($job, $product);
     }
 
+    /** The same tokenOverlapScore() rankedCategoryCandidates() itself ranks by, for one category name against $product's own signal tokens. */
+    private function tokenOverlap(Product $product, string $categoryName): float
+    {
+        $job = new SyncProductToG2GJob($product);
+
+        $tokenize = new \ReflectionMethod($job, 'tokenize');
+        $overlap  = new \ReflectionMethod($job, 'tokenOverlapScore');
+
+        return $overlap->invoke($job, $this->signalTokens($product), $tokenize->invoke($job, $categoryName));
+    }
+
     /**
-     * The Street Fighter 6 defect: "key"/"keys" used to sit in
-     * GIFT_CARD_SIGNAL_KEYWORDS, so any product whose name said "Steam Key"
-     * (a game activation key, not a gift card) had "gift"/"cards" injected
-     * into its own token set and scored a false partial match against
-     * "Retail Gift Cards" -- 0.33 for this exact product, reproduced here.
-     * With "key" no longer a signal word, the token set carries no gift-card
-     * vocabulary at all, so a category that is only a gift card scores zero
-     * and is correctly never proposed as the "closest guess".
+     * "key"/"keys" was once a GIFT_CARD_SIGNAL_KEYWORDS word, so any product
+     * whose name said "Steam Key" injected "gift"/"cards" from its NAME --
+     * a false signal, since a game activation key is not a gift card by
+     * wording. That word was removed for exactly that reason, and this test
+     * used to assert no gift-card vocabulary was ever injected for a Game
+     * Key at all.
+     *
+     * That turned out to be the wrong fix for the live catalogue, not just
+     * the wrong fix for the name-keyword path: G2G's own cached products
+     * confirm real Steam/PC game keys are catalogued under "Gift Cards"
+     * taxonomy ("Gift Cards > <Title> PC - Steam > Global"), so a Game Key
+     * carrying NO gift-card signal at all couldn't find its real category
+     * either -- it fell back to whatever happened to share the literal word
+     * "game" (e.g. "Game Coaching"), a worse guess than Gift Cards.
+     *
+     * categorySignalTokens() now injects "gift"/"cards" for every Game Key
+     * unconditionally, gated on store_category rather than on the name
+     * ("key" is still never added back to GIFT_CARD_SIGNAL_KEYWORDS itself,
+     * so every other category's name-keyword path is unaffected).
      */
-    public function test_a_steam_key_product_is_not_classified_as_a_gift_card(): void
+    public function test_a_steam_key_product_carries_the_gift_card_signal_and_outranks_game_coaching(): void
     {
         G2GCategory::create(['category_id' => 'retail', 'service_id' => 'svc-1', 'category_name' => 'Retail Gift Cards']);
+        G2GCategory::create(['category_id' => 'coaching', 'service_id' => 'svc-2', 'category_name' => 'Game Coaching']);
 
         $product = $this->product(
             'Street Fighter 6: Year 2 Ultimate Pass (PC) - Steam Key - ROW',
@@ -891,12 +914,17 @@ class G2GCategoryDiscoveryTest extends TestCase
         );
 
         $tokens = $this->signalTokens($product);
-        $this->assertNotContains('gift', $tokens, 'a game activation key must never inject the gift-card vocabulary');
-        $this->assertNotContains('cards', $tokens);
+        $this->assertContains('gift', $tokens, 'a Game Key must carry the Gift Cards vocabulary -- that is its real G2G taxonomy');
+        $this->assertContains('cards', $tokens);
 
-        $resolved = $this->resolveCategory($product);
-        $this->assertSame(0.0, $resolved['score'], '"Retail Gift Cards" must score zero, not the old false 0.33');
-        $this->assertFalse($resolved['confident']);
+        $retail   = $this->tokenOverlap($product, 'Retail Gift Cards');
+        $coaching = $this->tokenOverlap($product, 'Game Coaching');
+
+        $this->assertGreaterThan(
+            $coaching,
+            $retail,
+            '"Retail Gift Cards" must now outrank "Game Coaching" -- the false guess the old, signal-less token set produced'
+        );
     }
 
     /**
@@ -945,6 +973,36 @@ class G2GCategoryDiscoveryTest extends TestCase
         $this->assertSame('synced', $mapping->status, $mapping->error ?? '');
         $this->assertSame('digitalpins', $mapping->g2g_category_id);
         $this->assertSame('sf6-digitalpins-live', $mapping->g2g_product_id);
+    }
+
+    /**
+     * The Game Key signal added to categorySignalTokens() is gated strictly
+     * on store_category === GAME_KEYS. A non-Game-Key product whose name
+     * carries none of the generic gift-card signal words must still get no
+     * "gift"/"cards" tokens at all -- proving the new branch cannot leak
+     * into any other category's resolution, including a "key"-named top-up
+     * or gift card product that isn't actually a Game Key.
+     */
+    public function test_a_non_game_key_product_never_gets_the_gift_card_signal_from_the_game_key_branch(): void
+    {
+        foreach (
+            [
+                ['SomeBrand 500 Diamonds Top Up', 'somebrand', 'top_up', 'top_up'],
+                ['SomeBrand 50 USD Gift Card', 'somebrand', 'giftcard', 'gift_cards'],
+                ['SomeBrand Premium Account', 'somebrand', 'account', 'other'],
+                ['SomeBrand Pro License Key', 'somebrand', 'software', 'software'],
+            ] as [$name, $brandSlug, $category, $storeCategory]
+        ) {
+            $product = $this->product($name, $brandSlug, $category, $storeCategory);
+
+            $tokens = $this->signalTokens($product);
+
+            $this->assertSame(
+                in_array('gift', $tokens, true) && in_array('cards', $tokens, true),
+                str_contains(strtolower($name), 'gift'),
+                "\"{$name}\" (store_category={$storeCategory}) must not gain the gift-card signal from the Game Key branch"
+            );
+        }
     }
 
     /**
