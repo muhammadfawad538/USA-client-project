@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Product;
+use App\Services\Catalog\StoreCategory;
 
 /**
  * Matches a local (supplier) product to a G2G catalog product.
@@ -127,6 +128,35 @@ class G2GProductMatcher
     {
         $local = $this->parseLocalProduct($product);
 
+        /*
+         * A Game Key's brand_slug is sometimes its publisher ("hello games"
+         * for "No Man's Sky"), which shares no words at all with G2G's own
+         * title-branded listings -- scoring against brand_slug alone
+         * rejected every candidate and sent the product to manual review
+         * regardless of how good the fetched candidate list was.
+         *
+         * But brand_slug is not always the publisher: some suppliers already
+         * populate it with the game's own (already concise) title, which
+         * brandSimilarity() matches better than the fuller product name
+         * (edition/volume words like "Year 2 Ultimate Pass" are deliberately
+         * never stripped by Product::normaliseTitle(), so the full title can
+         * score worse against a short G2G listing name than a clean
+         * brand_slug does). So neither source is substituted for the other --
+         * both are scored per candidate below, independently, and the better
+         * of the two wins. Reuses Product::normaliseTitle() as-is, the exact
+         * same normalisation identityFor() and tryCategoryCandidate() already
+         * rely on, rather than a second title parser.
+         */
+        $titleLocal = null;
+
+        if ($product->store_category === StoreCategory::GAME_KEYS) {
+            $titleBrand = Product::normaliseTitle($product->name, $product->platform, $product->region_code);
+
+            if ($titleBrand !== '' && $titleBrand !== $local['brand_raw']) {
+                $titleLocal = $this->parseLocalProduct($product, $titleBrand);
+            }
+        }
+
         if (empty($candidates)) {
             return $this->result(null, 0.0, 'G2G returned no candidate products to match against.', $local);
         }
@@ -141,6 +171,16 @@ class G2GProductMatcher
 
             $remote = $this->parseG2GProductName($name);
             $assessment = $this->score($local, $remote);
+
+            if ($titleLocal !== null) {
+                $titleAssessment = $this->score($titleLocal, $remote);
+
+                if (! $titleAssessment['rejected']
+                    && ($assessment['rejected'] || $titleAssessment['score'] > $assessment['score'])
+                ) {
+                    $assessment = $titleAssessment;
+                }
+            }
 
             if ($assessment['rejected']) {
                 continue;
@@ -326,7 +366,7 @@ class G2GProductMatcher
      * "Rewarble Luxon Pay Variable EUR" → rewarble luxon pay / null / EUR / null
      * "Free Fire 210 + 21 Diamonds", no region_code → free fire diamonds / 210 / null / GLOBAL
      */
-    public function parseLocalProduct(Product $product): array
+    public function parseLocalProduct(Product $product, ?string $brandOverride = null): array
     {
         $raw = (string) $product->name;
 
@@ -424,7 +464,9 @@ class G2GProductMatcher
         // but numbers behind (a name that is only a platform word plus a
         // denomination, e.g. "Steam 10 USD"), which keeps the platform word
         // rather than parsing to a numeric-only, meaningless brand.
-        if ($product->brand_slug) {
+        if ($brandOverride !== null && $brandOverride !== '') {
+            $brandSource = $brandOverride;
+        } elseif ($product->brand_slug) {
             $brandSource = $product->brand_slug;
         } else {
             $withoutPlatformWords = array_values(array_filter(
