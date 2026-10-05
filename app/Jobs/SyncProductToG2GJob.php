@@ -1674,7 +1674,15 @@ class SyncProductToG2GJob implements ShouldQueue
      */
     private function resolveG2GCategory(Product $product): array
     {
-        $tokens = $this->categorySignalTokens($product);
+        // baseCategorySignalTokens(), not categorySignalTokens() -- this
+        // diagnostic/confidence score must not be inflated by the Game-Key
+        // signal injected purely to steer rankedCategoryCandidates()'s own
+        // search order (see categorySignalTokens()'s own docblock). That
+        // injection is identical for every Game Key regardless of title, so
+        // letting it feed this score would always report the same category
+        // as the "closest guess" and could satisfy CATEGORY_CONFIDENT for
+        // reasons unrelated to this specific product.
+        $tokens = $this->baseCategorySignalTokens($product);
 
         if ($tokens === []) {
             return ['category' => null, 'score' => 0.0, 'confident' => false];
@@ -1789,6 +1797,46 @@ class SyncProductToG2GJob implements ShouldQueue
      */
     private function categorySignalTokens(Product $product): array
     {
+        $tokens = $this->baseCategorySignalTokens($product);
+
+        // A Game Key's own vocabulary ("Game Keys", "Steam Key") shares no
+        // word with G2G's real taxonomy for these listings, which are
+        // catalogued under Gift Cards (confirmed against cached G2GProduct
+        // rows: "Gift Cards > <Title> PC - Steam > Global"). "key"/"keys" is
+        // deliberately excluded from GIFT_CARD_SIGNAL_KEYWORDS (see its own
+        // docblock -- a game activation key is not a gift card), so this is
+        // gated on store_category directly rather than reusing that
+        // name-keyword path, and applies to nothing else.
+        //
+        // Used only for rankedCategoryCandidates()'s own search ordering --
+        // see resolveG2GCategory(), which calls baseCategorySignalTokens()
+        // directly rather than this method, specifically to keep this
+        // injection out of its diagnostic score. Every Game Key shares the
+        // exact same store_category/category text, so this token set is
+        // identical for every one of them regardless of the actual game --
+        // Retail Gift Cards would otherwise always score a constant 0.33
+        // there and be reported as a "closest guess" that isn't actually
+        // closer for this specific product at all, and could satisfy
+        // CATEGORY_CONFIDENT for some future category name without that
+        // meaning anything about the title in question.
+        if ($product->store_category === StoreCategory::GAME_KEYS) {
+            $tokens = array_values(array_unique(array_merge($tokens, ['gift', 'cards'])));
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * categorySignalTokens() before any Game-Key-specific injection -- the
+     * plain store_category label + category text + generic keyword
+     * expansion, identical to what every non-Game-Key product already got.
+     * Shared so resolveG2GCategory()'s diagnostic score and
+     * rankedCategoryCandidates()'s search ranking can each decide for
+     * themselves whether to add the Game Key signal on top, rather than one
+     * recomputing the other's result by subtraction.
+     */
+    private function baseCategorySignalTokens(Product $product): array
+    {
         $parts = [];
 
         $storeCategoryLabel = StoreCategory::all()[$product->store_category]['label'] ?? null;
@@ -1801,21 +1849,8 @@ class SyncProductToG2GJob implements ShouldQueue
         }
 
         $tokens = $this->tokenize(implode(' ', $parts));
-        $tokens = $this->expandGenericCategoryKeywords($tokens, $this->tokenize((string) $product->name));
 
-        // A Game Key's own vocabulary ("Game Keys", "Steam Key") shares no
-        // word with G2G's real taxonomy for these listings, which are
-        // catalogued under Gift Cards (confirmed against cached G2GProduct
-        // rows: "Gift Cards > <Title> PC - Steam > Global"). "key"/"keys" is
-        // deliberately excluded from GIFT_CARD_SIGNAL_KEYWORDS (see its own
-        // docblock -- a game activation key is not a gift card), so this is
-        // gated on store_category directly rather than reusing that
-        // name-keyword path, and applies to nothing else.
-        if ($product->store_category === StoreCategory::GAME_KEYS) {
-            $tokens = array_values(array_unique(array_merge($tokens, ['gift', 'cards'])));
-        }
-
-        return $tokens;
+        return $this->expandGenericCategoryKeywords($tokens, $this->tokenize((string) $product->name));
     }
 
     /**

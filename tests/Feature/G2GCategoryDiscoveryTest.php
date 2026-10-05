@@ -928,6 +928,56 @@ class G2GCategoryDiscoveryTest extends TestCase
     }
 
     /**
+     * categorySignalTokens()'s Game-Key gift/cards injection exists only to
+     * steer rankedCategoryCandidates()'s own search order (proven above).
+     * resolveG2GCategory() -- the single-shot diagnostic score behind the
+     * "closest guess was X at Y" message in CategoryUnresolvedException --
+     * must not be inflated by it: that injection is identical for every
+     * Game Key regardless of the actual title, so letting it feed this
+     * score would always report "Retail Gift Cards at 0.33" for every
+     * unresolved Game Key, a constant that isn't actually a closer guess
+     * for any specific one of them, and could satisfy CATEGORY_CONFIDENT
+     * for reasons unrelated to the product in question.
+     */
+    public function test_resolve_g2g_category_does_not_report_retail_gift_cards_from_the_game_key_ranking_signal_alone(): void
+    {
+        G2GCategory::create(['category_id' => 'retail', 'service_id' => 'svc-1', 'category_name' => 'Retail Gift Cards']);
+        G2GCategory::create(['category_id' => 'coaching', 'service_id' => 'svc-2', 'category_name' => 'Game Coaching']);
+
+        $product = $this->product(
+            '#Drive Rally (PC) - Steam Key - GLOBAL',
+            'drive-rally',
+            'Game Key',
+            'game_keys'
+        );
+
+        // The ranking signal itself is untouched -- categorySignalTokens()
+        // must still carry gift/cards, so rankedCategoryCandidates()'s own
+        // search order is unaffected by this change.
+        $tokens = $this->signalTokens($product);
+        $this->assertContains('gift', $tokens);
+        $this->assertContains('cards', $tokens);
+
+        // But resolveG2GCategory()'s own diagnostic score must not see that
+        // injection: without it, "Retail Gift Cards" scores zero (no shared
+        // token with 'game'/'keys'/'key'), the same as it always did before
+        // either Game Key fix existed.
+        $resolved = $this->resolveCategory($product);
+
+        $this->assertNotSame(
+            'Retail Gift Cards',
+            $resolved['category']?->category_name,
+            'the diagnostic "closest guess" must not be driven purely by the ranking-only gift/cards injection'
+        );
+        $this->assertNotEqualsWithDelta(
+            0.33,
+            $resolved['score'],
+            0.001,
+            'resolveG2GCategory() must not report the constant 0.33 score the injected tokens alone would produce'
+        );
+    }
+
+    /**
      * Removing the false signal must not remove the ability to find a real
      * category for a Game Key product -- it never lexically matches "Digital
      * Pins" either (zero word overlap, same as Free Fire/Mobile Legends
