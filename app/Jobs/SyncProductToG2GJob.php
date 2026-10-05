@@ -108,6 +108,25 @@ class SyncProductToG2GJob implements ShouldQueue
      */
     private const MAX_CATEGORY_ATTEMPTS = 8;
 
+    /**
+     * Minimum length the SHORTER of the two brand-comparison keys must have
+     * before containment alone is accepted as a match in tryCategoryCandidate()'s
+     * local brand lookup.
+     *
+     * Confirmed live for product #3818 ("7 Days to Die Steam Key GLOBAL"): the
+     * publisher lookup compared brand_slug "the fun pimps entertainment llc"
+     * against every cached G2GBrand in the service and accepted a brand named
+     * just "R" (brand_id lgc_game_19747), because "r" is a bare substring of
+     * "...ente-r-tainment...". That false match pre-empted the Game Key title
+     * fallback below from ever running -- the correct "7 Days to Die" brand
+     * (lgc_game_29006) was sitting in the very same cached list. Guards only
+     * against this degenerate 1-2 character case; every brand name actually
+     * used anywhere in this catalogue's own tests and cached data is 3+
+     * characters once reduced to its comparison key, so this does not affect
+     * any genuine match.
+     */
+    private const MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT = 3;
+
     protected Product $product;
 
     public int $tries = 3;
@@ -764,9 +783,7 @@ class SyncProductToG2GJob implements ShouldQueue
                     ->first(function ($brand) use ($matcher, $targetKey) {
                         $brandKey = $this->brandComparisonKey($matcher, (string) $brand->brand_name);
 
-                        return $brandKey !== '' && (
-                            str_contains($brandKey, $targetKey) || str_contains($targetKey, $brandKey)
-                        );
+                        return $this->brandKeysMatch($targetKey, $brandKey);
                     });
             }
         }
@@ -799,9 +816,7 @@ class SyncProductToG2GJob implements ShouldQueue
                     ->first(function ($brand) use ($matcher, $titleKey) {
                         $brandKey = $this->brandComparisonKey($matcher, (string) $brand->brand_name);
 
-                        return $brandKey !== '' && (
-                            str_contains($brandKey, $titleKey) || str_contains($titleKey, $brandKey)
-                        );
+                        return $this->brandKeysMatch($titleKey, $brandKey);
                     });
             }
         }
@@ -840,6 +855,26 @@ class SyncProductToG2GJob implements ShouldQueue
     private function brandComparisonKey(G2GProductMatcher $matcher, string $value): string
     {
         return preg_replace('/[^a-z0-9]/', '', strtolower($matcher->normalizeBrand($value))) ?? '';
+    }
+
+    /**
+     * Whether two brand-comparison keys are close enough to accept as the same
+     * brand -- containment either direction, but only once both sides clear
+     * MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT. Shared by the publisher lookup and
+     * the Game Key title fallback above, so a short-brand false positive is
+     * fixed in exactly one place for both.
+     */
+    private function brandKeysMatch(string $targetKey, string $brandKey): bool
+    {
+        if ($targetKey === '' || $brandKey === '') {
+            return false;
+        }
+
+        if (min(strlen($targetKey), strlen($brandKey)) < self::MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT) {
+            return false;
+        }
+
+        return str_contains($brandKey, $targetKey) || str_contains($targetKey, $brandKey);
     }
 
     /**
