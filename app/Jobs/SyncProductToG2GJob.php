@@ -78,6 +78,26 @@ class SyncProductToG2GJob implements ShouldQueue
     private const MAX_CATEGORY_ONLY_SEARCH_PAGES = 20;
 
     /**
+     * The category-alone budget for Game Keys specifically.
+     *
+     * G2G models each individual PC game title as its own distinct "brand"
+     * under the Gift Cards service (confirmed against this catalogue's own
+     * cached data: hundreds of "Gift Cards > <Title> PC - Steam > Global"
+     * rows, several already resolved to Retail Gift Cards by this job for
+     * other titles). That makes Retail Gift Cards/eGift Cards a flat bucket
+     * of what is effectively one brand per game -- a much larger population
+     * than the ordinary gift-card brands (Amazon, Razer, Steam Wallet, ...)
+     * MAX_CATEGORY_ONLY_SEARCH_PAGES was sized for. A title whose brand sits
+     * past G2G's own 1,000-brand-per-service listing cap can never be found
+     * this way regardless of page budget (confirmed live, separately), but a
+     * less common title that IS still within that cap can still sit past
+     * page 20 (2,000 items) of the category-alone listing -- tripled here,
+     * Game-Keys-only, so that case isn't truncated. Every other category
+     * keeps the original 20-page budget unchanged.
+     */
+    private const MAX_CATEGORY_ONLY_SEARCH_PAGES_GAME_KEYS = 60;
+
+    /**
      * How many distinct G2G categories resolveBrandAndCategory() will verify
      * against live candidates before giving up. Shared across every source of
      * candidates (brand history, lexical ranking, sibling expansion, and the
@@ -851,11 +871,24 @@ class SyncProductToG2GJob implements ShouldQueue
 
         if (empty($productList) && ! empty($categoryId)) {
             $productList = $this->searchG2GProductsPaginated(
-                $g2gService, $product, '', '', $categoryId, self::MAX_CATEGORY_ONLY_SEARCH_PAGES
+                $g2gService, $product, '', '', $categoryId, $this->categoryOnlySearchPageBudget($product)
             );
         }
 
         return $productList;
+    }
+
+    /**
+     * The category-alone tier's page budget for $product -- the higher,
+     * Game-Keys-only limit when it applies, the original budget for every
+     * other category/store_category. See MAX_CATEGORY_ONLY_SEARCH_PAGES_GAME_KEYS's
+     * own docblock for why Game Keys need more room here specifically.
+     */
+    private function categoryOnlySearchPageBudget(Product $product): int
+    {
+        return $product->store_category === StoreCategory::GAME_KEYS
+            ? self::MAX_CATEGORY_ONLY_SEARCH_PAGES_GAME_KEYS
+            : self::MAX_CATEGORY_ONLY_SEARCH_PAGES;
     }
 
     /**
@@ -1079,7 +1112,7 @@ class SyncProductToG2GJob implements ShouldQueue
 
         if (empty($productList) && ! empty($queryCategoryId)) {
             $productList = $this->searchG2GProductsPaginated(
-                $g2gService, $product, '', '', $queryCategoryId, self::MAX_CATEGORY_ONLY_SEARCH_PAGES
+                $g2gService, $product, '', '', $queryCategoryId, $this->categoryOnlySearchPageBudget($product)
             );
         }
 
