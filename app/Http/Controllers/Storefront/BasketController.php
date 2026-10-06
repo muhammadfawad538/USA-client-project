@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Storefront;
 
 use App\Http\Controllers\Controller;
+use App\Models\Bundle;
 use App\Services\Catalog\StoreCategory;
 use App\Services\Storefront\BasketService;
 use App\Services\Storefront\StorefrontPrice;
@@ -50,6 +51,15 @@ class BasketController extends Controller
 
         return $item === null
             ? back()->with('storefront_notice', 'That product cannot be added from where you are shopping.')
+            : redirect()->route('shop.basket')->with('storefront_notice', 'Added to your vault.');
+    }
+
+    public function addBundle(Bundle $bundle): RedirectResponse
+    {
+        $items = $this->basket->addBundle($bundle);
+
+        return $items === null
+            ? back()->with('storefront_notice', 'That bundle is no longer available.')
             : redirect()->route('shop.basket')->with('storefront_notice', 'Added to your vault.');
     }
 

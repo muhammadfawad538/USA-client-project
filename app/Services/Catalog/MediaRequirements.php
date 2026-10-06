@@ -20,12 +20,26 @@ use App\Models\Product;
  * This decides what is missing. It does not decide where the asset comes from — that
  * is press kits, official trailers and publisher data, with the remainder flagged for
  * the client to source. What this gives that work is a list.
+ *
+ * gapsFor() measures cover resolution over HTTP (see isLowResolution()), the same
+ * cost/timeout tradeoff ImageOrientation already accepts for orientation. Fine for a
+ * sync job, the audit command, or a single admin edit; running catalog:audit-media
+ * unscoped over the full catalogue now does one such request per product that already
+ * has a cover, so scope it with --category for anything but a full, patient pass.
  */
 final class MediaRequirements
 {
     public const READY   = 'ready';
     public const PARTIAL = 'partial';
     public const MISSING = 'missing';
+
+    /**
+     * Anything narrower or shorter than this reads as a thumbnail, not real
+     * cover art — flagged separately from a missing cover entirely, since a
+     * product with a small image can still go on sale today while it waits
+     * for a better one, the same "partial" reasoning as a missing trailer.
+     */
+    private const MIN_DIMENSION = 400;
 
     /** Where an asset came from, which decides whether it meets the brief. */
     public const SOURCE_SUPPLIER  = 'supplier';
@@ -65,8 +79,12 @@ final class MediaRequirements
         $required = self::forCategory($product->store_category);
         $gaps     = [];
 
-        if ($required['cover'] && blank($product->image_url)) {
-            $gaps[] = 'cover image';
+        if ($required['cover']) {
+            if (blank($product->image_url)) {
+                $gaps[] = 'cover image';
+            } elseif (self::isLowResolution($product->image_url)) {
+                $gaps[] = 'low-resolution cover';
+            }
         }
 
         if ($required['description'] && blank($product->description)) {
@@ -118,6 +136,23 @@ final class MediaRequirements
         ])->save();
 
         return $status;
+    }
+
+    /**
+     * Whether the cover at this URL measures under MIN_DIMENSION in either
+     * direction. Reuses ImageOrientation's own getimagesize()/timeout
+     * handling rather than duplicating it — same reasoning applies here:
+     * this measures over HTTP, so it only ever runs from sync jobs, the
+     * audit command, or an admin's one-off edit, never a storefront page
+     * render. A URL that can't be measured (dead link, slow CDN, timeout)
+     * is not flagged low-resolution — that is a broken-image problem, not a
+     * resolution one, and is not what this check is for.
+     */
+    private static function isLowResolution(string $url): bool
+    {
+        $size = ImageOrientation::dimensions($url);
+
+        return $size !== null && ($size[0] < self::MIN_DIMENSION || $size[1] < self::MIN_DIMENSION);
     }
 
     public static function label(string $status): string

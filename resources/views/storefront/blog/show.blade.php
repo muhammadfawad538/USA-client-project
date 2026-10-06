@@ -4,8 +4,8 @@
 
 @section('content')
     <section class="dv-container dv-section dv-narrow">
-        <nav class="dv-breadcrumb" aria-label="Breadcrumb">
-            <a href="{{ route('shop.blog') }}">Blog</a>
+        <nav class="dv-breadcrumb" aria-label="{{ __('Breadcrumb') }}">
+            <a href="{{ route('shop.blog') }}">{{ __('Blog') }}</a>
         </nav>
 
         <h1 class="dv-page-title">{{ $post->title }}</h1>

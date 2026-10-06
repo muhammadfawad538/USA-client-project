@@ -10,6 +10,7 @@ use App\Services\Suppliers\Data\SupplierBalance;
 use App\Services\Suppliers\Data\SupplierInvoice;
 use App\Services\Suppliers\Data\SupplierOrderResult;
 use App\Services\Suppliers\Data\SupplierProductData;
+use App\Services\Suppliers\NameFaceValueParser;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Http\Client\PendingRequest;
@@ -161,7 +162,16 @@ class KeybinConnector extends AbstractSupplierConnector
     {
         $type = strtolower((string) ($product['type'] ?? 'key'));
 
-        return in_array($type, ['key', 'giftcard', 'gift_card'], true);
+        /*
+         * Configurable rather than hardcoded, per config('services.keybin.
+         * allowed_product_types') — that setting existed already but was never
+         * actually read here, which meant it could be edited with no effect. The
+         * default keeps every type this connector has ever actually seen qualify
+         * ('key', 'giftcard', 'gift_card') plus the two the config previously
+         * declared alone ('cd_key', 'pin'), so widening the config cannot narrow
+         * what already imports.
+         */
+        return in_array($type, $this->config('allowed_product_types', ['key', 'giftcard', 'gift_card']), true);
     }
 
     /**
@@ -327,6 +337,21 @@ class KeybinConnector extends AbstractSupplierConnector
         $matcher = app(G2GProductMatcher::class);
         $name    = (string) ($item['name'] ?? '');
 
+        /*
+         * Keybin's API states no structured denomination at all -- read off
+         * the title text instead, and only when it unambiguously states one.
+         * Without this, every fixed-amount card of the same brand/region
+         * shares the literal 'VAR' identity slot Product::keyFor() falls
+         * back to for a null face value, merging genuinely different
+         * denominations onto one product row (confirmed live: Keybin's own
+         * "Steam Gift Card 50 USD" merged three offers costing 9.52 / 44.15
+         * / 47.10 EUR -- three different real cards). A title with no clear
+         * amount ("DOOM Steam Key GLOBAL") still parses to null, same as
+         * before -- nothing here is specific to Keybin's naming beyond
+         * reading the same title field it always sent.
+         */
+        $faceValue = NameFaceValueParser::parse($name);
+
         return new SupplierProductData(
             // The listing is what gets bought, so the listing id is the sku.
             supplierSku: (string) ($listing['id'] ?? ''),
@@ -339,8 +364,8 @@ class KeybinConnector extends AbstractSupplierConnector
             region: $this->region($item, $name),
             platform: (string) ($item['platform']['name'] ?? '') ?: $matcher->detectPlatform($name),
             brand: $matcher->normalizeBrand((string) ($item['publisher'] ?? $item['developer'] ?? '')),
-            faceValue: null,
-            faceValueCurrency: null,
+            faceValue: $faceValue['amount'],
+            faceValueCurrency: $faceValue['currency'],
             /*
              * Everything the storefront needs for a product page, from Keybin's own
              * spec (Open API 1.5.5, ProductWithListingDto). All of this was being

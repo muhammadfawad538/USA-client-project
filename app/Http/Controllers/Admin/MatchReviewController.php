@@ -3,14 +3,19 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceMatchReview;
 use App\Models\MarketplaceOrder;
 use App\Models\G2GProduct;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
+use App\Models\SupplierProductOffer;
+use App\Services\Suppliers\SupplierRegistry;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\View\View;
 
 /**
@@ -30,11 +35,36 @@ class MatchReviewController extends Controller
         $status      = $request->query('status', MarketplaceMatchReview::STATUS_PENDING);
         $marketplace = $request->query('marketplace', MarketplaceOrder::MARKETPLACE_G2G);
 
+        // Free text against the two fields an operator actually thinks in: the
+        // product's own name, and the brand the matcher parsed out of it.
+        $search = trim((string) $request->query('q', ''));
+
+        // Exact-match dropdowns rather than more LIKE search: both are small,
+        // already-parsed values, so a picklist is faster to use than typing.
+        $brand  = trim((string) $request->query('brand', ''));
+        $region = trim((string) $request->query('region', ''));
+
+        // A review has no supplier column of its own -- a supplier is a fact about
+        // the product it's reviewing, read off supplier_product_offers. Filtering
+        // this way needs no supplier-specific code at all: any connector already
+        // registered in SupplierRegistry (see supplierFilterOptions() below) works
+        // here automatically the moment it has an offer on a reviewed product.
+        $supplier = trim((string) $request->query('supplier', ''));
+
         $reviews = MarketplaceMatchReview::with('product')
-            ->forMarketplace($marketplace)
+            ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
             ->when($status !== 'all', fn ($q) => $q->where('status', $status))
-            ->orderByDesc('best_score')
-            ->orderBy('product_name')
+            ->when($search !== '', fn ($q) => $q->where(fn ($sub) => $sub
+                ->where('product_name', 'like', '%'.$search.'%')
+                ->orWhere('parsed_brand', 'like', '%'.$search.'%')))
+            ->when($brand !== '', fn ($q) => $q->where('parsed_brand', $brand))
+            ->when($region !== '', fn ($q) => $q->where('parsed_region', $region))
+            ->when($supplier !== '', fn ($q) => $q->whereHas(
+                'product.supplierOffers',
+                fn ($sub) => $sub->where('supplier_key', $supplier)
+            ))
+            ->when($marketplace !== 'all', fn ($q) => $q->forActiveProduct($marketplace))
+            ->orderByDesc('created_at')
             ->paginate(25)
             ->withQueryString();
 
@@ -42,15 +72,80 @@ class MatchReviewController extends Controller
             'reviews'        => $reviews,
             'status'         => $status,
             'marketplace'    => $marketplace,
-            'marketplaces'   => ['g2g' => 'G2G', 'g2a' => 'G2A', 'eneba' => 'Eneba'],
-            'pendingCount'   => MarketplaceMatchReview::forMarketplace($marketplace)->where('status', MarketplaceMatchReview::STATUS_PENDING)->count(),
-            'resolvedCount'  => MarketplaceMatchReview::forMarketplace($marketplace)->where('status', MarketplaceMatchReview::STATUS_RESOLVED)->count(),
-            'overrideCount'  => MarketplaceProductOverride::forMarketplace($marketplace)->count(),
+            'marketplaces'   => ['all' => 'All marketplaces', 'g2g' => 'G2G', 'g2a' => 'G2A'],
+            'search'         => $search,
+            'brand'          => $brand,
+            'region'         => $region,
+            'supplier'       => $supplier,
+            'suppliers'      => $this->supplierFilterOptions($marketplace),
+            'brands'         => MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->whereNotNull('parsed_brand')->where('parsed_brand', '!=', '')
+                ->select('parsed_brand')->distinct()->orderBy('parsed_brand')->pluck('parsed_brand'),
+            'regions'        => MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->whereNotNull('parsed_region')->where('parsed_region', '!=', '')
+                ->select('parsed_region')->distinct()->orderBy('parsed_region')->pluck('parsed_region'),
+            'pendingCount'   => MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->where('status', MarketplaceMatchReview::STATUS_PENDING)
+                ->when($marketplace !== 'all', fn ($q) => $q->forActiveProduct($marketplace))
+                ->count(),
+            'resolvedCount'  => MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->where('status', MarketplaceMatchReview::STATUS_RESOLVED)
+                ->when($marketplace !== 'all', fn ($q) => $q->forActiveProduct($marketplace))
+                ->count(),
+            'overrideCount'  => MarketplaceProductOverride::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->count(),
+        ]);
+    }
+
+    /**
+     * Supplier dropdown options: every supplier_key that actually backs a
+     * currently-reviewed product, scoped the same way the brand/region
+     * dropdowns above are.
+     *
+     * Reads directly off supplier_product_offers rather than a hardcoded list, so
+     * a supplier added later (a new SupplierConnector, per SupplierRegistry's own
+     * docblock: "adding an integration is a matter of registering it here and
+     * nothing downstream changes") appears in this filter the moment it has an
+     * offer on a reviewed product -- nothing here needs to change for that.
+     *
+     * @return Collection<string, string> supplier_key => display name
+     */
+    private function supplierFilterOptions(string $marketplace): Collection
+    {
+        $registry = app(SupplierRegistry::class);
+
+        $keys = SupplierProductOffer::query()
+            ->whereIn('product_id', MarketplaceMatchReview::query()
+                ->when($marketplace !== 'all', fn ($q) => $q->forMarketplace($marketplace))
+                ->select('product_id'))
+            ->select('supplier_key')
+            ->distinct()
+            ->orderBy('supplier_key')
+            ->pluck('supplier_key');
+
+        // A registered connector's own displayName() is reused rather than a
+        // second, hand-maintained label list -- see SupplierRegistry. A key found
+        // in the data but not (or no longer) registered still shows, just without
+        // a curated label, so a stale supplier_key never hides a review from this
+        // filter.
+        return $keys->mapWithKeys(fn (string $key) => [
+            $key => $registry->has($key) ? $registry->get($key)->displayName() : ucfirst($key),
         ]);
     }
 
     /**
      * Candidate G2G products for the picker, filtered by an optional search term.
+     *
+     * Local only, deliberately -- the catalogue sync (ProcessG2GProductsSync, both
+     * its per-brand and per-category discovery paths) is what keeps this table
+     * populated, including brands past G2G's per-service brand-listing cap. A live
+     * API call from here would make manual mapping depend on G2G's live response
+     * time and rate limit on every keystroke, for data the sync should already have.
      */
     public function candidates(Request $request): JsonResponse
     {
@@ -95,16 +190,31 @@ class MatchReviewController extends Controller
             'note'             => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $marketplace = $validated['marketplace'] ?? MarketplaceOrder::MARKETPLACE_G2G;
-        $product     = Product::find($validated['product_id']);
+        $marketplace  = $validated['marketplace'] ?? MarketplaceOrder::MARKETPLACE_G2G;
+        $product      = Product::find($validated['product_id']);
+        $g2gProductId = null;
+
+        // Accepted here whether it came from the search picker (already a bare id)
+        // or was pasted by hand -- a raw id/slug passes through unchanged, a G2G
+        // product URL is parsed down to the id it points at.
+        if (! empty($validated['g2g_product_id'])) {
+            $g2gProductId = $this->extractG2GProductId($validated['g2g_product_id']);
+
+            if ($g2gProductId === null || ! preg_match('/^[A-Za-z0-9_-]{1,191}$/', $g2gProductId)) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Could not find a valid G2G product ID in that value. Paste the exact product ID, or a G2G product URL that contains it.',
+                ], 422);
+            }
+        }
 
         $override = MarketplaceProductOverride::updateOrCreate(
             ['marketplace' => $marketplace, 'product_id' => $validated['product_id']],
             [
-                'g2g_product_id'        => $validated['g2g_product_id'] ?? null,
+                'g2g_product_id'        => $g2gProductId,
                 'g2g_product_name'      => $validated['g2g_product_name'] ?? null,
                 'search_term'           => $validated['search_term'] ?? null,
-                'match_method'          => empty($validated['g2g_product_id'])
+                'match_method'          => $g2gProductId === null
                     ? MarketplaceProductOverride::METHOD_SEARCH
                     : MarketplaceProductOverride::METHOD_PRODUCT_ID,
                 'locked_category'       => $validated['locked_category'] ?? null,
@@ -123,6 +233,18 @@ class MatchReviewController extends Controller
             ->where('product_id', $validated['product_id'])
             ->update(['status' => MarketplaceMatchReview::STATUS_RESOLVED]);
 
+        // Publish the mapping immediately rather than leaving it for the next
+        // scheduled drift check, which could be hours away. Locked briefly per
+        // product so saving the same mapping twice in quick succession (a double
+        // click, a resubmit) queues one sync, not two.
+        if ($marketplace === MarketplaceOrder::MARKETPLACE_G2G && $product !== null) {
+            $lock = Cache::lock('g2g-sync-dispatch:'.$product->id, 10);
+
+            if ($lock->get()) {
+                SyncProductToG2GJob::dispatch($product);
+            }
+        }
+
         return response()->json([
             'status'  => true,
             'message' => sprintf(
@@ -131,6 +253,91 @@ class MatchReviewController extends Controller
                 $override->g2g_product_name ?: $override->g2g_product_id
             ),
         ]);
+    }
+
+    /**
+     * Path segments that are part of G2G's site structure, never a product id.
+     *
+     * "group" is what sent product 2910's mapping to G2G as a product id and got
+     * "offer_attributes is required" back -- .../offer/group?... is a grouped-offer
+     * view, not a product page, and the trailing segment is UI, not an identifier.
+     */
+    private const GENERIC_URL_SEGMENTS = [
+        'offer', 'offers', 'group', 'groups', 'product', 'products',
+        'category', 'categories', 'item', 'items', 'detail', 'details',
+        'view', 'listing', 'listings', 'store', 'shop', 'search', 'browse',
+    ];
+
+    /**
+     * The G2G product id out of whatever an operator pasted.
+     *
+     * A bare id or slug -- what the search picker sends, and what an operator might
+     * type from memory -- never contains "/" or "?", so it passes straight through.
+     * Anything that does is treated as a URL copied from G2G's own site: the id is
+     * read from a product_id-style query parameter when there is one, since that's
+     * unambiguous. Failing that, the last path segment is tried, but only if it
+     * actually looks like a product id rather than a page of G2G's own site -- a
+     * bare word with no separator, or one on the stoplist above, is refused rather
+     * than guessed at.
+     */
+    private function extractG2GProductId(string $raw): ?string
+    {
+        $raw = trim($raw);
+
+        if ($raw === '') {
+            return null;
+        }
+
+        if (! preg_match('#[/?]#', $raw)) {
+            return $raw;
+        }
+
+        $url   = preg_match('#^https?://#i', $raw) ? $raw : 'https://'.ltrim($raw, '/');
+        $parts = parse_url($url);
+
+        if ($parts === false) {
+            return null;
+        }
+
+        if (! empty($parts['query'])) {
+            parse_str($parts['query'], $query);
+
+            foreach (['product_id', 'productId', 'pid'] as $key) {
+                if (! empty($query[$key])) {
+                    return trim((string) $query[$key]);
+                }
+            }
+        }
+
+        $segments = array_values(array_filter(explode('/', trim($parts['path'] ?? '', '/')), fn ($s) => $s !== ''));
+
+        if ($segments === []) {
+            return null;
+        }
+
+        $candidate = end($segments);
+
+        return $this->looksLikeG2GProductId($candidate) ? $candidate : null;
+    }
+
+    /**
+     * Whether a path segment plausibly names a G2G product, rather than a page of
+     * G2G's own site. Every real id seen so far is either a UUID or a slug built
+     * from more than one word -- "nflx-eur-25-eu", "lgc_game_25055" -- so a single
+     * bare word is treated as navigation, not an identifier.
+     */
+    private function looksLikeG2GProductId(string $segment): bool
+    {
+        if (in_array(strtolower($segment), self::GENERIC_URL_SEGMENTS, true)) {
+            return false;
+        }
+
+        $isUuid = (bool) preg_match(
+            '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i',
+            $segment
+        );
+
+        return $isUuid || preg_match('/[-_]/', $segment) === 1;
     }
 
     /**

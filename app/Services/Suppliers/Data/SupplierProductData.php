@@ -32,6 +32,17 @@ class SupplierProductData
         public readonly ?float $faceValue = null,
         public readonly ?string $faceValueCurrency = null,
         /**
+         * A card sold as a range rather than one fixed amount — "€25 to €89.99,
+         * buyer's choice" — Reloadly's `RANGE` denomination type being the first
+         * source of these. `faceValue` above still carries the floor (what a plain
+         * fixed-value card would show), so a connector that never sets these three
+         * behaves exactly as before; these only add the ceiling and the flag saying
+         * there is one.
+         */
+        public readonly ?float $faceValueMin = null,
+        public readonly ?float $faceValueMax = null,
+        public readonly bool $isSelectableValue = false,
+        /**
          * Media and copy for the storefront.
          *
          * Optional because the suppliers differ: Keybin sends covers, screenshots, a

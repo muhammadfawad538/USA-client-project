@@ -22,6 +22,13 @@ class ProcessG2GServicesSync implements ShouldQueue
 
     public $backoff = 15;
 
+    public function __construct()
+    {
+        // Bulk catalogue metadata, kept off the priority queue so it never makes
+        // a manual single-product push (g2g-priority) wait behind it.
+        $this->onQueue('g2g-bulk');
+    }
+
     /**
      * Execute the job.
      */

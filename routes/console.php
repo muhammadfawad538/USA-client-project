@@ -109,6 +109,32 @@ Schedule::command('loyalty:expire')
     ->withoutOverlapping()
     ->runInBackground();
 
+// Subscription billing-period rollover and monthly store credit, daily. A period
+// that has ended must roll forward before the next monthly credit is granted —
+// doing both in one job keeps a credit from being issued against a stale period.
+Schedule::command('subscriptions:issue-credits')
+    ->dailyAt('02:30')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Bookkeeping only -- a cancelled subscription whose period has actually run out
+// becomes "expired" so reporting isn't full of long-over "cancelled" rows. Stops
+// nothing on its own: cancel() already stops every perk the moment it runs, well
+// before this ever sees the row. Offset a few minutes clear of the credit rollover
+// above so the two never raced over the same table.
+Schedule::command('subscriptions:expire-lapsed-cancellations')
+    ->dailyAt('02:35')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Subscription store credit expiry, daily. Same reasoning as DV Gold above: a
+// balance that still counts credit nobody can spend sends a customer to checkout
+// expecting money that is not there.
+Schedule::command('store-credit:expire')
+    ->dailyAt('02:40')
+    ->withoutOverlapping()
+    ->runInBackground();
+
 // Housekeeping. Sync entries accumulate continuously, so they are trimmed nightly
 // at a quiet hour. Failures are kept for ninety days because they are what anyone
 // actually goes back for; successes for fourteen.
@@ -116,6 +142,35 @@ Schedule::command('sync-logs:prune')
     ->dailyAt('03:40')
     ->withoutOverlapping()
     ->runInBackground();
+
+// G2G catalogue sync, daily. Brands first so g2g_brands is fresh before the
+// product walk reads it, an hour clear of every other schedule above.
+Schedule::command('g2g:sync-brands')
+    ->dailyAt('02:00')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Category discovery, not brand-based: reaches brands past G2G's 1,000-brand
+// listing cap that a brand-based run can never dispatch a job for at all.
+Schedule::command('g2g:sync-products --discover-by-category')
+    ->dailyAt('03:00')
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Brand-based, scoped to brands our own catalogue actually sells (--only-mapped)
+// rather than the full G2G brand list: the bare command would dispatch one job
+// per G2G brand regardless of whether we carry it at all -- 6,450 jobs against
+// this catalogue's own snapshot, most of them for brands nobody here sells.
+// --only-mapped cuts that to what DigVault's own products need (roughly a
+// thousand), which is what fills in a brand's products the first time for a
+// service that has no real category at all to be reached by discovery above
+// (Apple's case, confirmed) -- discovery and this command are complementary,
+// neither replaces the other. An hour clear of the category-discovery run.
+Schedule::command('g2g:sync-products --only-mapped')
+    ->dailyAt('04:00')
+    ->withoutOverlapping()
+    ->runInBackground()
+    ->appendOutputTo(storage_path('logs/g2g-sync-products-mapped.log'));
 
 /*
 | Still to add:

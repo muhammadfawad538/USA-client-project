@@ -15,7 +15,7 @@
     @php($seconds = max(3, (int) config('storefront.banner.seconds_per_slide', 8)))
 
     <section class="dv-banner"
-        aria-label="{{ $bannerLabel ?? 'Featured' }}"
+        aria-label="{{ $bannerLabel ?? __('Featured') }}"
         @if ($banners->count() > 1) data-rotate="{{ $seconds * 1000 }}" @endif>
 
         @foreach ($banners as $index => $banner)
@@ -36,7 +36,7 @@
 
                     @if ($banner->link_url)
                         <a class="dv-banner-cta" href="{{ $banner->link_url }}">
-                            {{ $banner->link_label ?: 'Take a look' }}
+                            {{ $banner->link_label ?: __('Take a look') }}
                         </a>
                     @endif
                 </div>
@@ -46,12 +46,12 @@
         @if ($banners->count() > 1)
             {{-- Real buttons, so it can be driven from a keyboard rather than only
                  watched. --}}
-            <div class="dv-banner-dots" role="tablist" aria-label="Choose a slide">
+            <div class="dv-banner-dots" role="tablist" aria-label="{{ __('Choose a slide') }}">
                 @foreach ($banners as $index => $banner)
                     <button type="button" role="tab" class="dv-banner-dot {{ $index === 0 ? 'is-on' : '' }}"
                         data-slide="{{ $index }}"
                         aria-selected="{{ $index === 0 ? 'true' : 'false' }}"
-                        aria-label="Slide {{ $index + 1 }}"></button>
+                        aria-label="{{ __('Slide :number', ['number' => $index + 1]) }}"></button>
                 @endforeach
             </div>
         @endif

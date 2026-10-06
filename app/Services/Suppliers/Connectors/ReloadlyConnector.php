@@ -379,6 +379,19 @@ class ReloadlyConnector extends AbstractSupplierConnector
             ? (float) $recipientDenominations[0]
             : ($item['minRecipientDenomination'] !== null ? (float) $item['minRecipientDenomination'] : null);
 
+        /*
+         * A RANGE card is not one price, it is a choice between two — "€25 to
+         * €89.99" — and collapsing it to the floor above loses the ceiling
+         * entirely. `faceValue` still carries that floor, so nothing that reads it
+         * changes; these three add the rest of the range back for anything that
+         * wants to show or sell it as one.
+         */
+        $isRange     = strtoupper((string) ($item['denominationType'] ?? '')) === 'RANGE';
+        $faceValueMin = $isRange ? $faceValue : null;
+        $faceValueMax = $isRange && $item['maxRecipientDenomination'] !== null
+            ? (float) $item['maxRecipientDenomination']
+            : null;
+
         // The reseller discount comes off what we pay; the sender fee goes on top.
         $discountPercent = (float) ($item['discountPercentage'] ?? 0);
         $senderFee       = (float) ($item['senderFee'] ?? 0);
@@ -394,12 +407,18 @@ class ReloadlyConnector extends AbstractSupplierConnector
             currency: strtoupper((string) ($item['senderCurrencyCode'] ?? '')) ?: null,
             inStock: true,
             stockQuantity: null,
-            productType: 'Gift Card',
+            // Reloadly's own content category ("Entertainment", "Gaming", ...) rather
+            // than a flat "Gift Card" for every product — real signal for classify()
+            // and for whatever a product actually is, not a placeholder.
+            productType: $this->text($item['category']['name'] ?? null) ?? 'Gift Card',
             region: $region,
             platform: $matcher->detectPlatform($name),
             brand: $matcher->normalizeBrand($brand),
             faceValue: $faceValue,
             faceValueCurrency: strtoupper((string) ($item['recipientCurrencyCode'] ?? '')) ?: null,
+            faceValueMin: $faceValueMin,
+            faceValueMax: $faceValueMax,
+            isSelectableValue: $isRange,
             /*
              * Reloadly sends card artwork on the product and a logo on the brand.
              * The card images are the useful ones for a shop page; the brand logo is
@@ -407,8 +426,24 @@ class ReloadlyConnector extends AbstractSupplierConnector
              */
             imageUrl: $this->firstImage($item),
             gallery: $this->images($item),
+            /*
+             * The supplier's own redemption steps, per product — "Go to
+             * netflix.com/code and enter the code", and so on. `verbose` carries the
+             * full text including terms; `concise` is a shorter fallback for the rare
+             * item that only sends one. Reloadly never sent a description before this,
+             * so the storefront's "About this product" and "How to redeem" sections had
+             * nothing of its own to show for every Reloadly product in the catalogue.
+             */
+            description: $this->text($item['redeemInstruction']['verbose'] ?? $item['redeemInstruction']['concise'] ?? null),
             raw: $item,
         );
+    }
+
+    private function text($value): ?string
+    {
+        $value = trim((string) ($value ?? ''));
+
+        return $value === '' ? null : $value;
     }
 
     /** The card artwork, then the brand logo as a fallback. */

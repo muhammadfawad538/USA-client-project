@@ -61,6 +61,7 @@ class Product extends Model
         'is_variable_product',
         'in_scope',
         'image_url',
+        'card_image_url',
         'gallery',
         'video_url',
         'description',
@@ -76,6 +77,7 @@ class Product extends Model
         'store_category',
         'storefront_visibility',
         'storefront_note',
+        'tags',
         'is_g2g',
         'g2g_product_id'
     ];
@@ -93,6 +95,7 @@ class Product extends Model
         'is_variable_product' => 'boolean',
         'in_scope' => 'boolean',
         'gallery' => 'array',
+        'tags' => 'array',
         'is_preorder' => 'boolean',
         'release_date' => 'date',
         'media_flagged_at' => 'datetime',
@@ -326,6 +329,172 @@ class Product extends Model
             $faceValue !== null ? number_format($faceValue, 2, '.', '') : 'VAR',
             $faceValueCurrency ? strtoupper($faceValueCurrency) : 'ANY',
         ]);
+    }
+
+    /**
+     * The name shown to a shopper, with its denomination appended when the
+     * supplier's own title left it out.
+     *
+     * Some suppliers send a bare brand name ("Roblox") with the amount only in
+     * the structured face-value columns, never in the title text a shopper
+     * actually reads. Rather than guess at a supplier's phrasing, this only adds
+     * what is missing: a title that already states the amount is returned
+     * exactly as supplied.
+     */
+    public function displayName(): string
+    {
+        return self::withDenomination($this->name, $this->face_value_amount, $this->face_value_currency);
+    }
+
+    public static function withDenomination(?string $name, string|float|null $faceValue, ?string $faceValueCurrency): string
+    {
+        $name = trim((string) $name);
+
+        if ($name === '' || $faceValue === null || (float) $faceValue <= 0) {
+            return $name;
+        }
+
+        $amount = (float) $faceValue;
+
+        // Whatever form a supplier wrote the amount in, "10", "10.00" or "15.5":
+        // any of them already states the denomination, so nothing is added.
+        $candidates = array_unique(array_filter([
+            number_format($amount, 2, '.', ''),
+            rtrim(rtrim(number_format($amount, 2, '.', ''), '0'), '.'),
+            number_format($amount, 0, '.', ''),
+        ]));
+
+        foreach ($candidates as $candidate) {
+            if (preg_match('/\b'.preg_quote($candidate, '/').'\b/', $name)) {
+                return $name;
+            }
+        }
+
+        $amountText = rtrim(rtrim(number_format($amount, 2, '.', ''), '0'), '.');
+        $currency   = $faceValueCurrency ? strtoupper(trim($faceValueCurrency)) : null;
+
+        return $currency ? $name.' - '.$amountText.' '.$currency : $name.' - '.$amountText;
+    }
+
+    /**
+     * The trailer as an embeddable player URL, or null when it isn't one.
+     *
+     * Suppliers send `video_url` as a page link — "youtube.com/watch?v=...",
+     * "youtu.be/..." — which is not a URL a browser can put in an <iframe>.
+     * Recognised YouTube and Vimeo links are rewritten to their embed form;
+     * youtube-nocookie.com specifically, so a product page does not set a
+     * YouTube tracking cookie before anyone has chosen to press play. Anything
+     * else is null rather than shown as a raw link out of the page.
+     */
+    public function embeddableVideoUrl(): ?string
+    {
+        $url = trim((string) $this->video_url);
+
+        if ($url === '') {
+            return null;
+        }
+
+        if (preg_match('/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([\w-]{6,})/i', $url, $m)) {
+            return 'https://www.youtube-nocookie.com/embed/'.$m[1];
+        }
+
+        if (preg_match('/vimeo\.com\/(?:video\/)?(\d+)/i', $url, $m)) {
+            return 'https://player.vimeo.com/video/'.$m[1];
+        }
+
+        return null;
+    }
+
+    /**
+     * "How to redeem" steps for this product, since suppliers almost never send
+     * their own activation instructions in structured form (some bury a version
+     * inside the free-text description, most send nothing at all).
+     *
+     * Matched on keywords across platform, brand and name rather than an exact
+     * platform list, so "Xbox Live" and "XBOX" both land on the same steps.
+     * Falls back to generic digital-code instructions when nothing matches,
+     * so the section always has something useful to show.
+     *
+     * @return array<int, string>
+     */
+    public function redemptionInstructions(): array
+    {
+        $haystack = strtolower($this->platform.' '.$this->brand_name.' '.$this->name);
+
+        return match (true) {
+            str_contains($haystack, 'steam') => [
+                'Log into your Steam account and open the Steam client or steamcommunity.com.',
+                'Click your account name in the top right corner, then select "Account details".',
+                'Choose "Redeem a Steam Gift Card or Wallet Code".',
+                'Enter the code exactly as provided and confirm.',
+                'The balance or game is added to your account immediately.',
+            ],
+            str_contains($haystack, 'psn') || str_contains($haystack, 'playstation') => [
+                'Sign in to your PlayStation Network account on your console or at playstation.com.',
+                'Go to the PlayStation Store, then select "Redeem Codes" from the menu.',
+                'Enter the 12-character code exactly as shown.',
+                'Confirm the redemption to add the funds or content to your account.',
+            ],
+            str_contains($haystack, 'xbox') => [
+                'Sign in to your Microsoft account on your Xbox console, Windows PC, or at redeem.microsoft.com.',
+                'Select "Use a code" on console, or enter the code directly at redeem.microsoft.com.',
+                'Enter the 25-character code exactly as provided.',
+                'Confirm to add the balance or content to your account.',
+            ],
+            str_contains($haystack, 'google play') => [
+                'Open the Google Play Store app, or visit play.google.com/redeem.',
+                'Tap the menu and select "Redeem code" (or go straight to play.google.com/redeem).',
+                'Enter the code exactly as provided.',
+                'The balance is added to your Google Play account instantly.',
+            ],
+            str_contains($haystack, 'apple') || str_contains($haystack, 'itunes') => [
+                'Open the App Store on your Apple device, or visit apps.apple.com/redeem.',
+                'Tap your profile icon and select "Redeem Gift Card or Code".',
+                'Enter the code exactly as provided, or use your camera to scan it.',
+                'The balance is added to your Apple Account instantly.',
+            ],
+            str_contains($haystack, 'nintendo') => [
+                'On your Nintendo Switch, open the Nintendo eShop.',
+                'Select your user icon, then choose "Redeem Code".',
+                'Enter the 16-character download code exactly as provided.',
+                'Confirm to add the balance or content to your account.',
+            ],
+            str_contains($haystack, 'battle.net') => [
+                'Log into your Battle.net account or the Battle.net desktop app.',
+                'Go to Shop, then select "Redeem Code".',
+                'Enter the code exactly as provided and confirm.',
+            ],
+            str_contains($haystack, 'origin') || str_contains($haystack, 'electronic arts') => [
+                'Log into the EA app (or Origin) with your EA Account.',
+                'Open "Redeem Product Code" from the account menu.',
+                'Enter the code exactly as provided and confirm.',
+            ],
+            str_contains($haystack, 'microsoft store') || str_contains($haystack, 'microsoft 365') || str_contains($haystack, 'office 365') => [
+                'Sign in with your Microsoft account at redeem.microsoft.com or through the Microsoft Store app.',
+                'Enter the code exactly as provided.',
+                'Confirm to activate the subscription or add the balance to your account.',
+            ],
+            default => [
+                'Locate the code included with your order confirmation.',
+                'Sign in to the account or platform this product is for.',
+                'Find the "Redeem Code" or "Activate" option, usually under account or wallet settings.',
+                'Enter the code exactly as provided, without spaces before or after it.',
+                'The balance or content is applied to your account immediately.',
+            ],
+        };
+    }
+
+    /**
+     * The thumbnail for a grid/card, not the product page hero.
+     *
+     * `card_image_url` is only ever set by the supplier sync jobs (see
+     * ImageOrientation) when a landscape alternative to image_url was found
+     * in the product's gallery. Most products have none, so this falls back
+     * to the plain image_url — same image the product page hero uses.
+     */
+    public function getCardImageUrlAttribute(): ?string
+    {
+        return $this->attributes['card_image_url'] ?? $this->attributes['image_url'] ?? null;
     }
 
     public function brand(): BelongsTo

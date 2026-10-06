@@ -1,37 +1,37 @@
 @extends('storefront.layout')
-@section('title', 'Search — DigVault')
+@section('title', __('Search — DigVault'))
 
 @section('content')
     <section class="dv-container dv-section">
         <h1 class="dv-page-title">
             @if ($term !== '')
-                Results for "{{ $term }}"
+                {{ __('Results for ":term"', ['term' => $term]) }}
             @else
-                Search
+                {{ __('Search') }}
             @endif
         </h1>
 
         @if ($term === '')
             @include('storefront.partials.nothing-found', [
-                'title' => 'Search the vault',
-                'body'  => 'Type a game, a brand or a platform into the box above and we will look through everything we carry.',
+                'title' => __('Search the vault'),
+                'body'  => __('Type a game, a brand or a platform into the box above and we will look through everything we carry.'),
             ])
         @elseif ($products->isEmpty())
             @include('storefront.partials.nothing-found', [
-                'title' => 'Nothing matched that',
+                'title' => __('Nothing matched that'),
                 'body'  => $activeRegion
-                    ? 'We could not find "'.$term.'" in the vault. Try fewer words, or a different spelling.'
-                    : 'We could not find "'.$term.'". Some products only appear once you have chosen your country above.',
+                    ? __('We could not find ":term" in the vault. Try fewer words, or a different spelling.', ['term' => $term])
+                    : __('We could not find ":term". Some products only appear once you have chosen your country above.', ['term' => $term]),
             ])
         @elseif ($products->isEmpty())
             <p class="dv-empty">
-                Nothing matched "{{ $term }}".
+                {{ __('Nothing matched ":term".', ['term' => $term]) }}
                 @unless ($activeRegion)
-                    Some products only appear once you have chosen your country above.
+                    {{ __('Some products only appear once you have chosen your country above.') }}
                 @endunless
             </p>
         @else
-            <p class="dv-result-count">{{ number_format($products->total()) }} products</p>
+            <p class="dv-result-count">{{ trans_choice(':count product|:count products', $products->total(), ['count' => number_format($products->total())]) }}</p>
 
             <div class="dv-product-grid">
                 @foreach ($products as $product)

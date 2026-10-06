@@ -23,6 +23,31 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Storefront languages
+    |--------------------------------------------------------------------------
+    |
+    | The popular-languages list for the header language selector. Keyed by the
+    | locale code used for both the session value and the translation file in
+    | lang/{code}.json. 'native' is what that language calls itself, which is
+    | what a shopper who does not read English is looking for in the list.
+    |
+    */
+
+    'locales' => [
+        'en' => ['label' => 'English', 'native' => 'English', 'rtl' => false],
+        'es' => ['label' => 'Spanish', 'native' => 'Español', 'rtl' => false],
+        'fr' => ['label' => 'French', 'native' => 'Français', 'rtl' => false],
+        'de' => ['label' => 'German', 'native' => 'Deutsch', 'rtl' => false],
+        'ar' => ['label' => 'Arabic', 'native' => 'العربية', 'rtl' => true],
+        'zh' => ['label' => 'Chinese', 'native' => '中文', 'rtl' => false],
+        'pt' => ['label' => 'Portuguese', 'native' => 'Português', 'rtl' => false],
+        'it' => ['label' => 'Italian', 'native' => 'Italiano', 'rtl' => false],
+        'ja' => ['label' => 'Japanese', 'native' => '日本語', 'rtl' => false],
+        'ru' => ['label' => 'Russian', 'native' => 'Русский', 'rtl' => false],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Gift card brands sold on the storefront
     |--------------------------------------------------------------------------
     |
@@ -159,6 +184,76 @@ return [
      */
     'banner' => [
         'seconds_per_slide' => (int) env('STOREFRONT_BANNER_SECONDS', 8),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Homepage hero media
+    |--------------------------------------------------------------------------
+    |
+    | The cover-art collage next to the hero headline. `images` lets an operator
+    | pin specific artwork (a promo campaign, say) without a deploy; left empty,
+    | the homepage falls back to real cover art from the game keys currently
+    | featured there — actual supplier-provided product imagery already shown
+    | elsewhere on the site, rather than third-party platform logos or artwork
+    | this project has no rights to ship.
+    |
+    */
+
+    'hero' => [
+        'media_enabled' => true,
+        'media_limit'   => 5,
+        'images'        => [],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Bottom-left homepage mascot (the gold vault character)
+    |--------------------------------------------------------------------------
+    |
+    | The client's sketch: a 3D gold vault character with arms/legs, holding a
+    | wrench, coins spilling from an open door. That asset isn't ready yet, so
+    | this ships with a hand-drawn SVG/CSS fallback and a container built to
+    | accept the real thing later without touching the Blade/CSS again.
+    |
+    | media_type: 'fallback' (default; the SVG/CSS built here), 'video' (webm
+    | or mp4, set media_path to its URL), or 'image' (an animated .apng/.gif
+    | or a static 3D .png/.webp render, set media_path to its URL). All are
+    | plain browser media elements — no animation library involved.
+    | Swapping media_type/media_path is the whole update — no deploy of new
+    | markup required for that step.
+    |
+    */
+
+    'left_mascot' => [
+        'enabled'    => env('STOREFRONT_LEFT_MASCOT', true),
+        'media_type' => env('STOREFRONT_LEFT_MASCOT_TYPE', 'fallback'),
+        'media_path' => env('STOREFRONT_LEFT_MASCOT_PATH'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Hero banner vault (the swinging-door animation on the homepage)
+    |--------------------------------------------------------------------------
+    |
+    | Same swap pattern and media_type values as left_mascot above:
+    | 'fallback' (default; the hand-built SVG/CSS door-swing in
+    | hero-vault.blade.php), 'video', or 'image'. No real asset is
+    | configured yet.
+    |
+    | The coin/key/mini-card spill burst is CSS-timed against
+    | --dv-hero-vault-cycle (see storefront.css) independently of which vault
+    | body is showing, so it keeps running the same way over a video/image
+    | asset as it does over the fallback — it is not baked into either one.
+    | It will only look synced with a real asset if that asset's own loop
+    | length matches cycle_seconds; there's no deeper coupling than that.
+    |
+    */
+
+    'hero_vault' => [
+        'media_type'    => env('STOREFRONT_HERO_VAULT_TYPE', 'fallback'),
+        'media_path'    => env('STOREFRONT_HERO_VAULT_PATH'),
+        'cycle_seconds' => env('STOREFRONT_HERO_VAULT_CYCLE', 8),
     ],
 
 ];

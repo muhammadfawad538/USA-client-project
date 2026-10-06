@@ -8,27 +8,27 @@ return [
     |--------------------------------------------------------------------------
     |
     | The rules from the brand portfolio, in one place because they are the sort of
-    | numbers a business changes: "earn 5 points for every 1 dollar spent (earn 500
-    | points to get 5 dollars of your next purchase). Expiration Policy - 6 months."
+    | numbers a business changes: currently 5 points for every 2 dollars spent (earn
+    | 500 points to get 5 dollars of your next purchase). Expiration Policy - 3 months.
     |
-    | So 5 points per unit spent, and 100 points is worth one unit back. Points are
+    | So 2.5 points per unit spent, and 100 points is worth one unit back. Points are
     | held in the retail currency's terms; the ledger stores points, never money, so
     | a change of retail currency does not silently revalue everyone's balance.
     |
     */
 
-    'points_per_unit_spent' => (int) env('LOYALTY_POINTS_PER_UNIT', 5),
+    'points_per_unit_spent' => (float) env('LOYALTY_POINTS_PER_UNIT', 2.5),
 
     'points_per_unit_value' => (int) env('LOYALTY_POINTS_PER_UNIT_VALUE', 100),
 
     /*
      | How long a point lives from the day it was earned.
      |
-     | Expiry is per earning, not per account: points earned in January expire in
-     | July even if the customer earned more in June. Anything else would mean a
-     | single purchase silently extending the life of every point they hold.
+     | Expiry is per earning, not per account: points earned in a given month expire
+     | three months later even if the customer earned more since. Anything else would
+     | mean a single purchase silently extending the life of every point they hold.
      */
-    'expires_after_months' => (int) env('LOYALTY_EXPIRY_MONTHS', 6),
+    'expires_after_months' => (int) env('LOYALTY_EXPIRY_MONTHS', 3),
 
     /*
      | Tiers, shown as progress rather than as a discount.

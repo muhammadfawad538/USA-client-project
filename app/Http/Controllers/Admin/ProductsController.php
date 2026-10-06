@@ -69,7 +69,14 @@ class ProductsController extends Controller
          * The list the sourcing work runs off: the client's standard is imagery, video
          * and a description on everything, and the suppliers only cover part of it.
          */
-        if (! empty($request->media)) {
+        if ($request->media === 'low_resolution') {
+            // Not a media_status value on its own — a product with a small cover and
+            // nothing else missing is still "partial", just for a more specific reason
+            // than the bucket says. Matched on the gap text media_gaps is built from in
+            // MediaRequirements::gapsFor(), so this stays in sync with that list rather
+            // than a separate hardcoded reason string.
+            $query->where('media_gaps', 'like', '%low-resolution%');
+        } elseif (! empty($request->media)) {
             $query->where('media_status', $request->media);
         }
 

@@ -337,4 +337,37 @@ class CodesWholesaleConnectorTest extends TestCase
 
         $this->assertSame(0, AdminAlert::count());
     }
+
+    // ------------------------------------------------------- face value (denomination merge)
+
+    /**
+     * CodesWholesale's API states no structured denomination either -- the same
+     * gap as Keybin, same fix: a title that unambiguously names an amount is read
+     * off it, rather than every fixed-value card of a brand collapsing onto the
+     * 'VAR' identity slot a null face value falls back to.
+     */
+    public function test_a_denomination_stated_in_the_title_is_read_as_the_face_value(): void
+    {
+        $this->fake([self::SANDBOX.'/v2/products*' => Http::response([
+            'items' => [$this->item(['productName' => 'Amazon Gift Card 50 EUR'])], 'totalPages' => 1,
+        ], 200)]);
+
+        $product = iterator_to_array($this->connector()->getCatalog())[0];
+
+        $this->assertSame(50.0, $product->faceValue);
+        $this->assertSame('EUR', $product->faceValueCurrency);
+    }
+
+    /** A plain game key title has no amount to state, and must stay null exactly as before. */
+    public function test_a_title_with_no_stated_amount_leaves_the_face_value_null(): void
+    {
+        $this->fake([self::SANDBOX.'/v2/products*' => Http::response([
+            'items' => [$this->item(['productName' => 'Cyberpunk 2077 Steam Key'])], 'totalPages' => 1,
+        ], 200)]);
+
+        $product = iterator_to_array($this->connector()->getCatalog())[0];
+
+        $this->assertNull($product->faceValue);
+        $this->assertNull($product->faceValueCurrency);
+    }
 }

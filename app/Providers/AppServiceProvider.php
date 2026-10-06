@@ -91,6 +91,16 @@ class AppServiceProvider extends ServiceProvider
                 ->limit(6)
                 ->get());
 
+            /*
+             * The language selector's own state. Same reasoning as the two above:
+             * every controller that renders this layout needs it, so it lives here
+             * once rather than in eight separate `shared()`/`chrome()` methods.
+             */
+            $visitor = app(\App\Services\Storefront\StorefrontVisitor::class);
+
+            $view->with('availableLocales', $visitor->availableLocales());
+            $view->with('activeLocale', $visitor->locale());
+            $view->with('isRtl', $visitor->isRtl());
         });
 
         /*

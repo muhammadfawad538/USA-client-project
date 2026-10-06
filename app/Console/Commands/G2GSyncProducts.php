@@ -13,13 +13,76 @@ class G2GSyncProducts extends Command
                             {--brand=* : Only these brand names, matched loosely. Repeatable}
                             {--only-mapped : Only brands our own catalogue actually sells}
                             {--by-category : Fan out across categories as well. Rarely needed, see below}
+                            {--discover-by-category : Walk every real category directly, no brand at all. See below}
                             {--limit=0 : Stop after dispatching this many jobs, 0 for no limit}
                             {--dry-run : Report how many jobs would be dispatched and queue nothing}';
 
     protected $description = 'Dispatch G2G product sync jobs per brand and category';
 
+    /**
+     * Category-based discovery: one job per real category, brand left blank.
+     *
+     * The brand-based dispatch below can only ever reach a brand already present
+     * in g2g_brands -- and G2G's own /v2/brands stops at 1,000 brands per service
+     * (see ProcessG2GBrandsSync::API_BRAND_CAP), so anything past that point is
+     * never dispatched no matter how often this command runs. Google Play is the
+     * concrete case found: it sits past that cap on its service, so it is never
+     * synced by brand -- but /v2/products accepts a category_id with no brand_id
+     * at all, and returns every brand's products in that category regardless of
+     * the cap, since it isn't enumerating brands. ProcessG2GProductsSync reads
+     * each product's own brand_id/brand_name from the response for this reason
+     * (see its handle()), so a category walk backfills g2g_brands for whatever
+     * it discovers there too, generically -- nothing here names a brand.
+     *
+     * Bounded by the category count itself: there are only a couple of dozen
+     * real (non-virtual) categories, so this is a couple of dozen dispatches
+     * regardless of --limit, cheap next to the thousands a brand-based run can
+     * reach. Complements the brand-based sync below; does not replace it -- a
+     * brand already reachable by listing is still found fastest that way.
+     */
+    private function dispatchCategoryDiscovery(bool $dryRun, int $limit): int
+    {
+        $categories = \App\Models\G2GCategory::where('category_id', 'NOT LIKE', 'virtual_%')->get();
+        $dispatched = 0;
+
+        foreach ($categories as $category) {
+            if ($limit > 0 && $dispatched >= $limit) {
+                break;
+            }
+
+            $serviceId  = trim((string) $category->service_id);
+            $categoryId = trim((string) $category->category_id);
+
+            if ($serviceId === '' || $categoryId === '') {
+                continue;
+            }
+
+            if (! $dryRun) {
+                ProcessG2GProductsSync::dispatch($serviceId, '', 'Category Discovery', $categoryId);
+            }
+
+            $dispatched++;
+        }
+
+        $this->info(sprintf(
+            '%s %d categor%s discovery job(s).',
+            $dryRun ? 'Would dispatch' : 'Dispatched',
+            $dispatched,
+            $dispatched === 1 ? 'y' : 'ies'
+        ));
+
+        return self::SUCCESS;
+    }
+
     public function handle(): int
     {
+        $limit  = max(0, (int) $this->option('limit'));
+        $dryRun = (bool) $this->option('dry-run');
+
+        if ($this->option('discover-by-category')) {
+            return $this->dispatchCategoryDiscovery($dryRun, $limit);
+        }
+
         /*
          * Categories are loaded once and grouped by service.
          *
@@ -64,8 +127,6 @@ class G2GSyncProducts extends Command
             });
         }
 
-        $limit      = max(0, (int) $this->option('limit'));
-        $dryRun     = (bool) $this->option('dry-run');
         $dispatched = 0;
         $stopped    = false;
 

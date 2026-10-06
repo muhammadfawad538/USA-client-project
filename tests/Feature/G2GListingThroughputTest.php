@@ -49,7 +49,7 @@ class G2GListingThroughputTest extends TestCase
             // Only the network call is replaced. The caching and throttling under
             // test are the real ones.
 
-            protected function fetchProducts(string $serviceId, string $brandId, ?string $categoryId = null)
+            protected function fetchProducts(string $serviceId, string $brandId, ?string $categoryId = null, ?string $after = null)
             {
                 $this->productCalls++;
 

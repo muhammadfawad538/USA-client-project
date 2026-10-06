@@ -15,8 +15,8 @@
     <p>{{ $body }}</p>
 
     <div class="dv-nothing-actions">
-        <a class="is-primary" href="{{ route('shop.picker') }}">Browse the picker</a>
-        <a href="{{ route('shop.new-releases') }}">New releases</a>
-        <a href="{{ route('shop.home') }}">Back to the vault</a>
+        <a class="is-primary" href="{{ route('shop.picker') }}">{{ __('Browse the picker') }}</a>
+        <a href="{{ route('shop.new-releases') }}">{{ __('New releases') }}</a>
+        <a href="{{ route('shop.home') }}">{{ __('Back to the vault') }}</a>
     </div>
 </div>

@@ -2,7 +2,9 @@
 
 use App\Http\Controllers\Admin\AlertsController;
 use App\Http\Controllers\Admin\BrandsController;
+use App\Http\Controllers\Admin\BundlesController;
 use App\Http\Controllers\Admin\ChangePasswordController;
+use App\Http\Controllers\Admin\CustomerLedgersController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\G2GListingController;
 use App\Http\Controllers\Admin\G2GOfferController;
@@ -15,6 +17,7 @@ use App\Http\Controllers\Admin\MatchReviewController;
 use App\Http\Controllers\Admin\OrdersController;
 use App\Http\Controllers\Admin\ProductsController;
 use App\Http\Controllers\Admin\SettingsController;
+use App\Http\Controllers\Admin\SubscriptionsController;
 use App\Http\Controllers\Admin\SupplierController;
 use App\Http\Controllers\Admin\SupplierStatusController;
 use App\Http\Controllers\Admin\SyncLogController;
@@ -238,6 +241,7 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
                 Route::get('view/{offer}', 'view')->name('g2g.offers.view');
                 Route::post('import', 'importOffers')->name('g2g.offers.import');
                 Route::post('stop-import', 'stopImportOffers')->name('g2g.offers.import.stop');
+                Route::post('bulk-delete', 'bulkDestroy')->name('g2g.offers.bulk-delete');
                 Route::get('{offer}/edit', 'edit')->name('g2g.offers.edit');
                 Route::patch('{offer}', 'update')->name('g2g.offers.update');
                 Route::delete('{offer}', 'destroy')->name('g2g.offers.delete');
@@ -281,6 +285,8 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
         Route::group(['prefix' => 'marketplace-listings'], function () {
             Route::controller(MarketplaceListingsController::class)->group(function () {
                 Route::get('/', 'index')->name('marketplace.listings.index');
+                Route::get('filtered-ids', 'filteredIds')->name('marketplace.listings.filteredIds');
+                Route::post('selection-status', 'selectionStatus')->name('marketplace.listings.selectionStatus');
                 Route::post('toggle', 'toggle')->name('marketplace.listings.toggle');
                 Route::post('bulk-toggle', 'bulkToggle')->name('marketplace.listings.bulk');
 
@@ -323,6 +329,37 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
                 Route::get('/', 'index')->name('settings.index');
                 Route::post('update', 'update')->name('settings.update');
                 Route::post('toggle-2fa', 'toggleTwoFactor')->name('settings.toggle2fa');
+            });
+        });
+
+        // Vault subscriptions — read-only visibility, no activation/billing here.
+        Route::group(['prefix' => 'subscriptions'], function () {
+            Route::controller(SubscriptionsController::class)->group(function () {
+                Route::get('/', 'index')->name('subscriptions.index');
+                Route::get('{subscription}', 'show')->name('subscriptions.show');
+            });
+        });
+
+        // A customer's store credit and DV Gold ledgers, with manual grant/adjust.
+        Route::group(['prefix' => 'customers/{customer}'], function () {
+            Route::controller(CustomerLedgersController::class)->group(function () {
+                Route::get('credits', 'credits')->name('customers.credits');
+                Route::post('credits', 'grantCredit')->name('customers.credits.grant');
+                Route::get('loyalty', 'loyalty')->name('customers.loyalty');
+                Route::post('loyalty', 'adjustLoyalty')->name('customers.loyalty.adjust');
+            });
+        });
+
+        // Promotional bundles — exactly three products, create/edit/activate.
+        Route::group(['prefix' => 'bundles'], function () {
+            Route::controller(BundlesController::class)->group(function () {
+                Route::get('/', 'index')->name('bundles.index');
+                Route::get('create', 'create')->name('bundles.create');
+                Route::post('/', 'store')->name('bundles.store');
+                Route::get('{bundle}/edit', 'edit')->name('bundles.edit');
+                Route::put('{bundle}', 'update')->name('bundles.update');
+                Route::post('{bundle}/toggle', 'toggle')->name('bundles.toggle');
+                Route::delete('{bundle}', 'destroy')->name('bundles.destroy');
             });
         });
 

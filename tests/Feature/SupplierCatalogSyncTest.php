@@ -765,4 +765,101 @@ class SupplierCatalogSyncTest extends TestCase
 
         $this->assertSame(1, SupplierProductOffer::where('stock_available', true)->count());
     }
+
+    // --------------------------------------------------------- face value
+
+    /**
+     * A new product always gets its face value from this run's own data —
+     * this was never in question, only re-imports were.
+     */
+    public function test_a_new_product_is_created_with_its_face_value(): void
+    {
+        $this->runSync($this->connector('zendit', [
+            $this->product(['sku' => 'a', 'faceValue' => 50.0]),
+        ]));
+
+        $this->assertSame(50.0, (float) Product::first()->face_value_amount);
+        $this->assertSame('GBP', Product::first()->face_value_currency);
+    }
+
+    /**
+     * The bug this covers: face_value_amount/currency were only ever written
+     * inside firstOrCreate()'s create array, so an existing row kept whatever
+     * value it was first created with — a Zendit row synced under commit
+     * 1320109's predecessor (`price`, not `sendBenefits`) would never pick up
+     * the corrected figure, however many times it re-synced.
+     *
+     * This exercises exactly that: the same identity re-arrives with a
+     * currency correction that does not itself change the row's identity
+     * (identityFor()/keyFor() bake the *amount* into unified_key for cards,
+     * but not casing), so the second run must match and update the existing
+     * row in place rather than leave it stale.
+     */
+    public function test_an_existing_product_picks_up_a_corrected_face_value_currency_on_resync(): void
+    {
+        $this->runSync($this->connector('zendit', [
+            $this->product(['sku' => 'a', 'faceValue' => 50.0]),
+        ]));
+
+        $stale = Product::first();
+        // Simulate the pre-fix row: same amount, but the currency the old
+        // `price` block happened to carry, stored in whatever case it arrived.
+        $stale->forceFill(['face_value_currency' => 'usd'])->saveQuietly();
+
+        $this->runSync($this->connector('zendit', [
+            $this->product(['sku' => 'a', 'faceValue' => 50.0]),
+        ]));
+
+        $this->assertSame(1, Product::count(), 'Same identity, must update in place, not duplicate');
+        $this->assertSame('GBP', Product::first()->face_value_currency);
+    }
+
+    /**
+     * A row that was manually edited by an operator must not be silently
+     * overwritten by the next sync, same as every other backfill in this job.
+     */
+    public function test_an_edited_product_keeps_its_manually_set_face_value(): void
+    {
+        $this->runSync($this->connector('zendit', [
+            $this->product(['sku' => 'a', 'faceValue' => 50.0]),
+        ]));
+
+        Product::first()->forceFill([
+            'is_edited'           => true,
+            'face_value_amount'   => 99.0,
+            'face_value_currency' => 'EUR',
+        ])->saveQuietly();
+
+        $this->runSync($this->connector('zendit', [
+            $this->product(['sku' => 'a', 'faceValue' => 50.0]),
+        ]));
+
+        $this->assertSame(99.0, (float) Product::first()->face_value_amount);
+        $this->assertSame('EUR', Product::first()->face_value_currency);
+    }
+
+    /**
+     * A known limitation, documented rather than silently left to be
+     * rediscovered: cards identify by brand+region+platform+amount+currency
+     * (Product::keyFor()), so when the face value itself changes between two
+     * syncs of the same supplier SKU, the second run computes a different
+     * unified_key and firstOrCreate() creates a second row instead of
+     * matching the first. The backfill added for this fix only reaches a row
+     * once it has already been matched by identity, so it cannot correct
+     * this case — the stale row is left behind, orphaned of its offer, next
+     * to a new row carrying the correct value. Fixing this would mean
+     * changing how card identity is computed, which is out of scope here.
+     */
+    public function test_a_changed_face_value_creates_a_second_row_rather_than_updating_the_first(): void
+    {
+        $this->runSync($this->connector('zendit', [
+            $this->product(['sku' => 'a', 'faceValue' => 50.0]),
+        ]));
+
+        $this->runSync($this->connector('zendit', [
+            $this->product(['sku' => 'a', 'faceValue' => 45.0]),
+        ]));
+
+        $this->assertSame(2, Product::count());
+    }
 }

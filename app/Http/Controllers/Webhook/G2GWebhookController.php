@@ -10,6 +10,7 @@ use App\Models\SyncLog;
 use App\Services\AdminAlertService;
 use App\Services\Fulfilment\DeliveryRecorder;
 use App\Services\Fulfilment\FulfilmentOutcome;
+use App\Services\Fulfilment\G2GDeliverySubmitter;
 use App\Services\Fulfilment\OrderFulfilment;
 use App\Services\Marketplaces\MarketplaceCurrency;
 use App\Services\G2GService;
@@ -37,19 +38,22 @@ class G2GWebhookController extends Controller
     protected AdminAlertService $alerts;
     protected DeliveryRecorder $deliveries;
     protected OrderFulfilment $fulfilment;
+    protected G2GDeliverySubmitter $deliverySubmitter;
 
     public function __construct(
         G2GService $g2gService,
         WebhookEventGuard $webhookGuard,
         AdminAlertService $alerts,
         DeliveryRecorder $deliveries,
-        OrderFulfilment $fulfilment
+        OrderFulfilment $fulfilment,
+        G2GDeliverySubmitter $deliverySubmitter
     ) {
         $this->g2gService = $g2gService;
         $this->webhookGuard = $webhookGuard;
         $this->alerts = $alerts;
         $this->deliveries = $deliveries;
         $this->fulfilment = $fulfilment;
+        $this->deliverySubmitter = $deliverySubmitter;
     }
 
     public function handleWebhook(Request $request)
@@ -105,6 +109,9 @@ class G2GWebhookController extends Controller
             switch ($eventType) {
                 case 'order.created':
                     $this->processOrderCreated($payload['payload'] ?? [], $startTime);
+                    break;
+                case 'order.api_delivery':
+                    $this->processApiDelivery($payload['payload'] ?? [], $startTime);
                     break;
                 default:
                     Log::info("[INFO] Event is {$eventType}. Updating DB only.");
@@ -219,6 +226,63 @@ class G2GWebhookController extends Controller
             Log::error("Failed to update G2G order status in database: ".$e->getMessage());
             $this->logToSync('g2g', 'webhook', 'MarketplaceOrder', $orderId, 'failed', "Failed to update G2G order status due to a system error.", $startTime);
         }
+    }
+
+    /**
+     * G2G is asking for the purchased codes.
+     *
+     * Everything that decides whether the order was actually bought, and every claim
+     * that stops the codes going out twice, lives in G2GDeliverySubmitter -- this
+     * only resolves which local order the webhook refers to and turns the outcome
+     * into a sync log entry, the same shape processSupplierOrder() already uses for
+     * the purchase step.
+     */
+    protected function processApiDelivery(array $orderData, $startTime): void
+    {
+        $orderId = $orderData['order_id'] ?? null;
+        $deliveryId = $orderData['delivery_id'] ?? null;
+
+        if (empty($orderId)) {
+            Log::warning('[STEP 5b] order.api_delivery webhook carried no order_id.');
+            return;
+        }
+
+        Log::info("[STEP 5b] G2G requested delivery for order {$orderId} (delivery_id: {$deliveryId}).");
+
+        $order = MarketplaceOrder::reference(self::MARKETPLACE, $orderId)->first();
+
+        if (! $order) {
+            Log::error("[STEP 5b FAIL] order.api_delivery received for unknown order {$orderId}.");
+            $this->logToSync('g2g', 'webhook', 'MarketplaceOrder', $orderId, 'failed', 'G2G asked for delivery of an order we have no local record of.', $startTime);
+            return;
+        }
+
+        // Same field the status-update path keeps current, so the order list does
+        // not go stale just because this event took a different branch.
+        if (! empty($orderData['order_status'])) {
+            $order->update(['order_status' => $orderData['order_status'], 'api_updated_at' => now()]);
+        }
+
+        try {
+            $outcome = $this->deliverySubmitter->submit($order, $deliveryId);
+        } catch (\Throwable $e) {
+            Log::error('[STEP 5b FAIL] Unhandled error submitting codes to G2G: '.$e->getMessage());
+            $this->logToSync('g2g', 'order_delivery', 'MarketplaceOrder', $orderId, 'failed', 'System error while submitting codes to G2G: '.$e->getMessage(), $startTime);
+            return;
+        }
+
+        $this->logToSync(
+            'g2g',
+            'order_delivery',
+            'MarketplaceOrder',
+            $orderId,
+            $outcome->successful() ? 'success' : 'failed',
+            $outcome->message,
+            $startTime
+        );
+
+        $notificationData = Helper::g2gNotificationConfig($orderData['order_status'] ?? 'order.api_delivery', $orderId, 'order.api_delivery', $orderData);
+        event(new G2GOrderNotificationEvent($notificationData));
     }
 
     /**

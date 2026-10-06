@@ -34,7 +34,10 @@
             @endphp
             @foreach ($cards as $card)
                 <div class="col-12 col-md-4">
-                    <a href="{{ route('admin.match.reviews.index', ['status' => $card['key']]) }}"
+                    {{-- Preserves every active filter, not just status, so picking a
+                         card does not silently drop a search/brand/region/marketplace
+                         the operator already had set. --}}
+                    <a href="{{ route('admin.match.reviews.index', array_merge(request()->query(), ['status' => $card['key']])) }}"
                         class="text-decoration-none">
                         <div class="card premium-neo-card h-100 shadow-none {{ $status === $card['key'] ? 'border-primary' : '' }}">
                             <div class="card-body p-4 d-flex align-items-center gap-3">
@@ -54,6 +57,44 @@
                 </div>
             @endforeach
         </div>
+
+        <form method="GET" class="d-flex flex-wrap gap-2 mb-4">
+            <input type="hidden" name="status" value="{{ $status }}">
+            <input type="text" name="q" value="{{ $search }}" class="form-control form-control-sm"
+                placeholder="Search by product name or brand" style="max-width:280px;">
+
+            <select name="marketplace" class="form-select form-select-sm" style="max-width:190px;">
+                @foreach ($marketplaces as $key => $label)
+                    <option value="{{ $key }}" @selected($marketplace === $key)>{{ $label }}</option>
+                @endforeach
+            </select>
+
+            <select name="brand" class="form-select form-select-sm" style="max-width:170px;">
+                <option value="">All brands</option>
+                @foreach ($brands as $key)
+                    <option value="{{ $key }}" @selected($brand === $key)>{{ $key }}</option>
+                @endforeach
+            </select>
+
+            <select name="region" class="form-select form-select-sm" style="max-width:130px;">
+                <option value="">All regions</option>
+                @foreach ($regions as $key)
+                    <option value="{{ $key }}" @selected($region === $key)>{{ $key }}</option>
+                @endforeach
+            </select>
+
+            <select name="supplier" class="form-select form-select-sm" style="max-width:170px;">
+                <option value="">All suppliers</option>
+                @foreach ($suppliers as $key => $label)
+                    <option value="{{ $key }}" @selected($supplier === $key)>{{ $label }}</option>
+                @endforeach
+            </select>
+
+            <button class="btn btn-sm btn-primary">Search</button>
+            @if ($search || $brand || $region || $supplier || $marketplace !== \App\Models\MarketplaceOrder::MARKETPLACE_G2G)
+                <a href="{{ route('admin.match.reviews.index', ['status' => $status]) }}" class="btn btn-sm btn-light">Reset</a>
+            @endif
+        </form>
 
         <div class="card premium-neo-card shadow-none">
             <div class="card-body p-0">
@@ -177,14 +218,14 @@
                         reach it.
                     --}}
                     <label class="form-label fw-semibold mt-3" style="font-size:0.82rem;">
-                        Or enter the marketplace product ID directly
+                        Manual G2G Product
                     </label>
                     <input type="text" class="form-control" id="mapManualId"
-                        placeholder="e.g. nflx-eur-25-eu">
+                        placeholder="Paste a G2G product URL, or the exact product ID">
                     <div class="form-text" style="font-size:0.75rem;">
-                        Use this when the product is on the marketplace but does not appear in the search.
-                        G2G abbreviates some brands, such as NFLX for Netflix.
+                        Use this when the product isn't in the search above. Paste the G2G product URL, or the exact ID.
                     </div>
+                    <div id="manualIdError" class="text-danger mt-1" style="font-size:0.78rem;" hidden></div>
 
                     {{-- The four the client asked to be able to pin explicitly. --}}
                     <div class="mt-3 p-3 rounded" style="background:#f8fafc;border:1px solid #e2e8f0;">
@@ -302,6 +343,15 @@
                 searchTimer = setTimeout(() => loadCandidates(e.target.value), 250);
             });
 
+            const manualIdErrorEl = document.getElementById('manualIdError');
+
+            const showManualIdError = message => {
+                manualIdErrorEl.textContent = message;
+                manualIdErrorEl.hidden = false;
+            };
+
+            const hideManualIdError = () => { manualIdErrorEl.hidden = true; };
+
             document.querySelectorAll('.btn-map').forEach(btn => {
                 btn.addEventListener('click', () => {
                     document.getElementById('mapProductId').value = btn.dataset.productId;
@@ -309,6 +359,7 @@
                     document.getElementById('mapNote').value = '';
                     ['mapManualId','lockCategory','lockRegion','lockPlatform','lockValue','lockCurrency']
                         .forEach(id => { document.getElementById(id).value = ''; });
+                    hideManualIdError();
                     selected = null;
                     saveBtn.disabled = true;
                     searchEl.value = '';
@@ -317,11 +368,13 @@
                 });
             });
 
-            // A typed id is as valid as a picked one, and for brands past G2G's
-            // listing cap it is the only option, so the save button follows either.
+            // A typed id or pasted URL is as valid as a picked one, and for brands
+            // past G2G's listing cap it is the only option, so the save button
+            // follows either.
             const manualIdEl = document.getElementById('mapManualId');
 
             manualIdEl.addEventListener('input', () => {
+                hideManualIdError();
                 saveBtn.disabled = !manualIdEl.value.trim() && !selected;
             });
 
@@ -335,6 +388,7 @@
 
                 if (!selected && !manualId) return;
 
+                hideManualIdError();
                 saveBtn.disabled = true;
                 post(routes.store, {
                     product_id: parseInt(document.getElementById('mapProductId').value, 10),
@@ -347,10 +401,17 @@
                     locked_value_currency: lockedValue('lockCurrency'),
                     note: document.getElementById('mapNote').value || null,
                 }).then(res => {
-                    modal.hide();
-                    if (res.status) location.reload();
-                    else saveBtn.disabled = false;
-                }).catch(() => { saveBtn.disabled = false; });
+                    if (res.status) {
+                        modal.hide();
+                        location.reload();
+                        return;
+                    }
+                    showManualIdError(res.message || 'Could not save this mapping.');
+                    saveBtn.disabled = false;
+                }).catch(() => {
+                    showManualIdError('Could not save this mapping. Check your connection and try again.');
+                    saveBtn.disabled = false;
+                });
             });
 
             document.querySelectorAll('.btn-unmap').forEach(btn => {

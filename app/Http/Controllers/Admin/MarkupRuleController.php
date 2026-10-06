@@ -22,6 +22,7 @@ class MarkupRuleController extends Controller
                 'commission'     => (float) Settings::getByKey('pricing_commission_rate_g2g', 0),
                 'floor_amount'   => (float) Settings::getByKey('pricing_margin_floor_amount', 0),
                 'floor_percent'  => (float) Settings::getByKey('pricing_margin_floor_percent', 0),
+                'minimum_retail_price' => (float) Settings::getByKey('pricing_minimum_retail_price', 0.50),
                 'negative_policy' => (string) Settings::getByKey('pricing_negative_tier_policy', 'review'),
             ],
         ]);

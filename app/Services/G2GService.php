@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Http;
 use App\Models\Settings;
 use App\Services\ApiThrottle;
 use App\Services\Exceptions\ApiRateLimitException;
+use App\Services\Exceptions\G2GOfferNotFoundException;
+use App\Services\Exceptions\G2GProductNotFoundException;
 use App\Services\LiveApiGuard;
 
 class G2GService
@@ -64,7 +66,7 @@ class G2GService
      * minute into hours of the same bad answer. The window is short enough that a
      * change on G2G's side corrects itself without anyone intervening.
      */
-    private function cachedRead(string $key, callable $fetch)
+    private function cachedRead(string $key, callable $fetch, bool $priority = false)
     {
         $cacheKey = self::cachePrefix().$key;
         $cached   = Cache::get($cacheKey);
@@ -73,7 +75,7 @@ class G2GService
             return $cached;
         }
 
-        $this->throttle();
+        $this->throttle($priority);
 
         $response = $fetch();
 
@@ -113,23 +115,34 @@ class G2GService
         return 'g2g-catalogue:v'.self::cacheVersion().':';
     }
 
+    /**
+     * $params is accepted for compatibility with every existing call site
+     * (only brands() ever passes a non-empty array, for its `after` cursor)
+     * but is deliberately never folded into the signature.
+     *
+     * It used to be: a non-empty $params sorted itself into a query string and
+     * signed `$endpoint . '?' . $queryString`, which is exactly why brands()
+     * failed with a 40100001 "Signature Mismatched" on every page after the
+     * first -- page 1 sends no params and signed correctly by accident, but
+     * page 2 onward always carries `after` and signed a string G2G's server
+     * never expected. fetchProducts() was never affected because it has
+     * always signed the bare endpoint only, regardless of its own query
+     * parameters (category_id, brand_id, service_id, after) -- confirmed live
+     * against the real API: product pagination with `after` has worked
+     * throughout, while brands() pagination never got past page one. This
+     * brings brands() in line with that already-correct, already-proven
+     * scheme rather than inventing a third one.
+     */
     protected function authHeaders(string $endpoint, array $params = []): array
     {
         $timestamp = (string) round(microtime(true) * 1000);
-        $queryString = '';
-
-        if (!empty($params)) {
-            ksort($params);
-            $queryString = http_build_query($params);
-        }
 
         $apiKey    = Settings::getByKey('g2g_api_key');
         $userId    = Settings::getByKey('g2g_user_id');
         $secretKey = Settings::getByKey('g2g_secret_key');
 
-        $canonicalEndpoint = !empty($queryString) ? $endpoint . '?' . $queryString : $endpoint;
-        $canonicalString   = $canonicalEndpoint . $apiKey . $userId . $timestamp;
-        $signature         = hash_hmac('sha256', $canonicalString, $secretKey);
+        $canonicalString = $endpoint . $apiKey . $userId . $timestamp;
+        $signature       = hash_hmac('sha256', $canonicalString, $secretKey);
 
         return [
             'g2g-api-key'   => $apiKey,
@@ -186,6 +199,8 @@ class G2GService
 
     public function offers(int $page = 1, int $pageSize = 20)
     {
+        $this->throttle();
+
         $timestamp = (string) round(microtime(true) * 1000);
         $currentG2gUserId = trim($this->userId);
 
@@ -238,6 +253,8 @@ class G2GService
     
     public function services()
     {
+        $this->throttle();
+
         $endpoint = '/v2/services';
 
         $headers = $this->authHeaders($endpoint);
@@ -284,6 +301,8 @@ class G2GService
 
     public function brands(string $serviceId, ?string $after = null)
     {
+        $this->throttle();
+
         $params = [];
         if ($after) {
             $params['after'] = trim($after);
@@ -333,26 +352,53 @@ class G2GService
      * catalogue metadata that barely changes. Uncached, a 50k listing run made one
      * of these per product on top of the offer write itself.
      */
-    public function products(string $serviceId, string $brandId, ?string $categoryId = null)
+    public function products(string $serviceId, string $brandId, ?string $categoryId = null, bool $priority = false, ?string $after = null)
     {
         return $this->cachedRead(
-            'products:'.sha1($serviceId.'|'.$brandId.'|'.$categoryId),
-            fn () => $this->fetchProducts($serviceId, $brandId, $categoryId)
+            'products:'.sha1($serviceId.'|'.$brandId.'|'.$categoryId.'|'.$after),
+            fn () => $this->fetchProducts($serviceId, $brandId, $categoryId, $after),
+            $priority
         );
     }
 
-    protected function fetchProducts(string $serviceId, string $brandId, ?string $categoryId = null)
+    /**
+     * The query parameters for a /v2/products lookup.
+     *
+     * Each is sent only when actually asked for. An empty string used to still be
+     * sent as brand_id=/service_id=, which is not "no filter" to G2G's API -- it
+     * filters for a blank id and matches nothing, so every fallback tier that was
+     * meant to drop that constraint silently returned zero candidates instead.
+     *
+     * Extracted from fetchProducts() so this exact behaviour is directly testable
+     * without needing to intercept the curl call it's otherwise buried inside.
+     */
+    protected function productsQueryParams(string $serviceId, string $brandId, ?string $categoryId = null, ?string $after = null): array
     {
-        $timestamp = (string) round(microtime(true) * 1000);
-
         $params = [];
+
         if (!empty($categoryId)) {
             $params['category_id'] = trim($categoryId);
         }
-        $params['brand_id'] = trim($brandId);
-        $params['service_id'] = trim($serviceId);
-        
+        if (!empty($brandId)) {
+            $params['brand_id'] = trim($brandId);
+        }
+        if (!empty($serviceId)) {
+            $params['service_id'] = trim($serviceId);
+        }
+        if (!empty($after)) {
+            $params['after'] = trim($after);
+        }
+
         ksort($params);
+
+        return $params;
+    }
+
+    protected function fetchProducts(string $serviceId, string $brandId, ?string $categoryId = null, ?string $after = null)
+    {
+        $timestamp = (string) round(microtime(true) * 1000);
+
+        $params = $this->productsQueryParams($serviceId, $brandId, $categoryId, $after);
         $queryString = http_build_query($params);
 
         $endpoint = '/v2/products';
@@ -400,19 +446,19 @@ class G2GService
      * a silently wrong listing, and flushG2GCache() clears it when G2G changes
      * something before the window is up.
      */
-    public function productAttributes(string $productId)
+    public function productAttributes(string $productId, bool $priority = false)
     {
         return $this->cachedRead(
             'attributes:'.sha1(trim($productId)),
-            fn () => $this->fetchProductAttributes($productId)
+            fn () => $this->fetchProductAttributes($productId),
+            $priority
         );
     }
 
     protected function fetchProductAttributes(string $productId)
     {
-        $timestamp = (string) round(microtime(true) * 1000);
         $endpoint = "/v2/products/" . trim($productId) . "/attributes";
-        
+
         $headers = $this->authHeaders($endpoint, []);
         $url = $this->baseUrl . $endpoint;
 
@@ -430,7 +476,7 @@ class G2GService
             CURLOPT_HTTPHEADER => array(
                 'g2g-api-key: ' . $this->apiKey,
                 'g2g-userid: ' . $this->userId,
-                'g2g-timestamp: ' . $timestamp,
+                'g2g-timestamp: ' . $headers['g2g-timestamp'],
                 'g2g-signature: ' . $headers['g2g-signature'],
                 'Accept: application/json',
                 'Content-Type: application/json'
@@ -439,10 +485,19 @@ class G2GService
 
         $response = curl_exec($curl);
         $err = curl_error($curl);
+        $statusCode = curl_getinfo($curl, CURLINFO_HTTP_CODE);
         curl_close($curl);
 
         if ($err) {
             throw new Exception("cURL Error in Product Attributes API: " . $err);
+        }
+
+        // A 404 body was previously decoded and returned as if it were a valid
+        // attributes payload -- there was no status check at all here. That fed
+        // G2G's "product not found" error JSON into buildAndStoreOfferAttributes()
+        // as though it were real attribute data, instead of failing cleanly.
+        if ($statusCode === 404) {
+            throw new G2GProductNotFoundException($productId);
         }
 
         return json_decode($response, true);
@@ -450,6 +505,8 @@ class G2GService
 
     public function getProductPricing(string $productId, array $attributes = [], string $currency = 'USD')
     {
+        $this->throttle();
+
         $timestamp = (string) round(microtime(true) * 1000);
         $endpoint = "/v2/products/" . trim($productId) . "/pricing";
 
@@ -496,15 +553,17 @@ class G2GService
         return json_decode($response, true);
     }
 
-    public function upsertOffer(array $offerData, ?string $g2gOfferId = null): array
+    public function upsertOffer(array $offerData, ?string $g2gOfferId = null, bool $priority = false): array
     {
         LiveApiGuard::assertG2GStoreWritesAllowed($g2gOfferId ? 'update offer' : 'create offer');
 
         // After the guard, so the kill switch is always the first thing a store
         // write meets and no throttle refusal can mask it. This is the one call per
         // product that cannot be cached away, so it is what sets the ceiling on how
-        // fast the catalogue can be listed.
-        $this->throttle();
+        // fast the catalogue can be listed. A manual single-product push marks
+        // itself priority so a large background run cannot make an operator's own
+        // push wait behind it.
+        $this->throttle($priority);
 
         $endpoint = $g2gOfferId ? "/v2/offers/{$g2gOfferId}" : '/v2/offers';
         $headers = $this->authHeaders($endpoint);
@@ -525,6 +584,14 @@ class G2GService
                 'body'   => $responseBody
             ]);
 
+            // A 404 on the PATCH-by-offer-id call means the offer itself is gone,
+            // not the product referenced in the payload -- the two are independent
+            // ids and either can go stale on its own. Only known true when
+            // $g2gOfferId is what made this a PATCH in the first place.
+            if ($statusCode === 404 && $g2gOfferId) {
+                throw new G2GOfferNotFoundException($g2gOfferId);
+            }
+
             $decodedJson = json_decode($responseBody, true);
             $apiMessage = $decodedJson['message'] ?? 'Unknown API Gate Validation Drop';
 
@@ -536,6 +603,8 @@ class G2GService
 
     public function offerDetails(string $offerId)
     {
+        $this->throttle();
+
         $endpoint = "/v2/offers/" . trim($offerId);
         $headers = $this->authHeaders($endpoint);
 
@@ -579,9 +648,54 @@ class G2GService
 
         return $response->json();
     }
-    
+
+    /**
+     * Submit the purchased digital codes for an order's delivery.
+     *
+     * G2G sends an `order.api_delivery` webhook carrying order_id and delivery_id
+     * once it wants the codes; this is the matching call that hands them over.
+     *
+     * @param  array<int, array{content: string, content_type: string, reference_id: string}>  $codes
+     */
+    public function deliverOrderCodes(string $orderId, string $deliveryId, array $codes): array
+    {
+        LiveApiGuard::assertG2GStoreWritesAllowed('deliver order '.$orderId);
+
+        $this->throttle(priority: true);
+
+        $endpoint = '/v2/orders/'.trim($orderId).'/delivery';
+        $headers = $this->authHeaders($endpoint);
+
+        // SSL verification is left on for this call, unlike the other G2G requests
+        // in this class -- codes are the one payload here worth not weakening.
+        $response = Http::withHeaders($headers)
+            ->timeout(30)
+            ->post($this->baseUrl.$endpoint, [
+                'delivery_id' => $deliveryId,
+                'codes'       => $codes,
+            ]);
+
+        if (! $response->successful()) {
+            $statusCode = $response->status();
+
+            // Never the response body: G2G could echo the codes back in a
+            // validation error, and this line is exactly the kind of thing that
+            // ends up in a log aggregator.
+            Log::error('G2G order delivery submission rejected by gateway', [
+                'order_id' => $orderId,
+                'status'   => $statusCode,
+            ]);
+
+            throw new Exception("G2G_DELIVERY_API_ERROR: order {$orderId} delivery rejected (Status: {$statusCode})");
+        }
+
+        return $response->json();
+    }
+
     public function offer(string $offerId)
     {
+        $this->throttle();
+
         $endpoint = "/v2/offers/{$offerId}";
         $headers = $this->authHeaders($endpoint);
 
@@ -639,6 +753,8 @@ class G2GService
             'attributes' => $sanitizedAttributes
         ];
 
+        $this->throttle();
+
         $response = Http::withHeaders($headers)
             ->withOptions(['verify' => false])
             ->timeout(15)
@@ -657,6 +773,8 @@ class G2GService
 
     public function orders(int $page = 1, int $pageSize = 20): array
     {
+        $this->throttle();
+
         $timestamp = (string) round(microtime(true) * 1000);
         $currentG2gUserId = trim($this->userId);
         $currentG2gApiKey = trim($this->apiKey);
@@ -715,6 +833,8 @@ class G2GService
 
     public function fetchMarketOffers($g2gProductId, array $attributes = [], $currency = 'USD')
     {
+        $this->throttle();
+
         $endpoint = "/v2/products/{$g2gProductId}/pricing";
         $url = $this->baseUrl . $endpoint;
 

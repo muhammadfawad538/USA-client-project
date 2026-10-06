@@ -37,10 +37,22 @@
             ],
         ])
 
+        <div id="bulkOfferBar" class="d-none align-items-center gap-2 flex-wrap mb-3 p-3 rounded"
+            style="background:#f8f9fa;border:1px solid #e9ecef;">
+            <span><strong><span id="bulkOfferCount">0</span></strong> selected</span>
+            <button class="btn btn-sm btn-danger" id="bulkDeleteOffers">Delete selected</button>
+        </div>
+
         <div class="table-responsive-custom">
             <table id="offerTable" class="table modern-lead-table align-middle">
                 <thead>
                     <tr>
+                        <th width="40" class="text-center no-sort">
+                            <div class="modern-chk-container">
+                                <input type="checkbox" id="selectAllRows" class="modern-table-chk">
+                                <label for="selectAllRows"></label>
+                            </div>
+                        </th>
                         <th>#</th>
                         <th>Title </th>
                         <th>Stock </th>
@@ -62,12 +74,15 @@
         window.OfferSyncConfig = {
             importUrl: "{{ route('admin.g2g.offers.import') }}",
             stopUrl: "{{ route('admin.g2g.offers.import.stop') }}",
+            bulkDeleteUrl: "{{ route('admin.g2g.offers.bulk-delete') }}",
             isRunningInitially: {{ $isRunning ? 'true' : 'false' }}
         };
 
         $(document).ready(function() {
             window.offerTable = initModernDataTable({
                 tableId: '#offerTable',
+                checkbox: true,
+                idField: 'id',
                 ajax: {
                     url: "{{ route('admin.g2g.offers.data') }}",
                     data: function(d) {

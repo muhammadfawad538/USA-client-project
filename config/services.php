@@ -36,6 +36,21 @@ return [
     ],
 
     /*
+     * Support tickets are mirrored to Freshdesk on creation (see
+     * SupportController::syncToFreshdesk). Left unset in an environment with
+     * no Freshdesk account — the sync is skipped rather than attempted.
+     */
+    'freshdesk' => [
+        'domain'         => env('FRESHDESK_DOMAIN'),
+        'api_key'        => env('FRESHDESK_API_KEY'),
+
+        // Shared secret sent back as a custom header by the Freshdesk automation
+        // rule that posts agent replies to /api/webhooks/freshdesk — see
+        // FreshdeskWebhookController::secretIsValid.
+        'webhook_secret' => env('FRESHDESK_WEBHOOK_SECRET'),
+    ],
+
+    /*
     |--------------------------------------------------------------------------
     | Live API guard
     |--------------------------------------------------------------------------
@@ -107,6 +122,18 @@ return [
         | actual settlement costs come in higher.
         */
         'buffer_percent' => env('FX_BUFFER_PERCENT', 2.5),
+
+        /*
+        | How close a G2G attribute option's converted amount has to land to a
+        | product's own face_value_amount to count as the same denomination in
+        | a different currency (SyncProductToG2GJob's currency-aware attribute
+        | fallback). Deliberately its own setting, not buffer_percent above --
+        | that one is calibrated for pessimistic cost estimation, a different
+        | question with a different acceptable margin. A candidate outside
+        | this tolerance is never selected, however close it is; "closest
+        | wins" is not a rule this fallback follows.
+        */
+        'fx_face_value_tolerance_percent' => env('FX_FACE_VALUE_TOLERANCE_PERCENT', 5),
     ],
 
     /*
@@ -267,6 +294,37 @@ return [
          */
         'catalogue_cache_minutes' => (int) env('G2G_CATALOGUE_CACHE_MINUTES', 360),
 
+        /*
+         * The "How to Redeem" and closing-signature blocks appended to every G2G
+         * offer's description, below the product's own text — see
+         * SyncProductToG2GJob::buildG2GOfferDescription(). Kept here rather than
+         * hardcoded in the job so copy can be changed without a deploy. Generic
+         * on purpose: it has to read sensibly under a gift card, a game key, a
+         * top-up or a subscription alike, since nothing here knows which one a
+         * given product is.
+         */
+        'offer_redeem_instructions' => env(
+            'G2G_OFFER_REDEEM_INSTRUCTIONS',
+            "How to Redeem:\n".
+            "1. Visit the official platform or service associated with your purchased product.\n".
+            "2. Sign in to your account if required.\n".
+            "3. Find the appropriate Redeem, Activate, or Code Redemption section.\n".
+            "4. Enter the provided code exactly as shown and follow the on-screen instructions.\n".
+            "5. Complete the redemption process and confirm that your product, content, or balance has been successfully added.\n".
+            "\n".
+            "Important:\n".
+            "\xE2\x80\xA2 Make sure the product and region are correct before redeeming.\n".
+            "\xE2\x80\xA2 Do not share your code with anyone.\n".
+            "\xE2\x80\xA2 Once a code has been redeemed, it generally cannot be transferred or reused.\n".
+            "\xE2\x80\xA2 For platform-specific redemption issues, please contact the relevant platform's support team."
+        ),
+
+        'offer_signature' => env(
+            'G2G_OFFER_SIGNATURE',
+            'Thank you for choosing us! We truly appreciate your business and hope you enjoy your purchase. '.
+            'If you have any questions regarding your order, please feel free to contact us.'
+        ),
+
     ],
 
     /*
@@ -321,7 +379,7 @@ return [
         'min_merchant_rating'   => (float) env('KEYBIN_MIN_MERCHANT_RATING', 4.5),
         'min_merchant_orders'   => (int) env('KEYBIN_MIN_MERCHANT_ORDERS', 100),
         'max_bad_keys_percent'  => (float) env('KEYBIN_MAX_BAD_KEYS_PERCENT', 2),
-        'allowed_product_types' => ['cd_key', 'pin'],
+        'allowed_product_types' => ['key', 'giftcard', 'gift_card', 'cd_key', 'pin'],
 
         /*
          * Keybin has no separate sandbox host. These specific products settle with

@@ -5,7 +5,7 @@
         @include('admin.partials.page-header', [
             'icon' => 'bi bi-life-preserver',
             'title' => $ticket->subject,
-            'subtitle' => $ticket->reference.' · '.($ticket->customer?->email ?? 'deleted account'),
+            'subtitle' => ($ticket->isPriority() ? '⭑ PRIORITY SUPPORT · ' : '').$ticket->reference.' · '.($ticket->customer?->email ?? 'deleted account'),
         ])
     </div>
 
@@ -58,6 +58,9 @@
         <div class="col-lg-4">
             <div class="card premium-neo-card shadow-none">
                 <div class="card-body">
+                    @if ($ticket->isPriority())
+                        <p class="mb-2"><span class="custom-badge badge-warning">Priority support</span></p>
+                    @endif
                     <p class="mb-2"><b>Status</b> {{ $ticket->statusLabel() }}</p>
                     <p class="mb-2"><b>Type</b> {{ \App\Models\SupportTicket::CATEGORIES[$ticket->category] ?? 'Question' }}</p>
                     <p class="mb-2"><b>Order</b> {{ $ticket->order_reference ?: 'Not given' }}</p>

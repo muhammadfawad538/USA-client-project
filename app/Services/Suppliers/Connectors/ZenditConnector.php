@@ -515,8 +515,8 @@ class ZenditConnector extends AbstractSupplierConnector
             region: $country !== '' ? $matcher->normalizeRegion($country) : null,
             platform: $matcher->detectPlatform($name),
             brand: $matcher->normalizeBrand($brandName !== '' ? $brandName : (string) ($item['brand'] ?? '')),
-            faceValue: $this->money($item['price'] ?? null),
-            faceValueCurrency: $this->currencyOf($item['price'] ?? null),
+            faceValue: $this->money($this->faceValueBlock($item)),
+            faceValueCurrency: $this->currencyOf($this->faceValueBlock($item)),
             /*
              * Artwork and copy come from the brand, not the offer.
              *
@@ -640,14 +640,31 @@ class ZenditConnector extends AbstractSupplierConnector
 
     private function faceValueLabel(array $item): string
     {
-        $value    = $this->money($item['price'] ?? null);
-        $currency = $this->currencyOf($item['price'] ?? null);
+        $value    = $this->money($this->faceValueBlock($item));
+        $currency = $this->currencyOf($this->faceValueBlock($item));
 
         if ($value === null || $currency === null) {
             return '';
         }
 
         return rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.').' '.$currency;
+    }
+
+    /**
+     * The face value block for an offer.
+     *
+     * `send` is what the recipient actually receives, which is not always the same
+     * as `price` (e.g. a promotional offer sold at face value but delivering a bonus
+     * amount) -- confirmed live for ADIDAS_AT_001: send 5.00 EUR vs price 6.50 USD,
+     * two different currencies entirely, not just two amounts. This is the current
+     * API's field name for it. `sendBenefits` is kept as a second-choice fallback for
+     * an older field name of the same concept, in case any offer still carries it
+     * instead; `price` remains the last resort for the offers where neither is
+     * present, so those do not lose a face value entirely.
+     */
+    private function faceValueBlock(array $item): ?array
+    {
+        return $item['send'] ?? $item['sendBenefits'] ?? $item['price'] ?? null;
     }
 
     /**

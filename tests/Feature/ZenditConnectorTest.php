@@ -125,6 +125,50 @@ class ZenditConnectorTest extends TestCase
         $this->assertSame('1-800-BASKETS_US_001_EGIFT', $products[0]->supplierSku);
     }
 
+    /**
+     * The ADIDAS_AT_001 defect: the current API reports face value as `send`,
+     * not `sendBenefits` (an older field name of the same concept) -- the
+     * connector fell back to `price` whenever `send` was present but
+     * `sendBenefits` was not, so the storefront showed 6.50 USD (the generic
+     * list price) instead of the real 5.00 EUR benefit, a different amount in
+     * a different currency entirely. `send` must now win over both.
+     */
+    public function test_send_is_preferred_over_price_for_the_face_value(): void
+    {
+        Http::fake([self::API.'/vouchers/offers*' => Http::response([
+            'total' => 1, 'limit' => 200, 'offset' => 0, 'list' => [$this->offer([
+                'offerId' => 'ADIDAS_AT_001',
+                'send'    => ['currency' => 'EUR', 'currencyDivisor' => 100, 'fixed' => 500],
+                'price'   => ['currency' => 'USD', 'currencyDivisor' => 100, 'fixed' => 650],
+                'cost'    => ['currency' => 'USD', 'currencyDivisor' => 100, 'fixed' => 590],
+            ])],
+        ], 200)]);
+
+        $products = iterator_to_array($this->connector()->getCatalog());
+
+        $this->assertCount(1, $products);
+        $this->assertSame(5.0, $products[0]->faceValue, 'send.fixed 500 is 5.00 EUR, not price\'s 6.50 USD');
+        $this->assertSame('EUR', $products[0]->faceValueCurrency);
+        $this->assertSame(5.9, $products[0]->costPrice, 'cost is untouched by this fix: cost.fixed 590 is 5.90');
+        $this->assertSame('USD', $products[0]->currency, 'cost currency is untouched: still USD, not the face value\'s EUR');
+    }
+
+    /** `sendBenefits` still wins over `price` when an offer has no `send` at all -- the prior fallback order is preserved below it. */
+    public function test_sendbenefits_still_wins_over_price_when_send_is_absent(): void
+    {
+        Http::fake([self::API.'/vouchers/offers*' => Http::response([
+            'total' => 1, 'limit' => 200, 'offset' => 0, 'list' => [$this->offer([
+                'sendBenefits' => ['currency' => 'EUR', 'currencyDivisor' => 100, 'fixed' => 500],
+                'price'        => ['currency' => 'USD', 'currencyDivisor' => 100, 'fixed' => 650],
+            ])],
+        ], 200)]);
+
+        $products = iterator_to_array($this->connector()->getCatalog());
+
+        $this->assertSame(5.0, $products[0]->faceValue);
+        $this->assertSame('EUR', $products[0]->faceValueCurrency);
+    }
+
     /** Zendit rejects a list call without both pagination parameters. */
     public function test_the_catalogue_always_sends_the_required_pagination(): void
     {

@@ -517,4 +517,71 @@ class KeybinConnectorTest extends TestCase
 
         $this->assertSame([], $this->connector()->checkBalance());
     }
+
+    // ------------------------------------------------------- face value (denomination merge)
+
+    /**
+     * Keybin's API states no structured denomination at all -- confirmed live to
+     * merge every fixed-amount card of the same brand/region onto one product row
+     * (Product::keyFor() falls back to the literal 'VAR' identity slot for a null
+     * face value), so least-cost routing could pick a $10 card's offer for a
+     * listing named and sold as $50. Reading a clearly-stated amount out of the
+     * title is what stops that, for any brand -- nothing here names one.
+     */
+    public function test_a_denomination_stated_in_the_title_is_read_as_the_face_value(): void
+    {
+        $products = $this->walk([
+            $this->product(['id' => 'p1', 'name' => 'Steam Gift Card 50 USD - Steam Key - United States']),
+        ]);
+
+        $this->assertSame(50.0, $products[0]->faceValue);
+        $this->assertSame('USD', $products[0]->faceValueCurrency);
+    }
+
+    /** The code can come before the amount too -- "Gift Card EUR 25". */
+    public function test_a_denomination_with_the_currency_code_first_is_also_read(): void
+    {
+        $products = $this->walk([
+            $this->product(['id' => 'p1', 'name' => 'Xbox Live Gift Card EUR 25 - Europe']),
+        ]);
+
+        $this->assertSame(25.0, $products[0]->faceValue);
+        $this->assertSame('EUR', $products[0]->faceValueCurrency);
+    }
+
+    /** A currency symbol directly against the number is read the same way as a spelled-out code. */
+    public function test_a_currency_symbol_against_the_amount_is_read(): void
+    {
+        $products = $this->walk([
+            $this->product(['id' => 'p1', 'name' => 'PlayStation Network Gift Card £20 - PSN United Kingdom']),
+        ]);
+
+        $this->assertSame(20.0, $products[0]->faceValue);
+        $this->assertSame('GBP', $products[0]->faceValueCurrency);
+    }
+
+    /**
+     * A title with no clear amount must stay null, exactly as before -- this is
+     * the ordinary shape for a plain game key, and nothing here may guess one.
+     */
+    public function test_a_title_with_no_stated_amount_leaves_the_face_value_null(): void
+    {
+        $products = $this->walk([
+            $this->product(['id' => 'p1', 'name' => 'DOOM Steam Key GLOBAL']),
+        ]);
+
+        $this->assertNull($products[0]->faceValue);
+        $this->assertNull($products[0]->faceValueCurrency);
+    }
+
+    /** A subscription length ("3 Months") is not a currency and must not be misread as one. */
+    public function test_a_non_currency_number_in_the_title_is_not_mistaken_for_a_face_value(): void
+    {
+        $products = $this->walk([
+            $this->product(['id' => 'p1', 'name' => 'Xbox Live GOLD Subscription Card 3 Months Xbox Live GLOBAL']),
+        ]);
+
+        $this->assertNull($products[0]->faceValue);
+        $this->assertNull($products[0]->faceValueCurrency);
+    }
 }

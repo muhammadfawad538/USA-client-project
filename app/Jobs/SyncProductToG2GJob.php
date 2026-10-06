@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Events\SingleProductSyncEvent;
 use App\Models\G2GBrand;
 use App\Models\G2GCategory;
+use App\Models\G2GOffer;
 use App\Models\MarketplaceMatchReview;
 use App\Models\G2GProduct;
 use App\Models\G2GProductAttribute;
@@ -15,8 +16,13 @@ use App\Models\MarketplaceListing;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
 use App\Models\SyncLog;
+use App\Services\Catalog\StoreCategory;
+use App\Services\CurrencyConverter;
 use App\Services\Exceptions\ApiRateLimitException;
 use App\Services\Exceptions\AttributeUnresolvedException;
+use App\Services\Exceptions\CategoryUnresolvedException;
+use App\Services\Exceptions\G2GOfferNotFoundException;
+use App\Services\Exceptions\G2GProductNotFoundException;
 use App\Services\G2GProductMatcher;
 use App\Services\G2GService;
 use App\Services\Pricing\PricingEngine;
@@ -36,6 +42,91 @@ class SyncProductToG2GJob implements ShouldQueue
     /** Which marketplace this job lists to. Everything it records is keyed by it. */
     private const MARKETPLACE = \App\Models\MarketplaceOrder::MARKETPLACE_G2G;
 
+    /**
+     * Accept a scored category without review at or above this share of shared
+     * tokens. Same shape as G2GProductMatcher::CONFIDENT, kept separate because
+     * category names are short — two or three shared tokens out of a handful is
+     * already strong evidence, so a lower bar than the brand matcher's is fine and
+     * a higher one would send almost everything to review needlessly.
+     */
+    private const CATEGORY_CONFIDENT = 0.5;
+
+    /**
+     * /v2/products is paginated at 100 per page. A brand with many regional
+     * variants (Amazon, Apple, Google, ...) can sit well past page one, but a
+     * category can also be huge -- this bounds how far a single tier's search
+     * will follow `payload.after` before giving up, so one product's sync can't
+     * turn into a thousand-item crawl. 10 pages (1,000 products) matches the
+     * per-brand listing cap already documented in resolveG2GProduct() below.
+     */
+    private const MAX_PRODUCT_SEARCH_PAGES = 10;
+
+    /**
+     * The same bound, but for the category-alone tier specifically -- the one
+     * reached only once both the service+brand and brand+category tiers came
+     * back empty, which happens exactly when the brand isn't known locally at
+     * all (a brand past G2G's 1,000-brand listing cap, or one whose service has
+     * no real category for brand-based sync to ever reach). That tier has no
+     * brand filter, so it returns *every* brand's products under the category --
+     * "Accounts" alone already has 999 recorded products under one real
+     * category in this catalogue's own snapshot, right at MAX_PRODUCT_SEARCH_PAGES's
+     * edge. Kept as its own constant rather than raising MAX_PRODUCT_SEARCH_PAGES
+     * itself, since the brand-scoped tiers have no evidence of needing more and
+     * a uniform increase would raise live request cost everywhere for a problem
+     * that is concentrated in this one fallback tier.
+     */
+    private const MAX_CATEGORY_ONLY_SEARCH_PAGES = 20;
+
+    /**
+     * The category-alone budget for Game Keys specifically.
+     *
+     * G2G models each individual PC game title as its own distinct "brand"
+     * under the Gift Cards service (confirmed against this catalogue's own
+     * cached data: hundreds of "Gift Cards > <Title> PC - Steam > Global"
+     * rows, several already resolved to Retail Gift Cards by this job for
+     * other titles). That makes Retail Gift Cards/eGift Cards a flat bucket
+     * of what is effectively one brand per game -- a much larger population
+     * than the ordinary gift-card brands (Amazon, Razer, Steam Wallet, ...)
+     * MAX_CATEGORY_ONLY_SEARCH_PAGES was sized for. A title whose brand sits
+     * past G2G's own 1,000-brand-per-service listing cap can never be found
+     * this way regardless of page budget (confirmed live, separately), but a
+     * less common title that IS still within that cap can still sit past
+     * page 20 (2,000 items) of the category-alone listing -- tripled here,
+     * Game-Keys-only, so that case isn't truncated. Every other category
+     * keeps the original 20-page budget unchanged.
+     */
+    private const MAX_CATEGORY_ONLY_SEARCH_PAGES_GAME_KEYS = 60;
+
+    /**
+     * How many distinct G2G categories resolveBrandAndCategory() will verify
+     * against live candidates before giving up. Shared across every source of
+     * candidates (brand history, lexical ranking, sibling expansion, and the
+     * broader fallback over whatever's left) rather than a separate budget per
+     * source, so the combined worst case for one product stays bounded at
+     * MAX_CATEGORY_ATTEMPTS x MAX_PRODUCT_SEARCH_PAGES requests, however many
+     * categories exist in the local catalogue.
+     */
+    private const MAX_CATEGORY_ATTEMPTS = 8;
+
+    /**
+     * Minimum length the SHORTER of the two brand-comparison keys must have
+     * before containment alone is accepted as a match in tryCategoryCandidate()'s
+     * local brand lookup.
+     *
+     * Confirmed live for product #3818 ("7 Days to Die Steam Key GLOBAL"): the
+     * publisher lookup compared brand_slug "the fun pimps entertainment llc"
+     * against every cached G2GBrand in the service and accepted a brand named
+     * just "R" (brand_id lgc_game_19747), because "r" is a bare substring of
+     * "...ente-r-tainment...". That false match pre-empted the Game Key title
+     * fallback below from ever running -- the correct "7 Days to Die" brand
+     * (lgc_game_29006) was sitting in the very same cached list. Guards only
+     * against this degenerate 1-2 character case; every brand name actually
+     * used anywhere in this catalogue's own tests and cached data is 3+
+     * characters once reduced to its comparison key, so this does not affect
+     * any genuine match.
+     */
+    private const MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT = 3;
+
     protected Product $product;
 
     public int $tries = 3;
@@ -53,6 +144,10 @@ class SyncProductToG2GJob implements ShouldQueue
 
     public function __construct(Product $product)
     {
+        // A manual, single-product push. Its own queue keeps it from waiting behind
+        // a large background catalogue sync -- see g2g-bulk on the metadata jobs.
+        $this->onQueue('g2g-priority');
+
         $this->product = $product;
     }
 
@@ -106,8 +201,9 @@ class SyncProductToG2GJob implements ShouldQueue
 
             $finalG2GPrice     = $pricing['final_g2g_price'];
             $originalPrice     = $pricing['original_price'];
-            $markupPercentage  = $pricing['markup_percentage']; 
+            $markupPercentage  = $pricing['markup_percentage'];
             $profitAmount      = $pricing['profit_amount'];
+            $listCurrency      = $pricing['currency'] ?? $product->face_value_currency ?? 'USD';
             $faceValueCurrency = $product->face_value_currency ?? 'USD';
 
             $g2gProductId = $mapping->g2g_product_id ?? null;
@@ -115,44 +211,53 @@ class SyncProductToG2GJob implements ShouldQueue
             $serviceId    = null;
             $brandId      = null;
 
+            // A manual mapping always wins, and must win immediately -- over a fresh
+            // resolution and over whatever the mapping already had cached. It used
+            // to apply only when $g2gProductId was still empty, which meant an
+            // operator fixing a wrong match in Match Review had no effect at all
+            // once the job had already cached *any* id, however wrong: the override
+            // existed, was correct, and was silently never read. An operator only
+            // creates one to correct what automatic resolution picked, so it must be
+            // able to overrule a cached id, not just fill in a missing one.
+            $override = MarketplaceProductOverride::forMarketplace(self::MARKETPLACE)
+                ->where('product_id', $product->id)
+                ->first();
+
+            if ($override) {
+                if ($g2gProductId && $g2gProductId !== $override->g2g_product_id) {
+                    Log::info(sprintf(
+                        '[MATCH] Manual override for "%s" -> %s replaces the cached id %s.',
+                        $product->name, $override->g2g_product_id, $g2gProductId
+                    ));
+                } else {
+                    Log::info("[MATCH] Manual override for \"{$product->name}\" -> {$override->g2g_product_id}");
+                }
+
+                $g2gProductId = $override->g2g_product_id;
+
+                $existingG2GProduct = G2GProduct::where('product_id', $g2gProductId)->first();
+                $categoryId = $existingG2GProduct->category_id ?? $categoryId;
+                $serviceId  = $existingG2GProduct->service_id ?? null;
+                $brandId    = $existingG2GProduct->brand_id ?? null;
+
+                $this->clearReview($product);
+            }
+
+            $preFetchedCandidates = null;
+            $preComputedMatch     = null;
+
             if (! $g2gProductId) {
-                $matchedBrand = G2GBrand::where('brand_name', 'LIKE', '%' . $product->brand_slug . '%')->first();
-                if ($matchedBrand) {
-                    $brandId = $matchedBrand->brand_id;
-                }
+                $resolution = $this->resolveBrandAndCategory($g2gService, $product);
+                $categoryId = $resolution['category_id'];
+                $serviceId  = $resolution['service_id'];
+                $brandId    = $resolution['brand_id'];
 
-                $cleanCategorySlug = str_replace(['-', ' '], '', strtolower($product->category ?? ''));
-
-                $matchedCategory = G2GCategory::whereRaw(
-                    "LOWER(REPLACE(REPLACE(category_name, '-', ''), ' ', '')) = ?",
-                    [$cleanCategorySlug]
-                )->first();
-
-                if (! $matchedCategory) {
-                    $matchedCategory = G2GCategory::whereRaw(
-                        "LOWER(REPLACE(REPLACE(category_name, '-', ''), ' ', '')) LIKE ?",
-                        ['%' . $cleanCategorySlug . '%']
-                    )->orderByRaw('parent_id IS NULL ASC')->first();
-                }
-
-                if (! $matchedCategory) {
-                    if (in_array($cleanCategorySlug, ['giftcard', 'giftcards'])) {
-                        $matchedCategory = G2GCategory::where('category_name', 'LIKE', '%Gift Cards%')->first();
-                    } elseif (in_array($cleanCategorySlug, ['paymentcard', 'paymentcards'])) {
-                        $matchedCategory = G2GCategory::where('category_name', 'LIKE', '%Payment Cards%')->first();
-                    } elseif (in_array($cleanCategorySlug, ['gamecard', 'gamecards'])) {
-                        $matchedCategory = G2GCategory::where('category_name', 'LIKE', '%Game Cards%')
-                            ->orWhere('category_name', 'LIKE', '%Games%')
-                            ->first();
-                    }
-                }
-
-                if (! $matchedCategory) {
-                    throw new \Exception("G2G Category mapping not found for category: '{$product->category}'");
-                }
-
-                $categoryId = $matchedCategory->category_id;
-                $serviceId  = $matchedCategory->service_id;
+                // The candidates and match that already proved this category
+                // confident, carried straight into lookupG2GProductId() below so
+                // it doesn't re-search or re-score a category resolveBrandAndCategory()
+                // just verified.
+                $preFetchedCandidates = $resolution['candidates'] ?? null;
+                $preComputedMatch     = $resolution['match'] ?? null;
             } else {
                 Log::info("Using existing G2G Product ID from Mapping: {$g2gProductId}");
             }
@@ -160,39 +265,23 @@ class SyncProductToG2GJob implements ShouldQueue
             $returnedOfferId = $mapping->g2g_offer_id;
 
             if ($enableLiveApi) {
+                // Whether this run started from a mapping's cached id rather than a
+                // fresh match just now. Only a cached id is a candidate for the
+                // "stale, re-match once" recovery below -- a freshly resolved id
+                // that G2G still rejects is a different problem, not staleness, and
+                // retrying it would just repeat the same failure.
+                $usedCachedProductId = (bool) $g2gProductId;
+
+                // Computed once so the exact string sent to G2G below is the exact
+                // string persistLocalOffer() writes into g2g_offers.description --
+                // never recomputed between the two, however many retries this run
+                // takes.
+                $offerDescription = $this->buildG2GOfferDescription($product);
+
                 if (! $g2gProductId) {
-                    $queryServiceId  = $serviceId ?? '';
-                    $queryCategoryId = $categoryId ?? '';
-                    $queryBrandId    = $brandId ?? '';
-
-                    if (! empty($queryServiceId) && ! empty($queryBrandId)) {
-                        $g2gProductsResponse = $g2gService->products($queryServiceId, $queryBrandId, '');
-                    }
-
-                    if (empty($g2gProductsResponse['payload']['product_list']) && ! empty($queryCategoryId) && ! empty($queryBrandId)) {
-                        $g2gProductsResponse = $g2gService->products('', $queryBrandId, $queryCategoryId);
-                    }
-
-                    if (empty($g2gProductsResponse['payload']['product_list']) && ! empty($queryCategoryId)) {
-                        $g2gProductsResponse = $g2gService->products('', '', $queryCategoryId);
-                    }
-
-                    $productList = $g2gProductsResponse['payload']['product_list'] ?? [];
-
-                    $selectedProd = $this->resolveG2GProduct($product, $productList);
-
-                    if ($selectedProd) {
-                        $g2gProductId = $selectedProd['product_id'] ?? null;
-                        G2GProduct::updateOrCreate(
-                            ['product_id' => $g2gProductId],
-                            [
-                                'service_id'   => $serviceId,
-                                'brand_id'     => $brandId,
-                                'category_id'  => $categoryId,
-                                'product_name' => $selectedProd['product_name'] ?? 'Unknown Product',
-                            ]
-                        );
-                    }
+                    $g2gProductId = $this->lookupG2GProductId(
+                        $g2gService, $product, $serviceId, $categoryId, $brandId, $preFetchedCandidates, $preComputedMatch
+                    );
                 }
 
                 if (! $g2gProductId) {
@@ -202,37 +291,94 @@ class SyncProductToG2GJob implements ShouldQueue
                     throw new \Exception("No confident product match found on G2G for '{$product->name}'. Queued for manual review.");
                 }
 
-                $liveAttributesResponse = $g2gService->productAttributes($g2gProductId);
-                $offerAttributes = $this->buildAndStoreOfferAttributes(
-                    $liveAttributesResponse,
-                    $g2gProductId,
+                try {
+                    [$returnedOfferId, $apiQty] = $this->pushG2GOffer(
+                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency, $offerDescription
+                    );
+                } catch (G2GOfferNotFoundException $e) {
+                    Log::warning(sprintf(
+                        '[G2G SYNC] "%s": cached G2G offer id "%s" is stale (%s). Clearing it and creating a new offer.',
+                        $product->name,
+                        $mapping->g2g_offer_id,
+                        $e->getMessage()
+                    ));
+
+                    // Only the offer id is bad -- productAttributes() already
+                    // returned 200 for this g2g_product_id inside pushG2GOffer()
+                    // above, so there is nothing to re-match. Clearing it is what
+                    // makes upsertOffer() POST a new offer instead of PATCHing the
+                    // dead one.
+                    //
+                    // Both the model and the local variable, same reason as the
+                    // product-id recovery below: $returnedOfferId was already set
+                    // from the mapping's old value before this block ran, so if
+                    // the retry also fails, the generic catch's
+                    // `$returnedOfferId ?? $mapping->g2g_offer_id` fallback must
+                    // not resolve back to this same dead id.
+                    $mapping->g2g_offer_id = null;
+                    $mapping->save();
+                    $returnedOfferId = null;
+
+                    // One retry only, same as the product-id recovery below -- no
+                    // nested try, so a second failure here propagates straight to
+                    // handle()'s outer catches rather than looping.
+                    [$returnedOfferId, $apiQty] = $this->pushG2GOffer(
+                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency, $offerDescription
+                    );
+                } catch (G2GProductNotFoundException $e) {
+                    if (! $usedCachedProductId) {
+                        throw $e;
+                    }
+
+                    Log::warning(sprintf(
+                        '[G2G SYNC] "%s": cached G2G product id "%s" is stale (%s). Clearing it and re-matching once.',
+                        $product->name,
+                        $g2gProductId,
+                        $e->getMessage()
+                    ));
+
+                    // Clear it now, not only in the final mapping update below -- if
+                    // the re-match or the retry also fails, the generic catch block
+                    // must not fall back to this same dead id via `?? $mapping->...`.
+                    $mapping->g2g_product_id = null;
+                    $mapping->save();
+                    $g2gProductId = null;
+
+                    $resolution = $this->resolveBrandAndCategory($g2gService, $product);
+                    $categoryId = $resolution['category_id'];
+                    $serviceId  = $resolution['service_id'];
+                    $brandId    = $resolution['brand_id'];
+
+                    $g2gProductId = $this->lookupG2GProductId(
+                        $g2gService, $product, $serviceId, $categoryId, $brandId,
+                        $resolution['candidates'] ?? null, $resolution['match'] ?? null
+                    );
+
+                    if (! $g2gProductId) {
+                        throw new \Exception(
+                            "The previous G2G listing for '{$product->name}' no longer exists on G2G, and no confident replacement match was found. Queued for manual review."
+                        );
+                    }
+
+                    // One retry only. If this also throws, it propagates to the
+                    // outer catch below same as any other failure -- no further
+                    // recovery attempt, so this cannot loop.
+                    [$returnedOfferId, $apiQty] = $this->pushG2GOffer(
+                        $g2gService, $product, $mapping, $g2gProductId, $finalG2GPrice, $listCurrency, $offerDescription
+                    );
+                }
+
+                $this->persistLocalOffer(
                     $product,
-                    MarketplaceProductOverride::forMarketplace(self::MARKETPLACE)
-                        ->where('product_id', $product->id)
-                        ->first()
+                    $g2gProductId,
+                    (string) $returnedOfferId,
+                    (float) $finalG2GPrice,
+                    strtoupper($listCurrency),
+                    $apiQty,
+                    $serviceId,
+                    $brandId,
+                    $offerDescription
                 );
-
-                $payload = [
-                    'product_id'               => (string) trim($g2gProductId),
-                    'offer_attributes'         => $offerAttributes,
-                    'unit_price'               => (float) $finalG2GPrice,
-                    'min_qty'                  => 1,
-                    'api_qty'                  => ($product->live_feed && $product->is_available) ? 100 : 0,
-                    'low_stock_alert_qty'      => 2,
-                    'sales_territory_settings' => ['settings_type' => 'global', 'countries' => []],
-                    'delivery_method_ids'      => $this->extractDeliveryMethods($liveAttributesResponse),
-                ];
-
-                if (empty($mapping->g2g_offer_id)) {
-                    $payload['currency'] = strtoupper($product->face_value_currency ?? 'USD');
-                }
-
-                $response = $g2gService->upsertOffer($payload, $mapping->g2g_offer_id);
-                if (! isset($response['payload']['offer_id'])) {
-                    throw new \Exception('Invalid API response structure during offer upsert: ' . json_encode($response));
-                }
-
-                $returnedOfferId = $response['payload']['offer_id']; 
             } else {
                 $returnedOfferId = $mapping->g2g_offer_id ?? null; 
             }
@@ -277,7 +423,14 @@ class SyncProductToG2GJob implements ShouldQueue
             // where a person can pin it, rather than being published as a guess.
             Log::warning(sprintf('[G2G SYNC] "%s" needs a listing attribute set by hand: %s', $product->name, $e->getMessage()));
 
-            $this->queueAttributeReview($product, $e);
+            // An operator who already resolved this product's mapping by hand
+            // ($override, loaded above) made the authoritative call -- an
+            // unrelated attribute group G2G also wants decided is not a reason
+            // to undo that and send it back to Manual Mapping looking unresolved
+            // again. Only reopen the review when there is no override to defer to.
+            if (! $override) {
+                $this->queueAttributeReview($product, $e);
+            }
 
             $mapping->update([
                 'g2g_product_id'  => $g2gProductId ?? $mapping->g2g_product_id,
@@ -290,6 +443,29 @@ class SyncProductToG2GJob implements ShouldQueue
                 'status'       => 'skipped',
                 'completed_at' => now(),
                 'message'      => 'Held for manual attribute selection. Nothing was listed.',
+            ]);
+
+            event(new SingleProductSyncEvent($product->id, 'warning', $e->getMessage()));
+
+            return;
+        } catch (CategoryUnresolvedException $e) {
+            // Same reasoning as AttributeUnresolvedException: a category guessed on
+            // a weak signal is how a top-up ends up filed under Gift Cards or the
+            // reverse. Route it to the same review queue instead of listing it under
+            // whatever scored highest, however low that was.
+            Log::warning(sprintf('[G2G SYNC] "%s" needs a category set by hand: %s', $product->name, $e->getMessage()));
+
+            $this->queueCategoryReview($product, $e);
+
+            $mapping->update([
+                'status' => 'needs_review',
+                'error'  => Str::limit($e->getMessage(), 250),
+            ]);
+
+            $syncLog->update([
+                'status'       => 'skipped',
+                'completed_at' => now(),
+                'message'      => 'Held for manual category selection. Nothing was listed.',
             ]);
 
             event(new SingleProductSyncEvent($product->id, 'warning', $e->getMessage()));
@@ -352,6 +528,37 @@ class SyncProductToG2GJob implements ShouldQueue
     }
 
     /**
+     * Laravel's only hook for a job the queue itself gives up on -- tries exhausted,
+     * retryUntil() expired, or a worker died mid-reservation and the next pickup found
+     * attempts already over the limit. None of those reach handle()'s own try/catch,
+     * so without this the product is left exactly as it was before the sync was ever
+     * attempted: no SyncLog row, no mapping status, nothing in Match Reviews. Found
+     * exactly this way for product 3818 ("7 Days to Die Steam Key GLOBAL") -- a
+     * MaxAttemptsExceededException in failed_jobs with zero trace anywhere else.
+     */
+    public function failed(\Throwable $exception): void
+    {
+        SyncLog::create([
+            'provider'     => 'g2g',
+            'type'         => 'export',
+            'entity'       => 'single_product_sync',
+            'status'       => 'failed',
+            'started_at'   => now(),
+            'completed_at' => now(),
+            'payload'      => ['product_id' => $this->product->id, 'product_name' => $this->product->name],
+            'message'      => Str::limit($exception->getMessage(), 250),
+        ]);
+
+        G2GProductMapping::updateOrCreate(
+            ['product_id' => $this->product->id],
+            [
+                'status' => 'failed',
+                'error'  => Str::limit($exception->getMessage(), 250),
+            ]
+        );
+    }
+
+    /**
      * Resolve the G2G product this local product should be listed against.
      *
      * Replaces matchG2GProductSmart(), which compared only the first word of the
@@ -392,7 +599,750 @@ class SyncProductToG2GJob implements ShouldQueue
         return $candidate + ['locked' => $locks];
     }
 
-    private function resolveG2GProduct(Product $product, array $candidates): ?array
+    /**
+     * Brand + category resolution for a product with no G2G product id yet.
+     *
+     * Extracted so the stale-id recovery in handle() can re-run exactly this step
+     * rather than duplicating it -- it used to be inline only where a mapping had
+     * never been matched before.
+     *
+     * resolveG2GCategory() alone used to pick a single category by name and trust
+     * it absolutely -- correct for Amazon (genuinely listed under "Retail Gift
+     * Cards"), wrong for Apple/Razer/Google (only under the sibling "eGift
+     * Cards") and wrong again for Free Fire/Mobile Legends (under "Top Up", a
+     * branch whose own tokens share no words at all with "gaming gift card").
+     * Neither failure is brand-specific: it is category selection having exactly
+     * one guess and no way to recover once it turns out wrong.
+     *
+     * This verifies candidates instead of trusting the first guess: a bounded
+     * sequence of categories -- one this same brand resolved to before, then
+     * lexically ranked real categories and their siblings, then whatever's left
+     * -- each checked against live G2G candidates through the same matcher that
+     * already decides the final answer, stopping at the first one that actually
+     * produces a confident match. MAX_CATEGORY_ATTEMPTS bounds the whole search
+     * regardless of which source found the winner.
+     *
+     * @throws CategoryUnresolvedException
+     */
+    private function resolveBrandAndCategory(G2GService $g2gService, Product $product): array
+    {
+        $categoryMatch = $this->resolveG2GCategory($product);
+        $attempts      = 0;
+        $tried         = [];
+
+        // The base lexical pick's own attempt, kept even when not confident --
+        // if nothing else in the search scores better, this is exactly what the
+        // old single-shot resolver would have returned: a reasonably-identified
+        // category with no confident G2G *product* match, which is a listing
+        // failure for lookupG2GProductId() to report, not a category one.
+        $basePickAttempt = null;
+
+        // Tier 1: a category this exact brand has resolved to before, from our
+        // own cached G2G catalogue. Tried first because it costs nothing but a
+        // local scan, but never trusted on its own -- a stale or simply wrong
+        // historical entry (a bad manual override, once, is enough to leave one)
+        // must still fail the same live verification as any other candidate.
+        $historyCategory = $this->categoryFromBrandHistory($product);
+
+        if ($historyCategory !== null) {
+            // A brand can exist on G2G as more than one kind of listing --
+            // gift cards, accounts, subscriptions -- and history alone can't
+            // tell them apart; it only knows this brand appeared *somewhere*
+            // before. When the base lexical pick is itself confident, it's a
+            // reliable enough local signal of what *kind* of product this is
+            // to sanity-check the history hint against: if the hint's own
+            // category name shares not one taxonomy word with the product's
+            // own classification, it's almost certainly a different kind of
+            // listing (a real "Accounts" hit for a gift card, not a stale or
+            // wrong one) and is skipped in favour of Tier 2/3 below.
+            //
+            // Left ungated when the base pick isn't confident -- exactly the
+            // shape of a product whose own category words don't lexically
+            // match its real G2G category at all (Free Fire/Mobile Legends
+            // under "Top Up", found only by the broader search below). There
+            // is no reliable local signal to second-guess history with in
+            // that case, since the base pick would score the *same* history
+            // hint at zero too.
+            $historyTypeCompatible = ! $categoryMatch['confident']
+                || $this->tokenOverlapScore(
+                    $this->categorySignalTokens($product),
+                    $this->tokenize($historyCategory->category_name)
+                ) > 0.0;
+
+            if ($historyTypeCompatible) {
+                $attempt = $this->tryCategoryCandidate($g2gService, $product, $historyCategory, $tried);
+                $attempts++;
+
+                if ($attempt['confident']) {
+                    return $attempt;
+                }
+            }
+        }
+
+        // Tier 2 + 3 share one list and one budget: lexically ranked real
+        // categories (siblings of a scoring category included, even at zero
+        // score of their own) first, then whatever's left, ordered to prefer
+        // services with existing G2G activity over completely uncharted ones.
+        // A product that matches on the first or second try -- the common case,
+        // including Amazon -- never reaches the far end of this list at all.
+        foreach ($this->rankedCategoryCandidates($product) as $candidate) {
+            if ($attempts >= self::MAX_CATEGORY_ATTEMPTS) {
+                break;
+            }
+
+            if (isset($tried[$candidate->category_id])) {
+                continue;
+            }
+
+            if (! $this->isCategoryTypeCompatible($product, $candidate)) {
+                continue;
+            }
+
+            $attempt = $this->tryCategoryCandidate($g2gService, $product, $candidate, $tried);
+            $attempts++;
+
+            if ($attempt['confident']) {
+                return $attempt;
+            }
+
+            if ($basePickAttempt === null
+                && $categoryMatch['category'] !== null
+                && $candidate->category_id === $categoryMatch['category']->category_id
+            ) {
+                $basePickAttempt = $attempt;
+            }
+        }
+
+        if ($categoryMatch['confident'] && $basePickAttempt !== null) {
+            return $basePickAttempt;
+        }
+
+        throw new CategoryUnresolvedException(
+            $product->category,
+            $categoryMatch['category']?->category_name,
+            $categoryMatch['score']
+        );
+    }
+
+    /**
+     * Resolve one candidate category's own scoped brand and check quietly
+     * whether it actually has a confident match for $product -- no persistence,
+     * no review-queue writes. Those belong only to whichever category
+     * resolveBrandAndCategory() ends up accepting, not to every candidate
+     * considered on the way there; lookupG2GProductId() still does that
+     * bookkeeping exactly once, for the winner.
+     *
+     * Always returns the attempt, never null -- 'confident' says whether it
+     * actually won. resolveBrandAndCategory() keeps the base lexical pick's own
+     * (possibly unconfident) attempt so it can still fall back to that category
+     * exactly as before if nothing scores better, without searching it twice.
+     *
+     * @param  array<string, bool>  $tried  category_id => true, updated in place
+     */
+    private function tryCategoryCandidate(
+        G2GService $g2gService,
+        Product $product,
+        G2GCategory $candidate,
+        array &$tried
+    ): array {
+        $tried[$candidate->category_id] = true;
+
+        $serviceId = $candidate->service_id;
+
+        // Same reasoning as before: a brand id only means something within the
+        // service it was listed under, so this is scoped to the candidate's own
+        // service, never a same-named brand cached under a different one.
+        //
+        // A blank brand_slug must not run a lookup at all -- comparing '' against
+        // every brand name would match every row and hand back an arbitrary one,
+        // silently scoping the whole search to the wrong brand.
+        //
+        // Matched in PHP rather than a SQL LIKE: our own brand_slug and G2G's own
+        // brand_name spell a multi-word brand differently ("freefire" vs "Free
+        // Fire") often enough that a raw substring test misses a brand that is
+        // genuinely cached, correctly, under that exact service -- confirmed live
+        // for Free Fire, where "Free Fire" sat right there in g2g_brands and
+        // never matched. brandComparisonKey() collapses both sides to the same
+        // lowercase, separator-free form first, so the two agree regardless of
+        // which side happens to keep a space.
+        $matchedBrand = null;
+        $matcher      = new G2GProductMatcher();
+
+        if (trim((string) $product->brand_slug) !== '') {
+            // A bare instance, not app(G2GProductMatcher::class): normalizeBrand()
+            // is pure string parsing with nothing to fake in a test, unlike
+            // match() itself (called below through the container, where tests do
+            // stub it) -- going through the container here would mean any test
+            // that mocks only match() breaks on this too. Same reasoning as
+            // categoryFromBrandHistory()'s own bare instance above.
+            $targetKey = $this->brandComparisonKey($matcher, (string) $product->brand_slug);
+
+            if ($targetKey !== '') {
+                $matchedBrand = G2GBrand::where('service_id', $serviceId)
+                    ->get(['brand_id', 'brand_name'])
+                    ->first(function ($brand) use ($matcher, $targetKey) {
+                        $brandKey = $this->brandComparisonKey($matcher, (string) $brand->brand_name);
+
+                        return $this->brandKeysMatch($targetKey, $brandKey);
+                    });
+            }
+        }
+
+        /*
+         * A Game Key's brand_slug is its publisher (Product::brand_name for a
+         * game deliberately reads the publisher, not the title -- see
+         * SyncSupplierCatalogJob's own comment on why). G2G has no notion of
+         * "publisher" here: it lists the game's own title as the brand
+         * ("No Man's Sky", "7 Days to Die"), so a publisher-scoped lookup
+         * above finds nothing for the vast majority of Game Keys, and finds
+         * nothing at all when brand_slug is blank.
+         *
+         * Falls back to the same normalised title identityFor() already
+         * computes for a Game Key's own unified_key -- reused as-is, not
+         * reparsed -- and searches it the exact same way the publisher
+         * lookup above does. This only changes which brand_id narrows
+         * searchOneCategory()'s search; it never selects a product or
+         * attribute by itself, and every existing G2GProductMatcher
+         * confidence/review rule below still applies unchanged.
+         */
+        if ($matchedBrand === null && $product->store_category === StoreCategory::GAME_KEYS) {
+            $titleKey = $this->brandComparisonKey($matcher, Product::normaliseTitle(
+                $product->name, $product->platform, $product->region_code
+            ));
+
+            if ($titleKey !== '') {
+                $matchedBrand = G2GBrand::where('service_id', $serviceId)
+                    ->get(['brand_id', 'brand_name'])
+                    ->first(function ($brand) use ($matcher, $titleKey) {
+                        $brandKey = $this->brandComparisonKey($matcher, (string) $brand->brand_name);
+
+                        return $this->brandKeysMatch($titleKey, $brandKey);
+                    });
+            }
+        }
+
+        $brandId = $matchedBrand->brand_id ?? null;
+
+        $productList = $this->searchOneCategory($g2gService, $product, $candidate, $brandId);
+        $matchResult = empty($productList) ? null : app(G2GProductMatcher::class)->match($product, $productList);
+
+        // Both the exact candidates checked and the match computed from them
+        // are carried through rather than redone: lookupG2GProductId() uses
+        // them directly for whichever category resolveBrandAndCategory() ends
+        // up accepting, so it is never searched or scored a second time to
+        // actually use it.
+        return [
+            'category_id' => $candidate->category_id,
+            'service_id'  => $serviceId,
+            'brand_id'    => $brandId,
+            'candidates'  => $productList,
+            'match'       => $matchResult,
+            'confident'   => $matchResult['confident'] ?? false,
+        ];
+    }
+
+    /**
+     * A brand identity key for comparing our own brand_slug against G2G's own
+     * brand_name -- lowercase, alphanumeric only, every separator (space,
+     * hyphen, punctuation) removed entirely. Reuses
+     * G2GProductMatcher::normalizeBrand() first so ordinary noise words agree
+     * the same way brand scoring already treats them, then collapses
+     * whatever text is left to a bare key. "Free Fire" and "freefire" must
+     * resolve to the same identity regardless of which side happens to keep
+     * the space -- neither spelling is more correct than the other, and
+     * nothing here is specific to any one brand.
+     */
+    private function brandComparisonKey(G2GProductMatcher $matcher, string $value): string
+    {
+        return preg_replace('/[^a-z0-9]/', '', strtolower($matcher->normalizeBrand($value))) ?? '';
+    }
+
+    /**
+     * Whether two brand-comparison keys are close enough to accept as the same
+     * brand -- containment either direction, but only once both sides clear
+     * MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT. Shared by the publisher lookup and
+     * the Game Key title fallback above, so a short-brand false positive is
+     * fixed in exactly one place for both.
+     */
+    private function brandKeysMatch(string $targetKey, string $brandKey): bool
+    {
+        if ($targetKey === '' || $brandKey === '') {
+            return false;
+        }
+
+        if (min(strlen($targetKey), strlen($brandKey)) < self::MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT) {
+            return false;
+        }
+
+        return str_contains($brandKey, $targetKey) || str_contains($targetKey, $brandKey);
+    }
+
+    /**
+     * The same three-tier search lookupG2GProductId() runs (service+brand, then
+     * brand+category, then category alone) for one candidate category, without
+     * finalizing anything -- shared by the quiet verification above and by
+     * lookupG2GProductId() itself, so a category is always searched the exact
+     * same way whether it is being tried or already accepted.
+     */
+    private function searchOneCategory(
+        G2GService $g2gService,
+        Product $product,
+        G2GCategory $candidate,
+        ?string $brandId
+    ): array {
+        $serviceId    = $candidate->service_id ?? '';
+        $categoryId   = $candidate->category_id ?? '';
+        $queryBrandId = $brandId ?? '';
+
+        $productList = [];
+
+        if (! empty($serviceId) && ! empty($queryBrandId)) {
+            $productList = $this->searchG2GProductsPaginated($g2gService, $product, $serviceId, $queryBrandId, '');
+        }
+
+        if (empty($productList) && ! empty($categoryId) && ! empty($queryBrandId)) {
+            $productList = $this->searchG2GProductsPaginated($g2gService, $product, '', $queryBrandId, $categoryId);
+        }
+
+        if (empty($productList) && ! empty($categoryId)) {
+            $productList = $this->searchG2GProductsPaginated(
+                $g2gService, $product, '', '', $categoryId, $this->categoryOnlySearchPageBudget($product)
+            );
+        }
+
+        return $productList;
+    }
+
+    /**
+     * The category-alone tier's page budget for $product -- the higher,
+     * Game-Keys-only limit when it applies, the original budget for every
+     * other category/store_category. See MAX_CATEGORY_ONLY_SEARCH_PAGES_GAME_KEYS's
+     * own docblock for why Game Keys need more room here specifically.
+     */
+    private function categoryOnlySearchPageBudget(Product $product): int
+    {
+        return $product->store_category === StoreCategory::GAME_KEYS
+            ? self::MAX_CATEGORY_ONLY_SEARCH_PAGES_GAME_KEYS
+            : self::MAX_CATEGORY_ONLY_SEARCH_PAGES;
+    }
+
+    /**
+     * A category this exact brand has resolved to before, read from our own
+     * cached G2G catalogue -- a hint to verify, never an answer to trust.
+     *
+     * G2GProduct.category_id is usually blank (only this job's own successful
+     * resolutions ever fill it in; the bulk catalogue sync does not), so this
+     * reads G2G's own taxonomy label instead: product_name always carries it as
+     * the first segment ("Top Up > Free Fire > TH"), and G2GProductMatcher
+     * already knows how to read a brand off that same string -- reused here
+     * rather than re-parsing it a second way.
+     */
+    private function categoryFromBrandHistory(Product $product): ?G2GCategory
+    {
+        // A bare instance, not app(G2GProductMatcher::class): parseLocalProduct()
+        // and parseG2GProductName() are pure string parsing with nothing to fake
+        // in a test, unlike match() itself (called elsewhere in this job through
+        // the container, where tests do stub it) -- going through the container
+        // here would mean any test that mocks only match() breaks on these too.
+        $matcher     = new G2GProductMatcher();
+        $localBrand  = $matcher->parseLocalProduct($product)['brand'];
+
+        if ($localBrand === '') {
+            return null;
+        }
+
+        foreach (
+            G2GProduct::whereNotNull('product_name')
+                ->where('product_name', '!=', '')
+                ->whereNotNull('service_id')
+                ->where('service_id', '!=', '')
+                ->select(['product_name', 'service_id'])
+                ->cursor() as $historic
+        ) {
+            $remote = $matcher->parseG2GProductName((string) $historic->product_name);
+
+            if ($remote['brand'] === '' || $remote['brand'] !== $localBrand) {
+                continue;
+            }
+
+            $taxonomyLabel = trim(explode('>', (string) $historic->product_name)[0] ?? '');
+
+            if ($taxonomyLabel === '') {
+                continue;
+            }
+
+            $category = G2GCategory::where('service_id', $historic->service_id)
+                ->where('category_name', $taxonomyLabel)
+                ->where('category_id', 'NOT LIKE', 'virtual_%')
+                ->first();
+
+            if ($category !== null) {
+                return $category;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Every real (non-virtual) category worth attempting for $product, ordered
+     * rather than reduced to one winner:
+     *
+     * 1. Lexical score, same scoring resolveG2GCategory() uses -- descending.
+     * 2. How many G2GProduct rows are cached directly under that exact
+     *    category_id -- descending. Lexical score alone cannot separate two
+     *    categories that share the same name (G2G's own taxonomy has more
+     *    than one "Digital Pins"/"Top Up" row under different, often stale,
+     *    parents -- a pre-existing data quality artifact, not touched here),
+     *    since they score identically; this is what stops the search budget
+     *    being spent on an empty duplicate before ever reaching the one that
+     *    actually has the product, generically, for any category name and any
+     *    product -- nothing here is keyed to a specific brand or category.
+     * 3. Every sibling (same parent_id) of a category placed in the list is
+     *    added alongside it, even at zero score of its own -- what makes
+     *    "eGift Cards" reachable purely because "Retail Gift Cards" scored
+     *    well, with no wording of "eGift Cards" itself required to match.
+     * 4. Among remaining ties (most often every category that scores exactly
+     *    zero AND has no cached products of its own, which covers a wholly
+     *    different-worded branch like "Games" -> "Top Up"), prefer a category
+     *    whose service already has any cached G2GProduct activity at all -- a
+     *    coarser, service-level fallback signal for when the category-level
+     *    one above has nothing to go on either.
+     *
+     * The caller bounds how far down this list it actually goes
+     * (MAX_CATEGORY_ATTEMPTS) -- this method only orders the full set.
+     */
+    private function rankedCategoryCandidates(Product $product): \Illuminate\Support\Collection
+    {
+        $tokens     = $this->categorySignalTokens($product);
+        $categories = G2GCategory::where('category_id', 'NOT LIKE', 'virtual_%')->get();
+
+        if ($categories->isEmpty()) {
+            return collect();
+        }
+
+        $servicesWithHistory = G2GProduct::whereNotNull('service_id')
+            ->where('service_id', '!=', '')
+            ->select('service_id')
+            ->distinct()
+            ->pluck('service_id')
+            ->flip();
+
+        $productCountsByCategory = G2GProduct::whereNotNull('category_id')
+            ->where('category_id', '!=', '')
+            ->selectRaw('category_id, count(*) as total')
+            ->groupBy('category_id')
+            ->pluck('total', 'category_id');
+
+        // Same name, same service, more than one row: a genuine duplicate left
+        // by G2G's own taxonomy being rebuilt under a new (often stale) virtual
+        // parent over time -- not two different categories that happen to share
+        // a label (those differ by service_id and are left alone). Sibling
+        // expansion below drags a category's whole group in together the
+        // instant the first member of that group is placed, ignoring each
+        // sibling's own product count -- so an empty duplicate can still ride
+        // in ahead of a populated one of the same name purely because its
+        // *group* happened to sort first. Collapsing duplicates down to their
+        // best-stocked representative before scoring removes the empty one
+        // from the pool entirely, so it can never absorb a search attempt (or
+        // a sibling-expansion slot) that the populated duplicate needed.
+        $categories = $categories
+            ->groupBy(fn (G2GCategory $category) => $category->category_name.'|'.$category->service_id)
+            ->map(fn ($duplicates) => $duplicates->sortByDesc(
+                fn (G2GCategory $category) => $productCountsByCategory[$category->category_id] ?? 0
+            )->first())
+            ->values();
+
+        $scored = $categories->map(function (G2GCategory $category) use ($tokens, $servicesWithHistory, $productCountsByCategory) {
+            return [
+                'category'     => $category,
+                'score'        => $tokens === [] ? 0.0 : $this->tokenOverlapScore($tokens, $this->tokenize($category->category_name)),
+                'productCount' => (int) ($productCountsByCategory[$category->category_id] ?? 0),
+                'hasHistory'   => $servicesWithHistory->has($category->service_id),
+            ];
+        })->sort(function ($a, $b) {
+            return $b['score'] <=> $a['score']
+                ?: $b['productCount'] <=> $a['productCount']
+                ?: $b['hasHistory'] <=> $a['hasHistory'];
+        })->values();
+
+        foreach ($scored as $entry) {
+            Log::debug(sprintf(
+                '[G2G CATEGORY RANK] %s | %s | score=%.2f | cached_products=%d',
+                $entry['category']->category_id,
+                $entry['category']->category_name,
+                $entry['score'],
+                $entry['productCount']
+            ));
+        }
+
+        $ranked = collect();
+        $seen   = [];
+
+        foreach ($scored as $entry) {
+            $category = $entry['category'];
+
+            if (isset($seen[$category->category_id])) {
+                continue;
+            }
+
+            $ranked->push($category);
+            $seen[$category->category_id] = true;
+
+            if ($category->parent_id === null) {
+                continue;
+            }
+
+            // Structural expansion: every sibling under the same parent rides
+            // along immediately, whatever its own score -- this is what
+            // reaches "eGift Cards" as soon as "Retail Gift Cards" is placed,
+            // without either needing brand awareness.
+            foreach ($categories->where('parent_id', $category->parent_id) as $sibling) {
+                if (isset($seen[$sibling->category_id])) {
+                    continue;
+                }
+
+                $ranked->push($sibling);
+                $seen[$sibling->category_id] = true;
+            }
+        }
+
+        return $ranked;
+    }
+
+    /**
+     * Walk G2G's catalog (service+brand, then brand+category, then category alone)
+     * and score the candidates through the matcher. Extracted for the same reason
+     * as resolveBrandAndCategory(): the stale-id recovery in handle() needs to run
+     * this exact lookup a second time, against a mapping that just had its dead id
+     * cleared, rather than duplicating the three-tier query fallback.
+     */
+    private function lookupG2GProductId(
+        G2GService $g2gService,
+        Product $product,
+        ?string $serviceId,
+        ?string $categoryId,
+        ?string $brandId,
+        ?array $preFetchedCandidates = null,
+        ?array $preComputedMatch = null
+    ): ?string {
+        $queryServiceId  = $serviceId ?? '';
+        $queryCategoryId = $categoryId ?? '';
+        $queryBrandId    = $brandId ?? '';
+
+        // resolveBrandAndCategory() already searched and confirmed this exact
+        // category/service/brand combination while choosing it -- reusing that
+        // result here is what keeps a resolved category to a single search
+        // instead of one to verify it and a second, identical one to use it.
+        $productList = $preFetchedCandidates ?? [];
+        $usedPreFetchedCandidates = ! empty($productList);
+
+        if (empty($productList) && ! empty($queryServiceId) && ! empty($queryBrandId)) {
+            $productList = $this->searchG2GProductsPaginated($g2gService, $product, $queryServiceId, $queryBrandId, '');
+        }
+
+        if (empty($productList) && ! empty($queryCategoryId) && ! empty($queryBrandId)) {
+            $productList = $this->searchG2GProductsPaginated($g2gService, $product, '', $queryBrandId, $queryCategoryId);
+        }
+
+        if (empty($productList) && ! empty($queryCategoryId)) {
+            $productList = $this->searchG2GProductsPaginated(
+                $g2gService, $product, '', '', $queryCategoryId, $this->categoryOnlySearchPageBudget($product)
+            );
+        }
+
+        // The pre-computed match result is only valid alongside the exact
+        // candidate list it was computed from -- if that list turned out empty
+        // and a tier above re-searched instead, the match must be recomputed
+        // against whatever was actually found this time.
+        $selectedProd = $this->resolveG2GProduct(
+            $product,
+            $productList,
+            $usedPreFetchedCandidates ? $preComputedMatch : null
+        );
+
+        if (! $selectedProd) {
+            return null;
+        }
+
+        $g2gProductId = $selectedProd['product_id'] ?? null;
+
+        // The candidate G2G actually matched carries its own brand_id straight from
+        // /v2/products, which has no per-service cap -- unlike the locally cached
+        // $brandId, resolved via /v2/brands, which G2G stops enumerating at 1,000
+        // per service. A brand past that cap (Amazon under "Retail Gift Cards" was
+        // one) never gets a cached row, so $brandId is null even though the exact
+        // brand_id was sitting on the matched candidate the whole time. Falling back
+        // to $brandId only covers the (equally real) case where the candidate itself
+        // doesn't carry one.
+        $resolvedBrandId = ! empty($selectedProd['brand_id']) ? $selectedProd['brand_id'] : $brandId;
+
+        G2GProduct::updateOrCreate(
+            ['product_id' => $g2gProductId],
+            [
+                'service_id'   => $serviceId,
+                'brand_id'     => $resolvedBrandId,
+                'category_id'  => $categoryId,
+                'product_name' => $selectedProd['product_name'] ?? 'Unknown Product',
+            ]
+        );
+
+        return $g2gProductId;
+    }
+
+    /**
+     * Search one tier (service+brand, brand+category, or category alone) across as
+     * many pages of /v2/products as it takes, following `payload.after` the same
+     * way a human clicking "next" would.
+     *
+     * Candidates accumulate across pages rather than being matched page by page, so
+     * the matcher's ambiguity/tie detection still sees everything fetched so far --
+     * exactly what it saw when a tier was always a single page. Pagination stops as
+     * soon as: the fetched candidates already contain a confident match (no reason
+     * to keep paginating a possibly huge category once one is found), a page comes
+     * back with nothing further to fetch, or MAX_PRODUCT_SEARCH_PAGES is reached.
+     *
+     * The in-loop confidence check only runs when there is actually another page to
+     * decide about -- the common single-page case (including every existing G2G
+     * test's mocked response, which has no `after`) never calls the matcher here at
+     * all, leaving resolveG2GProduct() as the one place that happens, same as
+     * before this method existed.
+     *
+     * $maxPages defaults to MAX_PRODUCT_SEARCH_PAGES (the brand-scoped bound);
+     * callers searching the category-alone tier pass MAX_CATEGORY_ONLY_SEARCH_PAGES
+     * explicitly instead, since that tier's much larger candidate pool is the one
+     * actually near the smaller bound.
+     */
+    private function searchG2GProductsPaginated(
+        G2GService $g2gService,
+        Product $product,
+        string $serviceId,
+        string $brandId,
+        string $categoryId,
+        int $maxPages = self::MAX_PRODUCT_SEARCH_PAGES
+    ): array {
+        $candidates = [];
+        $after      = null;
+
+        for ($page = 0; $page < $maxPages; $page++) {
+            // Omitting `after` entirely (rather than passing it as null) on the
+            // first page keeps this call identical in shape to the single call
+            // every tier made before pagination existed.
+            $response = $after === null
+                ? $g2gService->products($serviceId, $brandId, $categoryId, priority: true)
+                : $g2gService->products($serviceId, $brandId, $categoryId, priority: true, after: $after);
+            $pageList = $response['payload']['product_list'] ?? [];
+
+            if (empty($pageList)) {
+                break;
+            }
+
+            $candidates = array_merge($candidates, $pageList);
+
+            $nextAfter = $response['payload']['after'] ?? null;
+
+            // Nothing further to fetch, or G2G handed back the same cursor -- either
+            // way this was the last page, so stop without spending a matcher call on
+            // a decision the caller's own resolveG2GProduct() will make anyway.
+            if (empty($nextAfter) || $nextAfter === $after) {
+                break;
+            }
+
+            if (app(G2GProductMatcher::class)->match($product, $candidates)['confident']) {
+                break;
+            }
+
+            $after = $nextAfter;
+        }
+
+        return $candidates;
+    }
+
+    /**
+     * Fetch live attributes for $g2gProductId and upsert the G2G offer.
+     *
+     * Extracted so handle() can call it a second time, against a freshly matched
+     * product id, after catching a G2GProductNotFoundException on the first
+     * attempt -- without duplicating the attribute-fetch/payload-build/upsert
+     * sequence for that retry.
+     *
+     * @return array{0: string, 1: int} [$returnedOfferId, $apiQty]
+     *
+     * @throws G2GProductNotFoundException when $g2gProductId no longer exists on G2G.
+     */
+    private function pushG2GOffer(
+        G2GService $g2gService,
+        Product $product,
+        G2GProductMapping $mapping,
+        string $g2gProductId,
+        float $finalG2GPrice,
+        string $listCurrency,
+        string $offerDescription
+    ): array {
+        $liveAttributesResponse = $g2gService->productAttributes($g2gProductId, priority: true);
+        $offerAttributes = $this->buildAndStoreOfferAttributes(
+            $liveAttributesResponse,
+            $g2gProductId,
+            $product,
+            MarketplaceProductOverride::forMarketplace(self::MARKETPLACE)
+                ->where('product_id', $product->id)
+                ->first()
+        );
+
+        // The quantity actually advertised to G2G, sourced from the supplier
+        // offer a purchase would use -- same reasoning as sourcedCost(): the
+        // stored product flags go stale, the live offer is the truth. `100`
+        // is a stand-in only for a supplier that reports availability as a
+        // yes/no (codes generated on demand) rather than a countable number.
+        $bestOffer = $product->bestOffer();
+        $apiQty = match (true) {
+            $bestOffer === null                 => 0,
+            $bestOffer->stock_quantity !== null  => max(0, $bestOffer->stock_quantity),
+            default                              => 100,
+        };
+
+        $payload = [
+            'product_id'               => (string) trim($g2gProductId),
+            'offer_attributes'         => $offerAttributes,
+            'unit_price'               => (float) $finalG2GPrice,
+            'min_qty'                  => 1,
+            'api_qty'                  => $apiQty,
+            'low_stock_alert_qty'      => 2,
+            'sales_territory_settings' => ['settings_type' => 'global', 'countries' => []],
+            'delivery_method_ids'      => $this->extractDeliveryMethods($liveAttributesResponse),
+            'description'              => $offerDescription,
+        ];
+
+        if (empty($mapping->g2g_offer_id)) {
+            $payload['currency'] = strtoupper($listCurrency);
+        }
+
+        try {
+            $response = $g2gService->upsertOffer($payload, $mapping->g2g_offer_id, priority: true);
+        } catch (G2GOfferNotFoundException $e) {
+            // upsertOffer() already distinguishes a dead offer id from a dead
+            // product id -- nothing to translate here, just let handle() see it
+            // as what it is instead of it falling into the generic catch below.
+            throw $e;
+        } catch (\Exception $e) {
+            // Everything else that isn't a stale offer id: a 404 here is a stale
+            // product id (or a bad reference elsewhere in the payload), so it
+            // needs to reach handle()'s product-id recovery catch the same way.
+            if (str_contains($e->getMessage(), '(Status: 404)')) {
+                throw new G2GProductNotFoundException($g2gProductId);
+            }
+
+            throw $e;
+        }
+
+        if (! isset($response['payload']['offer_id'])) {
+            throw new \Exception('Invalid API response structure during offer upsert: ' . json_encode($response));
+        }
+
+        return [$response['payload']['offer_id'], $apiQty];
+    }
+
+    private function resolveG2GProduct(Product $product, array $candidates, ?array $preComputedMatch = null): ?array
     {
         $override = MarketplaceProductOverride::forMarketplace(self::MARKETPLACE)
             ->where('product_id', $product->id)
@@ -419,7 +1369,10 @@ class SyncProductToG2GJob implements ShouldQueue
             ], $override);
         }
 
-        $result = app(G2GProductMatcher::class)->match($product, $candidates);
+        // resolveBrandAndCategory() already ran the matcher against this exact
+        // candidate list while verifying the category -- reused here so a
+        // category that was just confirmed confident isn't scored a second time.
+        $result = $preComputedMatch ?? app(G2GProductMatcher::class)->match($product, $candidates);
 
         if ($result['product'] && $result['confident']) {
             Log::info("[MATCH] {$product->name}: {$result['reason']}");
@@ -501,6 +1454,12 @@ class SyncProductToG2GJob implements ShouldQueue
             'original_price'    => $pricing->cost,
             'markup_percentage' => $pricing->tier ? $pricing->markupPercent : 'Custom',
             'profit_amount'     => $pricing->netProfit,
+            // The currency final_g2g_price is actually expressed in -- EUR once
+            // PricingEngine has converted it, or the supplier's own currency when no
+            // published rate let it convert. Not the same thing as the product's own
+            // face_value_currency (a PSN Canada card's face value is CAD; its price
+            // is EUR), so the two must never be conflated when building the payload.
+            'currency'          => $pricing->listCurrency,
         ];
     }
 
@@ -515,6 +1474,82 @@ class SyncProductToG2GJob implements ShouldQueue
             }
         }
         return $ids;
+    }
+
+    /**
+     * Record a successful push where the Offers module actually looks.
+     *
+     * upsertOffer() succeeding on G2G used to be the end of the story as far as our
+     * own database was concerned -- nothing wrote the offer into marketplace_offers,
+     * so the Offers screen stayed blank (or stock-stale) until someone ran Import
+     * Offers by hand. Written against the same table, model and (marketplace,
+     * offer_id) identity that ProcessG2GOffersSync already upserts against, so a
+     * later import reconciles this row instead of duplicating it.
+     *
+     * The quantity and price stored here are the values this job itself just sent,
+     * never re-read from the API response -- so an incomplete response can't zero
+     * out real stock the way parsing it back would risk.
+     */
+    private function persistLocalOffer(
+        Product $product,
+        string $g2gProductId,
+        string $offerId,
+        float $price,
+        string $currency,
+        int $apiQty,
+        ?string $serviceId,
+        ?string $brandId,
+        string $description
+    ): void {
+        if ($serviceId === null || $brandId === null) {
+            $catalogueEntry = G2GProduct::where('product_id', $g2gProductId)->first();
+            $serviceId ??= $catalogueEntry->service_id ?? null;
+            $brandId   ??= $catalogueEntry->brand_id ?? null;
+        }
+
+        G2GOffer::updateOrCreate(
+            ['marketplace' => self::MARKETPLACE, 'offer_id' => $offerId],
+            [
+                'seller_id'     => (string) config('services.g2g.user_id'),
+                'offer_type'    => 'public',
+                'product_id'    => $g2gProductId,
+                // Neither column is nullable; ProcessG2GOffersSync falls back to the
+                // same empty string when G2G's own response omits them.
+                'service_id'    => $serviceId ?? '',
+                'brand_id'      => $brandId ?? '',
+                'offer_title'   => $product->name,
+                'status'        => 'live',
+                'currency'      => $currency,
+                'unit_price'    => $price,
+                'available_qty' => $apiQty,
+                'api_qty'       => $apiQty,
+                // The exact string sent to G2G in this same run -- never re-read
+                // from the API response, same reasoning as price/quantity above.
+                'description'   => $description,
+            ]
+        );
+    }
+
+    /**
+     * The full description sent for a G2G offer: the product's own text, a
+     * "how to redeem" block, and a closing signature.
+     *
+     * G2G-only and isolated here on purpose -- Product::description itself is
+     * untouched, and nothing else reads this. The redeem/signature copy lives
+     * in config (services.g2g.offer_redeem_instructions / offer_signature) so
+     * it can be changed without a deploy.
+     */
+    private function buildG2GOfferDescription(Product $product): string
+    {
+        $sections = array_filter([
+            trim((string) $product->description),
+            // The config value already carries its own "How to Redeem:" header,
+            // so it is used as-is rather than wrapped in another one here.
+            trim((string) config('services.g2g.offer_redeem_instructions')),
+            trim((string) config('services.g2g.offer_signature')),
+        ], fn (string $section) => $section !== '');
+
+        return implode("\n\n", $sections);
     }
 
     /**
@@ -535,11 +1570,21 @@ class SyncProductToG2GJob implements ShouldQueue
      * the last thing that matched. The number is worth more than the currency,
      * because the currency alone cannot separate options within one group.
      */
-    private function scoreAttributeName(string $attributeName, ?string $numericValue, string $currencyValue): int
+    private function scoreAttributeName(string $attributeName, ?string $numericValue, string $currencyValue, ?string $brandSlug = null, ?string $platform = null): int
     {
         $score = 0;
 
-        if ($numericValue !== null && preg_match('/\b'.preg_quote($numericValue, '/').'\b/', $attributeName)) {
+        // G2G formats a four-digit-or-larger option with thousands commas --
+        // "Mobile Legends 6,012 Diamonds (Global)" -- while $numericValue is a
+        // bare run of digits straight from the product's own name ("6012").
+        // The comma splits the option's number into "6" and "012", so a plain
+        // \b6012\b never matches it at all: not a near-miss, a hard zero, for
+        // every option at or above 1,000 regardless of product or currency.
+        // Comparing against a comma-stripped copy is enough -- $numericValue
+        // itself can never contain a comma, since it comes from \b\d+\b.
+        if ($numericValue !== null
+            && preg_match('/\b'.preg_quote($numericValue, '/').'\b/', str_replace(',', '', $attributeName))
+        ) {
             $score += 2;
         }
 
@@ -547,7 +1592,85 @@ class SyncProductToG2GJob implements ShouldQueue
             $score += 1;
         }
 
+        /*
+         * A modest tie-breaker, never worth more than the currency match --
+         * when an attribute_list splits into differently-worded sibling
+         * options that don't differ by amount at all ("Apple Gift Card" vs
+         * "iTunes Gift Card", both later offering the same "EUR 5"), the
+         * product's own brand_slug is the one signal that says which
+         * wording it actually is. Word-boundary matched, the same guard
+         * the numeric check above already uses, so a short brand can never
+         * win by being a bare substring of an unrelated, longer name.
+         */
+        if ($brandSlug !== null && $brandSlug !== '' && preg_match('/\b'.preg_quote($brandSlug, '/').'\b/i', $attributeName)) {
+            $score += 1;
+        }
+
+        /*
+         * A Game Key's own platform ("Steam", "PlayStation", "Xbox") is the
+         * one signal that can decide a required "...Platform..." group --
+         * G2G lists console/store options there (e.g. "7 Days to Die_Platform
+         * (Global)": "PC - Steam", "Playstation", "Xbox") that this method
+         * otherwise has no way to tell apart: none state a number, a
+         * currency, or the publisher's brand text, so every option scored
+         * zero and nothing was ever selected automatically (confirmed for
+         * product #3818).
+         *
+         * $platform is only ever non-null for a GAME_KEYS product (gated in
+         * buildAndStoreOfferAttributes()), so this adds no signal, and
+         * changes no score, for any other category -- including an
+         * unrelated group that also happens to be named "Platform" (an
+         * account/subscription "Engagement Platform" group, for instance),
+         * since a non-Game-Key product simply never passes one in.
+         *
+         * Matched by whole token, not substring -- normalizeGameKeyPlatformKey()
+         * reduces both sides to the same short keyword first, so "Steam"
+         * matches "PC - Steam" without "steam" ever being tested as a bare
+         * substring that could falsely hit something like "SteamVR" (a
+         * different word once tokenized, not matched here).
+         */
+        if ($platform !== null && $platform !== '') {
+            $platformKey = $this->normalizeGameKeyPlatformKey($platform);
+
+            if ($platformKey !== '' && $this->attributeNameHasPlatformToken($attributeName, $platformKey)) {
+                $score += 1;
+            }
+        }
+
         return $score;
+    }
+
+    /**
+     * A Game Key's platform column reduced to one of a handful of short
+     * keywords G2G's own option names actually use. Scoped entirely to this
+     * one scoring rule -- deliberately not reusing G2GProductMatcher's own
+     * PLATFORM_ALIASES, since that class' product/brand matching is
+     * untouched by this fix and must stay that way.
+     */
+    private function normalizeGameKeyPlatformKey(string $platform): string
+    {
+        $key = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $platform) ?? '');
+
+        return match (true) {
+            $key === ''                                                      => '',
+            in_array($key, ['PLAYSTATION', 'PSN', 'PS3', 'PS4', 'PS5'], true) => 'playstation',
+            str_contains($key, 'XBOX')                                       => 'xbox',
+            in_array($key, ['STEAM', 'PC', 'WINDOWS'], true)                 => 'steam',
+            in_array($key, ['SWITCH', 'NINTENDO'], true)                     => 'nintendo',
+            default                                                          => strtolower($key),
+        };
+    }
+
+    /**
+     * Whether $platformKey appears as a whole word in $attributeName, not
+     * merely as a substring -- "steam" must match "PC - Steam" but never
+     * "SteamVR" (one token, "steamvr", not equal to "steam").
+     */
+    private function attributeNameHasPlatformToken(string $attributeName, string $platformKey): bool
+    {
+        $tokens = preg_split('/[^a-z0-9]+/i', strtolower($attributeName)) ?: [];
+
+        return in_array($platformKey, $tokens, true);
     }
 
     /**
@@ -574,6 +1697,320 @@ class SyncProductToG2GJob implements ShouldQueue
     }
 
     /**
+     * Record a product whose G2G category could not be resolved with confidence, so
+     * it can be reviewed and mapped by hand rather than listed under a guess.
+     */
+    private function queueCategoryReview(Product $product, CategoryUnresolvedException $e): void
+    {
+        MarketplaceMatchReview::updateOrCreate(
+            ['marketplace' => self::MARKETPLACE, 'product_id' => $product->id],
+            [
+                'product_name'        => $product->name,
+                'parsed_brand'        => $product->brand_slug,
+                'best_score'          => $e->bestScore,
+                'best_candidate_name' => $e->bestCandidateName,
+                'candidate_count'     => 0,
+                'reason'              => $e->getMessage(),
+                'status'              => MarketplaceMatchReview::STATUS_PENDING,
+            ]
+        );
+    }
+
+    /**
+     * Whether a ranked-category candidate is even the right KIND of listing
+     * for this product, before Tier 2/3 ever spends a search attempt on it.
+     *
+     * Deliberately not the same rule as Tier 1's historyTypeCompatible: that
+     * one *requires* shared vocabulary to accept a hint, which is right for
+     * a single cached guess but would be wrong here -- Tier 2/3's whole
+     * broad-discovery mechanism exists precisely to reach a category that
+     * shares no words at all with the product (Free Fire/Mobile Legends
+     * correctly reaching "Top Up" despite "gaming gift card" and "top up"
+     * having nothing in common lexically). Gating on overlap here would
+     * break exactly that.
+     *
+     * What this catches instead is narrower and one-directional: a
+     * candidate whose own name claims to be a specialised kind of listing
+     * (an account/subscription service, an in-game item/skin gifting
+     * service) that the product itself shows no sign of being at all --
+     * "Items > Mobile Legends" for a Diamonds top-up, "Accounts > Google"
+     * for a plain gift card, confirmed live as real, currently-wrong
+     * matches. An ordinary category name (Top Up, Retail Gift Cards,
+     * Digital Pins, Game coins, ...) makes no such claim and is never
+     * touched by this check, whatever it does or doesn't share with the
+     * product otherwise.
+     */
+    private function isCategoryTypeCompatible(Product $product, G2GCategory $category): bool
+    {
+        $categoryTokens = $this->tokenize($category->category_name);
+
+        foreach ([self::ACCOUNT_CATEGORY_KEYWORDS, self::ITEM_CATEGORY_KEYWORDS] as $keywords) {
+            if (array_intersect($categoryTokens, $keywords) === []) {
+                continue; // this candidate doesn't claim to be this specialised kind at all
+            }
+
+            // The candidate claims to be this specialised kind -- only proceed if
+            // the product's own classification shows the same signal somewhere.
+            if (array_intersect($this->categorySignalTokens($product), $keywords) === []) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Score every known G2G category against this product's own signals -- its
+     * storefront classification and its raw supplier category -- instead of a single
+     * blind substring lookup against one field.
+     *
+     * Dynamic on purpose: there is no static local-category-to-G2G-category map to
+     * fall out of date as either side's taxonomy changes. A new supplier category or
+     * a new G2G category is reachable the moment it shares real words with the
+     * other, not after a code change teaches this method its name.
+     *
+     * @return array{category: ?G2GCategory, score: float, confident: bool}
+     */
+    private function resolveG2GCategory(Product $product): array
+    {
+        // baseCategorySignalTokens(), not categorySignalTokens() -- this
+        // diagnostic/confidence score must not be inflated by the Game-Key
+        // signal injected purely to steer rankedCategoryCandidates()'s own
+        // search order (see categorySignalTokens()'s own docblock). That
+        // injection is identical for every Game Key regardless of title, so
+        // letting it feed this score would always report the same category
+        // as the "closest guess" and could satisfy CATEGORY_CONFIDENT for
+        // reasons unrelated to this specific product.
+        $tokens = $this->baseCategorySignalTokens($product);
+
+        if ($tokens === []) {
+            return ['category' => null, 'score' => 0.0, 'confident' => false];
+        }
+
+        $categories = G2GCategory::all();
+
+        $best      = null;
+        $bestScore = 0.0;
+
+        foreach ($categories as $category) {
+            /*
+             * A `virtual_...` id is never a real G2G category -- ProcessG2GServicesSync
+             * invents one only when G2G's own /v2/services response gave a top-level
+             * grouping no id of its own, because the table still needs a primary key.
+             * G2G's /v2/products search rejects it outright ("invalid category id"),
+             * so however well it scores it must never be the final answer -- skipping
+             * it here lets the loop fall through to the next best real category, which
+             * for a synthetic parent is one of its own real children.
+             */
+            if (str_starts_with((string) $category->category_id, 'virtual_')) {
+                continue;
+            }
+
+            $score = $this->tokenOverlapScore($tokens, $this->tokenize($category->category_name));
+
+            // On a tie prefer the more specific (child) category over its own
+            // parent -- "Gift Cards > Amazon" over "Gift Cards" when both score the
+            // same against a product that names its brand.
+            if ($score > $bestScore || ($score > 0.0 && $score === $bestScore && $best !== null && $category->parent_id !== null && $best->parent_id === null)) {
+                $bestScore = $score;
+                $best      = $category;
+            }
+        }
+
+        return [
+            'category'  => $best,
+            'score'     => $bestScore,
+            'confident' => $best !== null && $bestScore >= self::CATEGORY_CONFIDENT,
+        ];
+    }
+
+    /**
+     * Generic, brand-agnostic words that say what *kind* of listing a product
+     * is regardless of which brand it names -- "diamonds" implies a top-up
+     * for any game, "wallet"/"pin" imply a gift card for any brand. Mapped to
+     * the vocabulary G2G's own category names actually use ("Top Up", "Gift
+     * Cards"), not to a category id or name, so this still works if a
+     * category is renamed and never needs a brand added to it.
+     *
+     * "key"/"keys" used to be in the gift-card list too, on the reasoning
+     * that a gift card is sometimes redeemed via a "wallet key". But a game
+     * activation key ("Steam Key", "CD Key") says the word just as often and
+     * is not a gift card at all -- "key" alone doesn't say which, so it was
+     * pulling every Steam-key-style product toward "Retail Gift Cards"
+     * (the #Street-Fighter-6 defect). Dropped rather than replaced with a
+     * "game key" signal group of its own: the broad-discovery tier already
+     * finds a real, zero-lexical-score category generically via cached
+     * product history (proven for Top Up/diamonds and Digital Pins/3DMark),
+     * so nothing here needs to re-guess "key" -> a specific category at all.
+     */
+    private const TOP_UP_SIGNAL_KEYWORDS = ['diamond', 'diamonds', 'gem', 'gems', 'coin', 'coins', 'point', 'points', 'credit', 'credits'];
+
+    private const GIFT_CARD_SIGNAL_KEYWORDS = ['gift', 'voucher', 'vouchers', 'wallet', 'pin', 'pins'];
+
+    /**
+     * ISO codes a G2G attribute option's own name might state its amount in
+     * -- read by parseAttributeDenomination() for the currency-aware
+     * selection fallback. Not tied to any one brand; a code missing from
+     * this list simply means that option is skipped by the fallback, the
+     * same as an option CurrencyConverter has no rate for.
+     */
+    private const ATTRIBUTE_DENOMINATION_CURRENCIES = [
+        'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'CHF', 'JPY', 'INR', 'PLN', 'NOK',
+        'SEK', 'DKK', 'CZK', 'RUB', 'CNY', 'ZAR', 'MXN', 'BRL', 'TRY', 'AED', 'SAR',
+    ];
+
+    /**
+     * Category names that mark a candidate as a specialised kind of
+     * listing -- checked by isCategoryTypeCompatible() below. Not every
+     * category needs a keyword group here: an ordinary name (Top Up, Retail
+     * Gift Cards, Digital Pins, Game coins, ...) is never gated by this
+     * check at all, whatever it does or doesn't share with the product --
+     * these two lists exist only for the narrower, specific claim "this is
+     * an account/subscription service" or "this is an item/skin gifting
+     * service", which most categories never make.
+     */
+    private const ACCOUNT_CATEGORY_KEYWORDS = ['account', 'accounts', 'subscription', 'subscriptions'];
+
+    private const ITEM_CATEGORY_KEYWORDS = ['item', 'items', 'skin', 'skins'];
+
+    /**
+     * The words this product offers as evidence of its own category: the storefront
+     * classification (store_category, already curated for exactly this gift-card
+     * vs. top-up distinction — see G2GProductMatcher's use of the same column), the
+     * supplier's own free-text category, and — scanned only for the generic keyword
+     * classes above, never folded in wholesale — the product's own name.
+     *
+     * The name is scanned rather than tokenized-and-added because store_category and
+     * category are short and curated, so every word in them is meaningful evidence;
+     * a product name is neither -- it also carries the brand, denomination, currency
+     * and region ("Free Fire 100 + 10 Diamonds - 1 USD"), and folding all of that in
+     * would dilute tokenOverlapScore()'s ratio against every category, including
+     * ones with nothing to do with the actual signal. Scanning it for known keyword
+     * classes only adds the couple of category-vocabulary words those keywords
+     * imply, with none of the noise.
+     *
+     * Without this, store_category/category alone are too broad to tell a diamonds
+     * top-up from a retail gaming gift card ("gaming_gift_cards" covers both), so a
+     * diamonds product tied at zero lexical score against every real category and
+     * lost the tie to whichever one happened to sort first -- "Items" among them.
+     */
+    private function categorySignalTokens(Product $product): array
+    {
+        $tokens = $this->baseCategorySignalTokens($product);
+
+        // A Game Key's own vocabulary ("Game Keys", "Steam Key") shares no
+        // word with G2G's real taxonomy for these listings, which are
+        // catalogued under Gift Cards (confirmed against cached G2GProduct
+        // rows: "Gift Cards > <Title> PC - Steam > Global"). "key"/"keys" is
+        // deliberately excluded from GIFT_CARD_SIGNAL_KEYWORDS (see its own
+        // docblock -- a game activation key is not a gift card), so this is
+        // gated on store_category directly rather than reusing that
+        // name-keyword path, and applies to nothing else.
+        //
+        // Used only for rankedCategoryCandidates()'s own search ordering --
+        // see resolveG2GCategory(), which calls baseCategorySignalTokens()
+        // directly rather than this method, specifically to keep this
+        // injection out of its diagnostic score. Every Game Key shares the
+        // exact same store_category/category text, so this token set is
+        // identical for every one of them regardless of the actual game --
+        // Retail Gift Cards would otherwise always score a constant 0.33
+        // there and be reported as a "closest guess" that isn't actually
+        // closer for this specific product at all, and could satisfy
+        // CATEGORY_CONFIDENT for some future category name without that
+        // meaning anything about the title in question.
+        if ($product->store_category === StoreCategory::GAME_KEYS) {
+            $tokens = array_values(array_unique(array_merge($tokens, ['gift', 'cards'])));
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * categorySignalTokens() before any Game-Key-specific injection -- the
+     * plain store_category label + category text + generic keyword
+     * expansion, identical to what every non-Game-Key product already got.
+     * Shared so resolveG2GCategory()'s diagnostic score and
+     * rankedCategoryCandidates()'s search ranking can each decide for
+     * themselves whether to add the Game Key signal on top, rather than one
+     * recomputing the other's result by subtraction.
+     */
+    private function baseCategorySignalTokens(Product $product): array
+    {
+        $parts = [];
+
+        $storeCategoryLabel = StoreCategory::all()[$product->store_category]['label'] ?? null;
+        if ($storeCategoryLabel) {
+            $parts[] = $storeCategoryLabel;
+        }
+
+        if ($product->category) {
+            $parts[] = $product->category;
+        }
+
+        $tokens = $this->tokenize(implode(' ', $parts));
+
+        return $this->expandGenericCategoryKeywords($tokens, $this->tokenize((string) $product->name));
+    }
+
+    /**
+     * Add G2G's own category vocabulary wherever a generic keyword found in
+     * $nameTokens implies it, so "diamonds" can score against "Top Up" even
+     * though neither word appears in the other -- the two sides describe the
+     * same kind of listing in different words, and tokenOverlapScore() only
+     * ever sees literal words. Never keyed by brand, category id, or category
+     * name -- only the couple of implied words are added, never $nameTokens
+     * itself, so an unrelated word elsewhere in the name can't dilute the
+     * score against every other category.
+     */
+    private function expandGenericCategoryKeywords(array $tokens, array $nameTokens): array
+    {
+        if (array_intersect($nameTokens, self::TOP_UP_SIGNAL_KEYWORDS) !== []) {
+            $tokens = array_merge($tokens, ['top', 'up']);
+        }
+
+        if (array_intersect($nameTokens, self::GIFT_CARD_SIGNAL_KEYWORDS) !== []) {
+            // "cards", not "card" -- every real gift-card category in the local
+            // catalogue is plural ("Gift Cards", "Retail Gift Cards"), and a
+            // singular token that never matches anything would only dilute the
+            // score for a product whose name already says "gift card".
+            $tokens = array_merge($tokens, ['gift', 'cards']);
+        }
+
+        return array_values(array_unique($tokens));
+    }
+
+    /** Lowercase, punctuation-stripped words, ready to compare across catalogs. */
+    private function tokenize(?string $value): array
+    {
+        $value = strtolower((string) $value);
+        $value = preg_replace('/[^a-z0-9]+/', ' ', $value) ?? '';
+
+        return array_values(array_unique(array_filter(preg_split('/\s+/', trim($value)) ?: [])));
+    }
+
+    /**
+     * Jaccard overlap between two token sets, scaled to [0, 1] the same way
+     * G2GProductMatcher scores a brand -- what share of the combined vocabulary the
+     * two sides actually agree on, so "Gaming Gift Cards" scores high against "Gift
+     * Cards" and scores nothing at all against "Game Top-Up", which shares no word
+     * with it.
+     */
+    private function tokenOverlapScore(array $a, array $b): float
+    {
+        if (empty($a) || empty($b)) {
+            return 0.0;
+        }
+
+        $shared = array_intersect($a, $b);
+
+        if (empty($shared)) {
+            return 0.0;
+        }
+
+        return count($shared) / count(array_unique(array_merge($a, $b)));
+    }
+
+    /**
      * Find the attribute an operator pinned for this group, if they pinned one.
      *
      * Groups are named freely by the marketplace, so they are matched loosely: a
@@ -583,8 +2020,14 @@ class SyncProductToG2GJob implements ShouldQueue
      * Throws when a lock is set and the marketplace offers nothing matching it.
      * Falling back would publish against something the operator explicitly rejected,
      * and they would have no way of knowing.
+     *
+     * $attributeList is searched rather than always $group['attribute_list'] so a
+     * lock can also resolve a choice among a parent attribute's own
+     * sub_attribute_list children -- $group still identifies which group this is
+     * (its name is what decides whether a lock applies at all), it just isn't
+     * necessarily the list being picked from.
      */
-    private function lockedAttributeFor(array $group, ?MarketplaceProductOverride $override): ?array
+    private function lockedAttributeFor(array $group, ?MarketplaceProductOverride $override, array $attributeList, ?string $parentAttributeId = null): ?array
     {
         if (! $override || ! $override->hasLockedAttributes()) {
             return null;
@@ -593,13 +2036,36 @@ class SyncProductToG2GJob implements ShouldQueue
         $groupName = strtolower($group['attribute_group_name'] ?? '');
         $locks     = $override->lockedAttributes();
 
+        // A locked platform answers "which platform", a question only a real,
+        // top-level platform group asks. A dependent group reached through
+        // another attribute's sub_attribute_group_list is a different question
+        // entirely (here, "which denomination") -- it just happens to inherit
+        // "Platform" in its own name from the parent it hangs off of (G2G's
+        // own "3DMark_Platform_Deno"), which used to be read as still being a
+        // platform group purely from that substring, so the platform lock won
+        // there too and silently answered the wrong question. $parentAttributeId
+        // is null only for a group straight out of the top-level
+        // attribute_group_list, never for one reached via recursion, so it's
+        // what distinguishes the two without depending on either group's name.
+        $isDependentGroup = $parentAttributeId !== null;
+
         $wanted = match (true) {
             str_contains($groupName, 'region')                                     => $locks['region'] ?? null,
-            str_contains($groupName, 'platform')                                   => $locks['platform'] ?? null,
+            ! $isDependentGroup && str_contains($groupName, 'platform')             => $locks['platform'] ?? null,
             str_contains($groupName, 'categor')                                    => $locks['category'] ?? null,
             str_contains($groupName, 'denomination'),
             str_contains($groupName, 'value'),
             str_contains($groupName, 'amount')                                     => $locks['value'] ?? null,
+
+            // Some marketplaces name the group after the brand itself rather than
+            // after what it selects -- G2G's "1-800-FLOWERS (US)" group is really a
+            // denomination picker, it just isn't spelled that way. If the group name
+            // is the locked platform, the locked value is what it's there to answer.
+            // Same reasoning as above: only a top-level group can be this kind of
+            // brand-named platform picker.
+            ! $isDependentGroup && isset($locks['platform']) && $locks['platform'] !== ''
+                && str_contains($groupName, strtolower((string) $locks['platform']))  => $locks['value'] ?? null,
+
             default                                                                => null,
         };
 
@@ -609,18 +2075,39 @@ class SyncProductToG2GJob implements ShouldQueue
 
         $wantedText = strtolower(trim((string) $wanted));
 
-        foreach ($group['attribute_list'] as $attr) {
+        // Same reasoning as scoreAttributeName()'s own numeric match: a plain
+        // substring check lets "5" match inside "50" ("Steam Wallet Code USD 50"
+        // winning a lock of exactly 5, because "5" is textually inside "50") --
+        // the number has to stand as its own token, not merely appear somewhere
+        // in a longer one.
+        $numericToken = is_numeric($wanted)
+            ? rtrim(rtrim(number_format((float) $wanted, 2, '.', ''), '0'), '.')
+            : null;
+
+        foreach ($attributeList as $attr) {
             if (! is_array($attr) || ! isset($attr['attribute_id'])) {
                 continue;
             }
 
             $name = strtolower((string) ($attr['attribute_name'] ?? ''));
 
-            // Compared loosely on purpose: a locked value of 25 should match
-            // "EUR 25", and a locked region of EU should match "Europe (EU)".
-            if ($name === $wantedText
-                || str_contains($name, $wantedText)
-                || (is_numeric($wanted) && str_contains($name, rtrim(rtrim(number_format((float) $wanted, 2, '.', ''), '0'), '.')))) {
+            // Same comma-formatting mismatch scoreAttributeName() has: G2G
+            // writes "6,012" for a locked value of 6012, and a plain \b6012\b
+            // never matches a number split by a thousands comma.
+            $numericMatch = $numericToken !== null
+                && $numericToken !== ''
+                && preg_match('/\b'.preg_quote($numericToken, '/').'\b/', str_replace(',', '', $name)) === 1;
+
+            // A locked region of "EU" must still match "Europe (EU)" -- so this
+            // stays a substring-style comparison, not exact equality -- but it
+            // has to stand as its own token the way the numeric match above
+            // already does. A plain str_contains() let a locked platform of
+            // "pc" win "3DMark + PCMark 10 + VRMark - Key" purely because "pc"
+            // is textually inside "PCMark", the same defect class the numeric
+            // match was already guarded against.
+            $wordMatch = preg_match('/\b'.preg_quote($wantedText, '/').'\b/', $name) === 1;
+
+            if ($name === $wantedText || $wordMatch || $numericMatch) {
                 return $attr;
             }
         }
@@ -630,7 +2117,7 @@ class SyncProductToG2GJob implements ShouldQueue
             (string) $wanted,
             array_values(array_filter(array_map(
                 fn ($a) => is_array($a) ? ($a['attribute_name'] ?? null) : null,
-                $group['attribute_list']
+                $attributeList
             )))
         );
     }
@@ -642,121 +2129,80 @@ class SyncProductToG2GJob implements ShouldQueue
         ?MarketplaceProductOverride $override = null
     ): array {
         $offerAttributes = [];
-        
-        preg_match('/\b\d+\b/', $product->name, $matches);
-        $numericValue = $matches[0] ?? null;
 
-        preg_match('/\b(USD|EUR|GBP|SEK|AED|MXN|JPY|TRY|AUD|CAD|CHF|PLN|BRL|RUB|INR|SAR)\b/i', $product->name, $currMatch);
-        $currencyValue = strtoupper($currMatch[0] ?? '');
+        /*
+         * A Game Key has no denomination at all -- it is identified by its
+         * title, not a brand-and-amount pair (see Product::identityFor()'s
+         * own reasoning for why). Deriving $numericValue from the product's
+         * own name here caused a real defect: "7 Days to Die Steam Key
+         * GLOBAL" produced numericValue "7", which then matched as a whole
+         * word inside G2G's own "7 Days to Die - Key" and "7 Days to Die
+         * 2-Pack - Key" options -- both restate the title verbatim, so both
+         * scored the same false +2 and tied, while the actually-correct
+         * "Base Game" option (stating no number at all) scored zero and
+         * lost. Left null/empty for every Game Key, generically -- not
+         * keyed to this or any other specific title/group/id -- so this
+         * false signal can never reach scoreAttributeName() for this
+         * category. face_value_amount/face_value_currency are also never
+         * populated for a Game Key, so skipping that fallback too costs
+         * nothing real.
+         */
+        if ($product->store_category === StoreCategory::GAME_KEYS) {
+            $numericValue  = null;
+            $currencyValue = '';
+        } else {
+            // The last number, not the first. A brand name that is itself a number
+            // sequence -- "1-800-Flowers" -- puts a "1" before the real denomination,
+            // and \b\d+\b matched that first: "1-800-Flowers 75 USD" resolved against
+            // the "1" every attribute in the group shares, not the 75 that actually
+            // distinguishes them. Denominations are conventionally stated after the
+            // brand, so the last number is the safer read.
+            preg_match_all('/\b\d+\b/', $product->name, $allMatches);
+            $numericValue = $allMatches[0] ? end($allMatches[0]) : null;
+
+            preg_match('/\b(USD|EUR|GBP|SEK|AED|MXN|JPY|TRY|AUD|CAD|CHF|PLN|BRL|RUB|INR|SAR)\b/i', $product->name, $currMatch);
+            $currencyValue = strtoupper($currMatch[0] ?? '');
+
+            /*
+             * A bare-titled product -- "App Store & iTunes France", nothing
+             * else -- states its denomination nowhere in its own name, even
+             * though the database already has it in face_value_amount /
+             * face_value_currency (Product::withDenomination() already reads
+             * these as a fallback for the storefront's own display name, for
+             * exactly this reason). Read only when the name itself said
+             * nothing, so a name that does state one is never overridden.
+             */
+            if ($numericValue === null && $product->face_value_amount !== null) {
+                $numericValue = rtrim(rtrim(number_format((float) $product->face_value_amount, 2, '.', ''), '0'), '.');
+            }
+
+            if ($currencyValue === '' && $product->face_value_currency) {
+                $currencyValue = strtoupper($product->face_value_currency);
+            }
+        }
+
+        // A Game Key's own platform column ("Steam", "PlayStation", "Xbox")
+        // is the one signal that can decide a required "...Platform..."
+        // group G2G offers no other way to resolve automatically -- see
+        // scoreAttributeName()'s own docblock. Null for every other
+        // category, so nothing else here ever receives a platform value to
+        // score against at all.
+        $platform = $product->store_category === StoreCategory::GAME_KEYS
+            ? $product->platform
+            : null;
 
         if (! empty($apiResponse['payload']['attribute_group_list'])) {
             foreach ($apiResponse['payload']['attribute_group_list'] as $group) {
-                if (empty($group['attribute_group_id'])) continue;
-
-                $groupId = (string) $group['attribute_group_id'];
-
-                G2GProductAttributeGroup::updateOrCreate(
-                    [
-                        'attribute_group_id' => $groupId,
-                        'product_id'         => $g2gProductId,
-                    ],
-                    [
-                        'attribute_group_name' => $group['attribute_group_name'] ?? 'Unknown Group',
-                        'input_field'          => $group['input_field'] ?? 'select',
-                        'is_required'          => isset($group['is_required']) ? (int) $group['is_required'] : 1,
-                    ]
-                );
-
-                if (! empty($group['attribute_list'])) {
-                    $selectedAttr = null;
-                    $bestScore    = 0;
-                    $tied         = false;
-
-                    foreach ($group['attribute_list'] as $attr) {
-                        if (! is_array($attr) || ! isset($attr['attribute_id'])) continue;
-
-                        G2GProductAttribute::updateOrCreate(
-                            ['attribute_id' => $attr['attribute_id']],
-                            ['attribute_name' => $attr['attribute_name'] ?? 'Unknown Attribute']
-                        );
-
-                        G2GProductAttributeRelation::updateOrCreate(
-                            [
-                                'product_id'         => $g2gProductId,
-                                'attribute_group_id' => $groupId,
-                                'attribute_id'       => $attr['attribute_id'],
-                            ],
-                            [
-                                'parent_attribute_id' => $attr['parent_attribute_id'] ?? null,
-                            ]
-                        );
-
-                        $attrName = $attr['attribute_name'] ?? '';
-                        $score    = $this->scoreAttributeName($attrName, $numericValue, $currencyValue);
-
-                        if ($score > $bestScore) {
-                            $bestScore    = $score;
-                            $selectedAttr = $attr;
-                            $tied         = false;
-                        } elseif ($score === $bestScore && $score > 0) {
-                            // Two options fit equally well, so neither is the answer.
-                            $tied = true;
-                        }
-                    }
-
-                    // A tie is not a decision. Publishing either would be a coin toss
-                    // dressed up as a match.
-                    if ($tied) {
-                        $selectedAttr = null;
-                    }
-
-                    /*
-                     * A locked attribute beats the guess above.
-                     *
-                     * Someone pinned it precisely because the automatic answer was
-                     * wrong, so anything resolved here has to give way — otherwise
-                     * their decision is silently undone on the next sync and the
-                     * listing goes back to being wrong with no indication why.
-                     */
-                    $locked = $this->lockedAttributeFor($group, $override);
-
-                    if ($locked !== null) {
-                        $selectedAttr = $locked;
-                    }
-
-                    /*
-                     * No arbitrary fallback.
-                     *
-                     * This used to settle for $group['attribute_list'][0] — whichever
-                     * option happened to come first — so a product could publish
-                     * against the wrong denomination or region and look perfectly
-                     * healthy. A required attribute nobody can decide goes to the
-                     * review queue instead; an optional one is simply left out.
-                     */
-                    if (! $selectedAttr) {
-                        $isRequired = ! isset($group['is_required']) || (bool) $group['is_required'];
-
-                        if ($isRequired) {
-                            throw new AttributeUnresolvedException(
-                                $group['attribute_group_name'] ?? 'attribute',
-                                null,
-                                array_values(array_filter(array_map(
-                                    fn ($a) => is_array($a) ? ($a['attribute_name'] ?? null) : null,
-                                    $group['attribute_list']
-                                )))
-                            );
-                        }
-
-                        continue;
-                    }
-
-                    if ($selectedAttr) {
-                        $offerAttributes[] = [
-                            'attribute_group_id' => $groupId,
-                            'attribute_id'       => (string) $selectedAttr['attribute_id'],
-                        ];
-                    }
-                }
+                $offerAttributes = array_merge($offerAttributes, $this->resolveAttributeGroup(
+                    $group,
+                    $g2gProductId,
+                    $override,
+                    $numericValue,
+                    $currencyValue,
+                    null,
+                    $product->brand_slug,
+                    $platform
+                ));
             }
         }
 
@@ -766,6 +2212,383 @@ class SyncProductToG2GJob implements ShouldQueue
                 'attribute_group_id' => $firstAttr['attribute_group_id'],
                 'attribute_id'       => $firstAttr['attribute_id'],
             ]);
+        }
+
+        return $offerAttributes;
+    }
+
+    /**
+     * Pick one attribute out of a list -- the heuristic first, then a locked
+     * override if one applies, exactly as resolveAttributeGroup() always did
+     * for a group's own top-level attribute_list. Factored out so the same
+     * rules apply identically one level down, when $attributeList is a
+     * parent attribute's own sub_attribute_list instead: neither the scoring
+     * nor the lock-matching needs to know which case it's in.
+     *
+     * Every candidate seen is still cached into G2GProductAttribute /
+     * G2GProductAttributeRelation here, parent or child, the same as before --
+     * this only changes which one of them is allowed to end up in
+     * offer_attributes, not what gets recorded locally.
+     */
+    private function selectAttribute(
+        array $attributeList,
+        string $groupId,
+        string $g2gProductId,
+        ?MarketplaceProductOverride $override,
+        ?string $numericValue,
+        ?string $currencyValue,
+        ?string $parentAttributeId,
+        array $group,
+        ?string $brandSlug = null,
+        ?string $platform = null
+    ): ?array {
+        $selectedAttr = null;
+        $bestScore    = 0;
+        $tied         = false;
+
+        foreach ($attributeList as $attr) {
+            if (! is_array($attr) || ! isset($attr['attribute_id'])) continue;
+
+            G2GProductAttribute::updateOrCreate(
+                ['attribute_id' => $attr['attribute_id']],
+                ['attribute_name' => $attr['attribute_name'] ?? 'Unknown Attribute']
+            );
+
+            G2GProductAttributeRelation::updateOrCreate(
+                [
+                    'product_id'         => $g2gProductId,
+                    'attribute_group_id' => $groupId,
+                    'attribute_id'       => $attr['attribute_id'],
+                ],
+                [
+                    'parent_attribute_id' => $attr['parent_attribute_id'] ?? $parentAttributeId,
+                ]
+            );
+
+            $attrName = $attr['attribute_name'] ?? '';
+            $score    = $this->scoreAttributeName($attrName, $numericValue, $currencyValue, $brandSlug, $platform);
+
+            if ($score > $bestScore) {
+                $bestScore    = $score;
+                $selectedAttr = $attr;
+                $tied         = false;
+            } elseif ($score === $bestScore && $score > 0) {
+                // Two options fit equally well, so neither is the answer.
+                $tied = true;
+            }
+        }
+
+        // A tie is not a decision. Publishing either would be a coin toss
+        // dressed up as a match.
+        if ($tied) {
+            $selectedAttr = null;
+        }
+
+        /*
+         * A locked attribute beats the guess above.
+         *
+         * Someone pinned it precisely because the automatic answer was
+         * wrong, so anything resolved here has to give way — otherwise
+         * their decision is silently undone on the next sync and the
+         * listing goes back to being wrong with no indication why.
+         */
+        $locked = $this->lockedAttributeFor($group, $override, $attributeList, $parentAttributeId);
+
+        if ($locked !== null) {
+            $selectedAttr = $locked;
+        }
+
+        /*
+         * Exactly one real option is not a guess -- there is nothing to
+         * choose between. A required dependent group with a single child
+         * (G2G's own shape: a platform's "_Deno" group offering only "Base
+         * Game" because that title has no edition/DLC variants) used to be
+         * refused here just because that one option's name states no
+         * number, currency, brand, or platform word for scoreAttributeName()
+         * to match -- even though selecting it carries none of the
+         * ambiguity risk a multi-option tie or a zero-score field of several
+         * candidates does. Checked generically on $attributeList itself, not
+         * on any option's name or id, so this applies to any group (Game Key
+         * or otherwise) that happens to have exactly one real entry.
+         *
+         * Gated on the one option itself stating no parseable denomination
+         * (parseAttributeDenomination() -- the same reader
+         * selectByCurrencyConvertedFaceValue() below uses). A "Base Game"
+         * or "Standard Edition" option states none, so there is genuinely
+         * nothing further to verify. An option that DOES state an amount
+         * ("TestVoucher USD 10") is a different situation entirely: the
+         * product may still state its own face value in a different
+         * currency with no known FX rate to compare them, which is a real,
+         * confirmed mismatch, not an absence of information -- count alone
+         * must never short-circuit that still-pending verification (see
+         * test_a_missing_fx_rate_stays_unresolved, a single option that
+         * must stay unresolved, not be waved through for being the only
+         * one present).
+         */
+        if ($selectedAttr === null) {
+            $validOptions = array_values(array_filter(
+                $attributeList,
+                fn ($attr) => is_array($attr) && isset($attr['attribute_id'])
+            ));
+
+            if (count($validOptions) === 1) {
+                $onlyOption = $validOptions[0];
+                $parsedDenomination = $this->parseAttributeDenomination((string) ($onlyOption['attribute_name'] ?? ''));
+
+                if ($parsedDenomination['amount'] === null) {
+                    $selectedAttr = $onlyOption;
+                }
+            }
+        }
+
+        /*
+         * A currency-aware fallback, tried only once literal matching and a
+         * lock have both had their chance and found nothing -- never in
+         * place of them. Some suppliers (Mifinity is the case this was
+         * found against) price the same real-world voucher in the buyer's
+         * local currency, while G2G only lists it in a handful of fixed
+         * amounts in one currency; no literal text match can ever bridge
+         * that, only a real conversion can.
+         */
+        if ($selectedAttr === null) {
+            $selectedAttr = $this->selectByCurrencyConvertedFaceValue($attributeList, $numericValue, $currencyValue);
+        }
+
+        return $selectedAttr;
+    }
+
+    /**
+     * Select a candidate by converting its own stated denomination into the
+     * product's currency and comparing it to the product's own face value --
+     * strictly. Only ever engaged as a fallback (see selectAttribute()), and
+     * only ever selects when it can prove a single, unambiguous match:
+     *
+     *   - A candidate whose currency the rate provider does not know, or
+     *     whose name states no clear amount+currency at all, is skipped --
+     *     never guessed at.
+     *   - "Closest" is never good enough on its own: a candidate only
+     *     counts when it lands within config('services.currency.fx_face_value_tolerance_percent')
+     *     of the product's face value, however far every other candidate is.
+     *   - Zero candidates within tolerance, or more than one, both leave the
+     *     product unresolved -- the exact same "no arbitrary fallback" rule
+     *     the literal heuristic above already follows for a plain numeric
+     *     tie. Two candidates both landing inside tolerance is not evidence
+     *     of which one is right, only that tolerance alone cannot decide.
+     *
+     * Candidates already sharing the product's own currency are skipped
+     * here -- literal matching just had its full, unmodified chance at
+     * those, and this fallback adds nothing for them.
+     */
+    private function selectByCurrencyConvertedFaceValue(array $attributeList, ?string $numericValue, string $currencyValue): ?array
+    {
+        if ($numericValue === null || $currencyValue === '') {
+            return null;
+        }
+
+        $faceValue = (float) $numericValue;
+
+        if ($faceValue <= 0) {
+            return null;
+        }
+
+        $fx = app(CurrencyConverter::class);
+
+        $faceValueUsd = $fx->toUsd($faceValue, $currencyValue);
+
+        // The product's own currency has no known rate -- nothing here can
+        // be compared to anything, for any candidate.
+        if ($faceValueUsd === null) {
+            return null;
+        }
+
+        $tolerancePercent = (float) config('services.currency.fx_face_value_tolerance_percent', 5);
+        $matches          = [];
+
+        foreach ($attributeList as $attr) {
+            if (! is_array($attr) || ! isset($attr['attribute_id'], $attr['attribute_name'])) continue;
+
+            $parsed = $this->parseAttributeDenomination((string) $attr['attribute_name']);
+
+            if ($parsed['amount'] === null || $parsed['currency'] === null) continue;
+
+            if (strtoupper($parsed['currency']) === strtoupper($currencyValue)) continue;
+
+            $candidateUsd = $fx->toUsd($parsed['amount'], $parsed['currency']);
+
+            if ($candidateUsd === null || $candidateUsd <= 0) continue;
+
+            $percentOff = abs($candidateUsd - $faceValueUsd) / $faceValueUsd * 100;
+
+            if ($percentOff <= $tolerancePercent) {
+                $matches[] = $attr;
+            }
+        }
+
+        return count($matches) === 1 ? $matches[0] : null;
+    }
+
+    /**
+     * A G2G attribute option's own stated currency + amount, read off its
+     * name -- "Mifinity eVoucher USD 25 (Global)", "...RUB 15,000 (RU)".
+     * Comma-grouped thousands are handled, since several real G2G
+     * denominations are written that way. No match -> null/null, never
+     * guessed -- selectByCurrencyConvertedFaceValue() already treats that
+     * the same as any other candidate it can't compare.
+     *
+     * @return array{amount: ?float, currency: ?string}
+     */
+    private function parseAttributeDenomination(string $attributeName): array
+    {
+        $codes         = implode('|', self::ATTRIBUTE_DENOMINATION_CURRENCIES);
+        $amountPattern = '(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?';
+
+        if (preg_match('/\b('.$codes.')\s*('.$amountPattern.')\b/i', $attributeName, $m)) {
+            return ['amount' => (float) str_replace(',', '', $m[2]), 'currency' => strtoupper($m[1])];
+        }
+
+        if (preg_match('/\b('.$amountPattern.')\s*('.$codes.')\b/i', $attributeName, $m)) {
+            return ['amount' => (float) str_replace(',', '', $m[1]), 'currency' => strtoupper($m[2])];
+        }
+
+        return ['amount' => null, 'currency' => null];
+    }
+
+    /**
+     * Resolve one attribute group (top-level or nested) and, if it turns out
+     * to depend on a further group, resolve that too.
+     *
+     * G2G's schema is not flat: picking one attribute can reveal an entirely
+     * new required group nested under it (attribute_list[n].sub_attribute_group_list)
+     * that has no other way of being discovered -- it is absent from the
+     * top-level attribute_group_list entirely, and upsertOffer() rejects the
+     * offer if it's owed but missing ("missing dependent attribute_group_id").
+     * $parentAttributeId is only ever the id of the attribute whose branch is
+     * being descended -- a sibling attribute's own sub-groups are never
+     * touched, so nothing here is scoped by product, category, or brand name.
+     *
+     * @return array<int, array{attribute_group_id: string, attribute_id: string}>
+     */
+    private function resolveAttributeGroup(
+        array $group,
+        string $g2gProductId,
+        ?MarketplaceProductOverride $override,
+        ?string $numericValue,
+        ?string $currencyValue,
+        ?string $parentAttributeId,
+        ?string $brandSlug = null,
+        ?string $platform = null
+    ): array {
+        if (empty($group['attribute_group_id'])) {
+            return [];
+        }
+
+        $groupId = (string) $group['attribute_group_id'];
+
+        G2GProductAttributeGroup::updateOrCreate(
+            [
+                'attribute_group_id' => $groupId,
+                'product_id'         => $g2gProductId,
+            ],
+            [
+                'attribute_group_name' => $group['attribute_group_name'] ?? 'Unknown Group',
+                'input_field'          => $group['input_field'] ?? 'select',
+                'is_required'          => isset($group['is_required']) ? (int) $group['is_required'] : 1,
+            ]
+        );
+
+        if (empty($group['attribute_list'])) {
+            return [];
+        }
+
+        $selectedAttr = $this->selectAttribute(
+            $group['attribute_list'],
+            $groupId,
+            $g2gProductId,
+            $override,
+            $numericValue,
+            $currencyValue,
+            $parentAttributeId,
+            $group,
+            $brandSlug,
+            $platform
+        );
+
+        /*
+         * G2G's attribute_list is not always flat: a "parent" entry can carry
+         * its own sub_attribute_list of real, submittable children instead of
+         * being one itself ("Apple Music Plays" grouping "50,000 Music Plays",
+         * "25,000 Music Plays", ... -- upsertOffer() rejects a parent's own id
+         * outright, "cannot use parent_id 'X' as attribute_id"). Descended the
+         * exact same way a top-level pick is made -- same scoring, same lock
+         * check, just against the child list instead -- for as many levels as
+         * the data actually has; nothing here assumes exactly one. A flat
+         * group (every case that already worked) never enters this loop at
+         * all, since sub_attribute_list is empty/absent for a real leaf.
+         */
+        while ($selectedAttr !== null && ! empty($selectedAttr['sub_attribute_list'])) {
+            $selectedAttr = $this->selectAttribute(
+                $selectedAttr['sub_attribute_list'],
+                $groupId,
+                $g2gProductId,
+                $override,
+                $numericValue,
+                $currencyValue,
+                (string) $selectedAttr['attribute_id'],
+                $group,
+                $brandSlug,
+                $platform
+            );
+        }
+
+        /*
+         * No arbitrary fallback.
+         *
+         * This used to settle for $group['attribute_list'][0] — whichever
+         * option happened to come first — so a product could publish
+         * against the wrong denomination or region and look perfectly
+         * healthy. A required attribute nobody can decide goes to the
+         * review queue instead; an optional one is simply left out. A
+         * parent whose children couldn't be confidently narrowed down ends
+         * up here too -- its own id is never a fallback, exactly like any
+         * other undecidable case.
+         */
+        if (! $selectedAttr) {
+            $isRequired = ! isset($group['is_required']) || (bool) $group['is_required'];
+
+            if ($isRequired) {
+                throw new AttributeUnresolvedException(
+                    $group['attribute_group_name'] ?? 'attribute',
+                    null,
+                    array_values(array_filter(array_map(
+                        fn ($a) => is_array($a) ? ($a['attribute_name'] ?? null) : null,
+                        $group['attribute_list']
+                    )))
+                );
+            }
+
+            return [];
+        }
+
+        $offerAttributes = [[
+            'attribute_group_id' => $groupId,
+            'attribute_id'       => (string) $selectedAttr['attribute_id'],
+        ]];
+
+        // Only the branch actually chosen can owe G2G a dependent group -- an
+        // attribute that wasn't selected never had its own sub-groups touched.
+        foreach ($selectedAttr['sub_attribute_group_list'] ?? [] as $subGroup) {
+            if (! is_array($subGroup)) continue;
+
+            $offerAttributes = array_merge($offerAttributes, $this->resolveAttributeGroup(
+                $subGroup,
+                $g2gProductId,
+                $override,
+                $numericValue,
+                $currencyValue,
+                (string) $selectedAttr['attribute_id'],
+                $brandSlug,
+                $platform
+            ));
         }
 
         return $offerAttributes;

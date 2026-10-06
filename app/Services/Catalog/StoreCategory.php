@@ -206,13 +206,21 @@ final class StoreCategory
             ],
             self::GIFT_CARDS => [
                 'label'          => 'Gift Cards',
-                'rule'           => 'Well-known brands only. Global ones shown to everyone, region-locked ones to buyers in that region.',
+                'rule'           => 'Global ones shown to everyone, region-locked ones to buyers in that region. No brand allowlist: the full regional catalogue is shown.',
                 'worldwide_only' => false,
                 'region_toggle'  => 'global_default',
                 'on_storefront'  => true,
-                // The one category where a brand has to be recognised to be sold. See
-                // config('storefront.gift_card_brands').
-                'popular_brands_only' => true,
+                /*
+                 * Reopened. This was the client's own curation from 26 Aug, cut down
+                 * to a ~120-brand allowlist in config('storefront.gift_card_brands')
+                 * so a shopper would not wade through brands nobody recognises. In
+                 * practice it was holding back 1,667 of 2,204 imported gift cards —
+                 * three quarters of the category, live and in stock — which is a
+                 * different thing than trimming clutter. Lifted here rather than by
+                 * emptying the allowlist, so the brand list stays intact if the gate
+                 * is ever wanted back.
+                 */
+                'popular_brands_only' => false,
             ],
             self::PAYMENT_CARDS => [
                 'label'          => 'Payment Cards',

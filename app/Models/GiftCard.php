@@ -22,6 +22,7 @@ class GiftCard extends Model
     protected $fillable = [
         'code_hash', 'code_last_four', 'initial_balance', 'balance', 'currency',
         'purchased_by', 'claimed_by', 'status', 'expires_at',
+        'recipient_name', 'recipient_email', 'gift_message',
     ];
 
     protected $casts = [

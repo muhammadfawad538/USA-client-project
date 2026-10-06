@@ -104,9 +104,18 @@ class PricingEngine
             }
         }
 
+        // Negative-tier products push automatically whenever the negative-tier
+        // policy allows it at all (Mohammed, per the negative-tier policy decided
+        // above), even when the resulting price does not clear a profit after
+        // commission. The note is kept either way so the loss is visible on the
+        // product rather than silent.
         if ($figures['net_profit'] <= 0) {
-            $shouldList = false;
-            $notes[]    = 'Held for review: this price does not make a profit after marketplace commission.';
+            $notes[] = 'This price does not make a profit after marketplace commission.';
+
+            if (! $isNegative) {
+                $shouldList = false;
+                $notes[]    = 'Held for review.';
+            }
         }
 
         // An unreliable discount means the tier is a guess, and the tier decides the
@@ -127,6 +136,7 @@ class PricingEngine
          */
         $costCurrency = $this->costCurrencyFor($product);
         $retail       = $this->toRetailCurrency($listPrice, $costCurrency, $figures, $notes);
+        $retail       = $this->applyRetailPriceFloor($retail, $notes);
 
         return new PricingResult(
             listPrice: $retail['list_price'],
@@ -206,6 +216,46 @@ class PricingEngine
             'commission'   => $this->round($figures['commission'] * $rate),
             'net_profit'   => $this->round($figures['net_profit'] * $rate),
             'currency'     => $retailCurrency,
+        ];
+    }
+
+    /**
+     * The absolute floor a listing may show at, whatever its margin.
+     *
+     * Distinct from applyMarginFloor() above, which protects profit and runs
+     * before conversion, against the supplier's own currency. This one protects
+     * the storefront from a listing nobody takes seriously: a cluster of very
+     * cheap Reloadly top-ups (regional variants of the same $0.198 product) were
+     * converging on the identical €0.21 after the standard markup and currency
+     * conversion — a real price, correctly computed, that just isn't one worth
+     * selling at. Configurable, and off (0) leaves every price exactly as
+     * computed, but defaults to 0.50 so this actually takes effect rather than
+     * merely being available and unset.
+     */
+    private function applyRetailPriceFloor(array $retail, array &$notes): array
+    {
+        $floor = (float) Settings::getByKey('pricing_minimum_retail_price', 0.50);
+
+        if ($floor <= 0 || $retail['list_price'] <= 0 || $retail['list_price'] >= $floor) {
+            return $retail;
+        }
+
+        // Profit figures are scaled with the price rather than left stale, the same
+        // way toRetailCurrency() scales them for a currency conversion above.
+        $scale = $floor / $retail['list_price'];
+
+        $notes[] = sprintf(
+            'Price raised from %s to the %s minimum listing price.',
+            number_format($retail['list_price'], 2),
+            number_format($floor, 2)
+        );
+
+        return [
+            'list_price'   => $this->round($floor),
+            'gross_profit' => $this->round($retail['gross_profit'] * $scale),
+            'commission'   => $this->round($retail['commission'] * $scale),
+            'net_profit'   => $this->round($retail['net_profit'] * $scale),
+            'currency'     => $retail['currency'],
         ];
     }
 

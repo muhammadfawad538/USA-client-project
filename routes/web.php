@@ -3,11 +3,15 @@
 use App\Http\Controllers\Storefront\AccountController;
 use App\Http\Controllers\Storefront\BasketController;
 use App\Http\Controllers\Storefront\BlogController;
+use App\Http\Controllers\Storefront\BundleController;
 use App\Http\Controllers\Storefront\CatalogueController;
+use App\Http\Controllers\Storefront\PasswordResetController;
 use App\Http\Controllers\Storefront\ProductRequestController;
 use App\Http\Controllers\Storefront\GiftCardController;
 use App\Http\Controllers\Storefront\PreorderController;
+use App\Http\Controllers\Storefront\SubscriptionController;
 use App\Http\Controllers\Storefront\SupportController;
+use App\Http\Controllers\Storefront\TwoFactorController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -26,7 +30,7 @@ use Illuminate\Support\Facades\Route;
 |
 */
 
-Route::name('shop.')->group(function () {
+Route::name('shop.')->middleware('storefront.locale')->group(function () {
     Route::get('/', [CatalogueController::class, 'home'])->name('home');
     Route::get('/search', [CatalogueController::class, 'search'])->name('search');
 
@@ -49,6 +53,7 @@ Route::name('shop.')->group(function () {
 
     Route::post('/region', [CatalogueController::class, 'chooseRegion'])->name('region');
     Route::post('/currency', [CatalogueController::class, 'chooseCurrency'])->name('currency');
+    Route::post('/language', [CatalogueController::class, 'chooseLocale'])->name('locale');
 
     /*
      * Built, tested, and held back until the client has been walked through it.
@@ -67,6 +72,7 @@ Route::name('shop.')->group(function () {
          */
         Route::get('/basket', [BasketController::class, 'show'])->name('basket');
         Route::post('/basket/add/{slug}', [BasketController::class, 'add'])->name('basket.add');
+        Route::post('/basket/add-bundle/{bundle}', [BasketController::class, 'addBundle'])->name('basket.add-bundle');
         Route::post('/basket/{item}', [BasketController::class, 'update'])->name('basket.update');
         Route::delete('/basket/{item}', [BasketController::class, 'remove'])->name('basket.remove');
 
@@ -81,6 +87,28 @@ Route::name('shop.')->group(function () {
         Route::post('/gift-cards/check', [GiftCardController::class, 'check'])->name('gift-cards.check');
         Route::post('/gift-cards/claim', [GiftCardController::class, 'claim'])
             ->middleware('auth:customer')->name('gift-cards.claim');
+
+        // Buying a card for someone else. Signed in only — same reasoning as
+        // subscribing: this is billing a specific person's account.
+        Route::middleware('auth:customer')->group(function () {
+            Route::get('/gift-cards/purchase', [GiftCardController::class, 'purchaseForm'])->name('gift-cards.purchase');
+            Route::post('/gift-cards/purchase', [GiftCardController::class, 'purchase']);
+        });
+
+        /*
+         * Vault subscriptions (Silver/Gold/Diamond).
+         *
+         * Browsing the tiers is open, same reasoning as pre-orders: subscribing
+         * needs an account, because it is billing a specific person.
+         */
+        Route::get('/subscriptions', [SubscriptionController::class, 'pricing'])->name('subscriptions');
+        Route::post('/subscriptions/{tier}', [SubscriptionController::class, 'subscribe'])
+            ->whereIn('tier', ['silver', 'gold', 'diamond'])
+            ->middleware('auth:customer')->name('subscriptions.subscribe');
+
+        // Promotional bundles. Browsing only, open to anyone — nothing here is
+        // bought yet.
+        Route::get('/bundles', [BundleController::class, 'index'])->name('bundles');
 
         // The blog. Only live posts are reachable, including by direct URL: serving a
         // scheduled post because somebody knew the slug would make the date meaningless.
@@ -103,11 +131,42 @@ Route::name('shop.')->group(function () {
             Route::post('/register', [AccountController::class, 'register']);
             Route::get('/login', [AccountController::class, 'showLogin'])->name('login');
             Route::post('/login', [AccountController::class, 'login']);
+
+            /*
+             * Email 2FA. A valid register()/login() submission lands here rather
+             * than an authenticated session directly — see
+             * AccountController::startTwoFactorChallenge(). Gated by
+             * customer.2fa.pending so these only render mid-flow, not cold.
+             */
+            Route::middleware('customer.2fa.pending')->group(function () {
+                Route::get('/verify-2fa', [TwoFactorController::class, 'show'])->name('2fa.verify');
+                Route::post('/verify-2fa', [TwoFactorController::class, 'verify']);
+                Route::post('/verify-2fa/resend', [TwoFactorController::class, 'resend'])->name('2fa.resend');
+                Route::get('/verify-recovery-code', [TwoFactorController::class, 'showRecovery'])->name('2fa.recovery');
+                Route::post('/verify-recovery-code', [TwoFactorController::class, 'verifyRecovery']);
+            });
+
+            // Forgot/reset password — OTP-verified, same as above: the new-password
+            // form is only reachable once PasswordResetController::verify() has
+            // confirmed the emailed code.
+            Route::get('/forgot-password', [PasswordResetController::class, 'showForgot'])->name('password.forgot');
+            Route::post('/forgot-password', [PasswordResetController::class, 'sendOtp']);
+            Route::get('/reset-password/verify', [PasswordResetController::class, 'showVerify'])->name('password.verify');
+            Route::post('/reset-password/verify', [PasswordResetController::class, 'verify']);
+            Route::post('/reset-password/resend', [PasswordResetController::class, 'resend'])->name('password.resend');
+            Route::get('/reset-password', [PasswordResetController::class, 'showReset'])->name('password.reset');
+            Route::post('/reset-password', [PasswordResetController::class, 'reset']);
         });
 
         Route::middleware('auth:customer')->group(function () {
             Route::get('/account', [AccountController::class, 'dashboard'])->name('account');
             Route::get('/account/dv-gold', [AccountController::class, 'loyalty'])->name('loyalty');
+            Route::post('/account/dv-gold/redeem', [AccountController::class, 'redeemLoyalty'])->name('loyalty.redeem');
+            Route::get('/account/subscription', [SubscriptionController::class, 'dashboard'])->name('account.subscription');
+            Route::post('/account/subscription/{subscription}/cancel', [SubscriptionController::class, 'cancel'])->name('account.subscription.cancel');
+            Route::post('/account/subscription/{subscription}/claim-gift-card', [SubscriptionController::class, 'claimGiftCard'])->name('account.subscription.claim-gift-card');
+            Route::get('/account/recovery-codes', [TwoFactorController::class, 'showRecoveryCodesOnce'])->name('account.recovery-codes');
+            Route::post('/account/recovery-codes/regenerate', [TwoFactorController::class, 'regenerateRecoveryCodes'])->name('account.recovery-codes.regenerate');
             Route::post('/logout', [AccountController::class, 'logout'])->name('logout');
 
             // Support. Signed in only, because a ticket is tied to a person and their

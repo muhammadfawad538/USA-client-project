@@ -1,12 +1,12 @@
 @extends('storefront.layout')
-@section('title', 'Blog — DigVault')
+@section('title', __('Blog — DigVault'))
 
 @section('content')
     <section class="dv-container dv-section">
-        <h1 class="dv-page-title">From the vault</h1>
+        <h1 class="dv-page-title">{{ __('From the vault') }}</h1>
 
         @if ($posts->isEmpty())
-            <p class="dv-empty">Nothing published yet.</p>
+            <p class="dv-empty">{{ __('Nothing published yet.') }}</p>
         @else
             <div class="dv-product-grid">
                 @foreach ($posts as $post)

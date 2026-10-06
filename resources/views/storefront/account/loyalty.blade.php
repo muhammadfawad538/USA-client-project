@@ -1,18 +1,18 @@
 @extends('storefront.layout')
-@section('title', 'DV Gold — DigVault')
+@section('title', __('DV Gold — DigVault'))
 
 @section('content')
     <section class="dv-container dv-section dv-narrow">
-        <h1 class="dv-page-title">DV Gold</h1>
+        <h1 class="dv-page-title">{{ __('DV Gold') }}</h1>
 
         <div class="dv-gold-summary">
             <div>
                 <p class="dv-gold-figure">{{ number_format($balance) }}</p>
-                <p class="dv-gold-label">points</p>
+                <p class="dv-gold-label">{{ __('points') }}</p>
             </div>
             <div>
                 <p class="dv-gold-figure">{{ number_format($value, 2) }} {{ $retailCurrency }}</p>
-                <p class="dv-gold-label">worth off your next order</p>
+                <p class="dv-gold-label">{{ __('worth off your next order') }}</p>
             </div>
         </div>
 
@@ -20,28 +20,44 @@
              customer arriving at checkout expecting a discount that has gone. --}}
         @if ($expiringSoon > 0)
             <div class="dv-region-warning" role="alert">
-                <p class="dv-region-warning-title">Use them or lose them</p>
-                <p>{{ number_format($expiringSoon) }} of your points expire within the next 30 days.</p>
+                <p class="dv-region-warning-title">{{ __('Use them or lose them') }}</p>
+                <p>{{ __(':count of your points expire within the next 30 days.', ['count' => number_format($expiringSoon)]) }}</p>
             </div>
         @endif
 
         <div class="dv-account-card">
-            <p><b>Your tier</b> {{ $standing['tier'] }}</p>
-            <p><b>Points earned all time</b> {{ number_format($standing['earned']) }}</p>
+            <p><b>{{ __('Your tier') }}</b> {{ __($standing['tier']) }}</p>
+            <p><b>{{ __('Points earned all time') }}</b> {{ number_format($standing['earned']) }}</p>
             @if ($standing['next'])
-                <p><b>Next tier</b> {{ $standing['next'] }}, {{ number_format($standing['needed']) }} points away</p>
+                <p><b>{{ __('Next tier') }}</b> {{ __($standing['next']) }}, {{ __(':count points away', ['count' => number_format($standing['needed'])]) }}</p>
             @else
-                <p><b>Next tier</b> You are at the top tier.</p>
+                <p><b>{{ __('Next tier') }}</b> {{ __('You are at the top tier.') }}</p>
             @endif
         </div>
 
-        <h2 class="dv-section-title">Your points</h2>
+        <h2 class="dv-section-title">{{ __('Redeem for store credit') }}</h2>
+        <div class="dv-account-card">
+            @foreach ($milestones as $points => $credit)
+                <form method="POST" action="{{ route('shop.loyalty.redeem') }}" class="dv-basket-line dv-ticket-line">
+                    @csrf
+                    <input type="hidden" name="points" value="{{ $points }}">
+                    <span class="dv-basket-name">{{ __(':points points', ['points' => number_format($points)]) }}</span>
+                    <button type="submit" class="dv-form-submit" @disabled($balance < $points)>
+                        {{ __('Redeem for :amount :currency', ['amount' => number_format($credit, 2), 'currency' => $retailCurrency]) }}
+                    </button>
+                </form>
+            @endforeach
+        </div>
+
+        <h2 class="dv-section-title">{{ __('Your points') }}</h2>
 
         @if ($history->isEmpty())
             <p class="dv-empty">
-                You earn {{ config('loyalty.points_per_unit_spent') }} points for every
-                {{ $retailCurrency }} you spend, and {{ number_format(config('loyalty.points_per_unit_value')) }}
-                points is worth 1 {{ $retailCurrency }} off a future order.
+                {{ __('You earn :perUnit points for every :currency you spend, and :perValue points is worth 1 :currency off a future order.', [
+                    'perUnit'  => config('loyalty.points_per_unit_spent'),
+                    'perValue' => number_format(config('loyalty.points_per_unit_value')),
+                    'currency' => $retailCurrency,
+                ]) }}
             </p>
         @else
             <div class="dv-basket">
@@ -52,7 +68,7 @@
                             <small class="dv-card-region">
                                 {{ $entry->created_at->format('j M Y') }}
                                 @if ($entry->type === 'earn' && $entry->expires_at)
-                                    &middot; expires {{ $entry->expires_at->format('j M Y') }}
+                                    &middot; {{ __('expires :date', ['date' => $entry->expires_at->format('j M Y')]) }}
                                 @endif
                             </small>
                         </span>

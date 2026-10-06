@@ -1,13 +1,13 @@
 @extends('storefront.layout')
-@section('title', $product->name.' — DigVault')
+@section('title', $product->displayName().' — DigVault')
 
 @section('content')
     <section class="dv-container dv-section">
-        <nav class="dv-breadcrumb" aria-label="Breadcrumb">
-            <a href="{{ route('shop.home') }}">Vault</a>
+        <nav class="dv-breadcrumb" aria-label="{{ __('Breadcrumb') }}">
+            <a href="{{ route('shop.home') }}">{{ __('Vault') }}</a>
             <span aria-hidden="true">/</span>
             <a href="{{ route('shop.category', $product->store_category) }}">
-                {{ \App\Services\Catalog\StoreCategory::label($product->store_category) }}
+                {{ __(\App\Services\Catalog\StoreCategory::label($product->store_category)) }}
             </a>
         </nav>
 
@@ -17,17 +17,17 @@
                     <figure class="dv-product-hero">
                         {{-- Around 1% of supplier cover URLs 404. The frame goes with the
                              image rather than being left behind as an empty box. --}}
-                        <img src="{{ $product->image_url }}" alt="{{ $product->name }}" decoding="async"
+                        <img src="{{ $product->image_url }}" alt="{{ $product->displayName() }}" decoding="async"
                             onerror="this.closest('.dv-product-hero').remove()">
                     </figure>
                 @endif
 
-                <h1 class="dv-product-title">{{ $product->name }}</h1>
+                <h1 class="dv-product-title">{{ $product->displayName() }}</h1>
 
                 {{-- Name, platform and restriction together, so the title alone tells a
                      buyer what they are getting and where it works. --}}
                 <p class="dv-product-subtitle">
-                    {{ \App\Services\Catalog\StoreCategory::label($product->store_category) }}
+                    {{ __(\App\Services\Catalog\StoreCategory::label($product->store_category)) }}
                     @if ($product->platform)
                         &middot; {{ $product->platform }}
                     @endif
@@ -35,24 +35,24 @@
                     @if (!\App\Services\Catalog\Regions::isWorldwide($product->region_code) && $product->region_code)
                         <span class="dv-subtitle-region">{{ \App\Services\Catalog\Regions::restrictionLabel($product->region_code) }}</span>
                     @else
-                        Worldwide
+                        {{ __('Worldwide') }}
                     @endif
                 </p>
 
                 <div class="dv-product-facts">
                     @if ($product->brand_name)
-                        <span class="dv-fact"><b>Brand</b> {{ ucwords($product->brand_name) }}</span>
+                        <span class="dv-fact"><b>{{ __('Brand') }}</b> {{ ucwords($product->brand_name) }}</span>
                     @endif
                     @if ($product->platform)
-                        <span class="dv-fact"><b>Platform</b> {{ $product->platform }}</span>
+                        <span class="dv-fact"><b>{{ __('Platform') }}</b> {{ $product->platform }}</span>
                     @endif
                     <span class="dv-fact">
-                        <b>Region</b>
+                        <b>{{ __('Region') }}</b>
                         {{ \App\Services\Catalog\Regions::name($product->region_code) }}
                     </span>
                     @if ($product->face_value_amount)
                         <span class="dv-fact">
-                            <b>Value</b>
+                            <b>{{ __('Value') }}</b>
                             {{ number_format((float) $product->face_value_amount, 2) }}
                             {{ strtoupper((string) $product->face_value_currency) }}
                         </span>
@@ -66,11 +66,9 @@
                      rather than quoted afterwards. --}}
                 @if (!\App\Services\Catalog\Regions::isWorldwide($product->region_code) && $product->region_code)
                     <div class="dv-region-warning" role="alert">
-                        <p class="dv-region-warning-title">Region lock warning</p>
+                        <p class="dv-region-warning-title">{{ __('Region lock warning') }}</p>
                         <p>
-                            This product is strictly locked to {{ \App\Services\Catalog\Regions::name($product->region_code) }}.
-                            Ensure your account region matches before purchasing. Refunds cannot be
-                            offered for mismatched regional activations due to the nature of digital goods.
+                            {{ __('This product is strictly locked to :region. Ensure your account region matches before purchasing. Refunds cannot be offered for mismatched regional activations due to the nature of digital goods.', ['region' => \App\Services\Catalog\Regions::name($product->region_code)]) }}
                         </p>
                     </div>
                 @endif
@@ -85,18 +83,18 @@
 
                 <p class="dv-buybox-stock">
                     @if ($product->hasLiveSupply())
-                        In stock, delivered instantly
+                        {{ __('In stock, delivered instantly') }}
                     @else
-                        Currently unavailable
+                        {{ __('Currently unavailable') }}
                     @endif
                 </p>
 
                 @if (config('storefront.preview_modules') && $product->hasLiveSupply() && $price['amount'] !== null)
                     <form method="POST" action="{{ route('shop.basket.add', $product->slug) }}" class="dv-buybox-form">
                         @csrf
-                        <label class="visually-hidden" for="quantity">Quantity</label>
+                        <label class="visually-hidden" for="quantity">{{ __('Quantity') }}</label>
                         <input id="quantity" type="number" name="quantity" value="1" min="1" max="20">
-                        <button type="submit" class="dv-form-submit">Seal the Vault</button>
+                        <button type="submit" class="dv-form-submit">{{ __('Seal the Vault') }}</button>
                     </form>
                 @endif
 
@@ -105,9 +103,9 @@
                      a checkout button that fails. --}}
                 <p class="dv-buybox-soon">
                     @if (config('storefront.preview_modules'))
-                        Checkout opens soon. Add to your vault in the meantime.
+                        {{ __('Checkout opens soon. Add to your vault in the meantime.') }}
                     @else
-                        Checkout opens soon.
+                        {{ __('Checkout opens soon.') }}
                     @endif
                 </p>
             </aside>
@@ -117,42 +115,62 @@
              brand portfolio asks for descriptions, a trailer, several images and
              system requirements; this shows whichever of them we actually have
              rather than printing empty headings. --}}
-        @if ($product->description || $product->requirements || $product->restrictions || count($product->gallery ?? []) > 1 || $product->video_url)
-            <section class="dv-product-detail">
-                @if ($product->description)
-                    <h2 class="dv-section-title">About this product</h2>
-                    <p class="dv-detail-text">{{ $product->description }}</p>
-                @endif
+        @php($trailerEmbed = $product->embeddableVideoUrl())
 
+        {{-- Always rendered, unlike the sibling blocks below: "How to redeem" always
+             has something to show, since Product::redemptionInstructions() falls back
+             to generic steps when nothing platform-specific matches. --}}
+        <section class="dv-product-detail">
+            @if ($product->description)
+                <h2 class="dv-section-title">{{ __('About this product') }}</h2>
+                {{-- Supplier-authored HTML (headings, lists), not visitor input — safe to
+                     render unescaped. Escaping it here was showing raw <h4>/<ul> tags. --}}
+                <div class="dv-detail-text">{!! $product->description !!}</div>
+            @endif
+
+            <h2 class="dv-section-title">{{ __('How to redeem') }}</h2>
+            <ol class="dv-detail-list dv-redeem-steps">
+                @foreach ($product->redemptionInstructions() as $step)
+                    <li>{{ __($step) }}</li>
+                @endforeach
+            </ol>
+        </section>
+
+        @if ($product->requirements || $product->restrictions || count($product->gallery ?? []) > 1 || $trailerEmbed)
+            <section class="dv-product-detail">
                 @if (count($product->gallery ?? []) > 1)
-                    <h2 class="dv-section-title">Images</h2>
+                    <h2 class="dv-section-title">{{ __('Images') }}</h2>
                     <div class="dv-gallery">
                         @foreach (array_slice($product->gallery, 0, 6) as $image)
-                            <img src="{{ $image }}" alt="{{ $product->name }}" loading="lazy" decoding="async"
+                            <img src="{{ $image }}" alt="{{ $product->displayName() }}" loading="lazy" decoding="async"
                                 onerror="this.remove()">
                         @endforeach
                     </div>
                 @endif
 
-                @if ($product->video_url)
-                    <h2 class="dv-section-title">Trailer</h2>
-                    <p><a class="dv-detail-link" href="{{ $product->video_url }}" target="_blank" rel="noopener noreferrer">Watch the trailer</a></p>
+                @if ($trailerEmbed)
+                    <h2 class="dv-section-title">{{ __('Trailer') }}</h2>
+                    <div class="dv-trailer">
+                        <iframe src="{{ $trailerEmbed }}" title="{{ __('Trailer') }}" loading="lazy"
+                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                            referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+                    </div>
                 @endif
 
                 @if ($product->requirements)
-                    <h2 class="dv-section-title">System requirements</h2>
+                    <h2 class="dv-section-title">{{ __('System requirements') }}</h2>
                     <pre class="dv-detail-list">{{ $product->requirements }}</pre>
                 @endif
 
                 @if ($product->restrictions)
-                    <h2 class="dv-section-title">Restrictions</h2>
+                    <h2 class="dv-section-title">{{ __('Restrictions') }}</h2>
                     <pre class="dv-detail-list">{{ $product->restrictions }}</pre>
                 @endif
             </section>
         @endif
 
         @if ($related->isNotEmpty())
-            <h2 class="dv-section-title">More in {{ \App\Services\Catalog\StoreCategory::label($product->store_category) }}</h2>
+            <h2 class="dv-section-title">{{ __('More in :category', ['category' => __(\App\Services\Catalog\StoreCategory::label($product->store_category))]) }}</h2>
 
             <div class="dv-product-grid">
                 @foreach ($related as $product)

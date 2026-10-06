@@ -9,7 +9,9 @@ use App\Services\Suppliers\Data\SupplierBalance;
 use App\Services\Suppliers\Data\SupplierInvoice;
 use App\Services\Suppliers\Data\SupplierOrderResult;
 use App\Services\Suppliers\Data\SupplierProductData;
+use App\Services\Suppliers\Exceptions\SupplierAuthException;
 use App\Services\Suppliers\Exceptions\SupplierNotConfiguredException;
+use App\Services\Suppliers\NameFaceValueParser;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Cache;
@@ -111,9 +113,9 @@ class CodesWholesaleConnector extends AbstractSupplierConnector
             $token = $response->json('access_token');
 
             if (! $token) {
-                throw new \RuntimeException(
-                    'CodesWholesale refused the credentials (HTTP '.$response->status().'). '
-                    .'Check the client id and secret against '.$this->baseUrl().'.'
+                throw SupplierAuthException::for(
+                    $this->key(),
+                    'HTTP '.$response->status().' from '.$this->baseUrl().'. Check the client id and secret.'
                 );
             }
 
@@ -213,9 +215,18 @@ class CodesWholesaleConnector extends AbstractSupplierConnector
             ]],
         ];
 
-        // Built before the try so the guard, credential check and throttle surface
-        // as themselves rather than being reported as an indeterminate purchase.
-        $client = $this->orderClient();
+        // assertConfigured() and LiveApiGuard still surface as themselves — only a
+        // refused token is caught here. Neither of those two is a purchase attempt
+        // that might have reached CodesWholesale, so treating them as an
+        // indeterminate order would misreport a hard stop as an unclear one.
+        try {
+            $client = $this->orderClient();
+        } catch (SupplierAuthException $e) {
+            return SupplierOrderResult::failed(
+                'Could not authenticate with CodesWholesale before placing the order: '.$e->getMessage(),
+                ['request' => $payload]
+            );
+        }
 
         try {
             $response = $client->post('/v2/orders', $payload);
@@ -375,6 +386,13 @@ class CodesWholesaleConnector extends AbstractSupplierConnector
 
         $quantity = isset($item['quantity']) ? (int) $item['quantity'] : null;
 
+        // Same gap as Keybin, same fix: CodesWholesale's API states no
+        // structured denomination either, so a title that unambiguously
+        // names one ("50 EUR") is read off it instead of always leaving
+        // fixed-amount cards to collapse onto the shared 'VAR' identity
+        // slot a null face value falls back to.
+        $faceValue = NameFaceValueParser::parse($name);
+
         return new SupplierProductData(
             supplierSku: (string) ($item['productId'] ?? ''),
             name: $name,
@@ -386,8 +404,8 @@ class CodesWholesaleConnector extends AbstractSupplierConnector
             region: $region,
             platform: $matcher->detectPlatform($item['platform'] ?? $name),
             brand: $matcher->normalizeBrand($name),
-            faceValue: null,
-            faceValueCurrency: null,
+            faceValue: $faceValue['amount'],
+            faceValueCurrency: $faceValue['currency'],
             raw: $item,
         );
     }

@@ -21,6 +21,13 @@ class ProcessG2GOffersSync implements ShouldQueue
     public $tries = 3;
     public $backoff = 15;
 
+    public function __construct()
+    {
+        // Bulk catalogue metadata, kept off the priority queue so it never makes
+        // a manual single-product push (g2g-priority) wait behind it.
+        $this->onQueue('g2g-bulk');
+    }
+
     public function handle(G2GService $g2g): void
     {
         $currentG2gUserId = trim(config('services.g2g.user_id'));
@@ -173,7 +180,7 @@ class ProcessG2GOffersSync implements ShouldQueue
         } while ($hasMorePages);
 
         $syncLog->refresh();
-        if ($syncLog->status !== 'stopped') {
+        if (! in_array($syncLog->status, ['stopped', 'failed'], true)) {
             if (!empty($activeOfferIds)) {
                 G2GOffer::whereNotIn('offer_id', $activeOfferIds, 'and')->delete();
             }
