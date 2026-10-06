@@ -526,12 +526,54 @@ class G2GProductMatcher
         $brandRaw = implode(' ', $segments);
 
         return [
-            'brand'     => $this->normalizeBrand($brandRaw),
+            'brand'     => $this->normalizeBrand($this->stripTrailingPlatformDecoration($brandRaw)),
             'brand_raw' => $brandRaw,
             'region'    => $region,
             'platform'  => $this->detectPlatform($name),
             'source'    => $name,
         ];
+    }
+
+    /**
+     * Drop platform decoration G2G appends to the END of a brand segment
+     * ("Trailmakers PC - Steam", "Grim Dawn PC - Steam") before scoring --
+     * confirmed live, this diluted a short local title's overlap against
+     * the remote brand enough to fail brandSimilarity()'s 50% floor outright
+     * ("trailmakers" vs "trailmakers pc steam" = 1/3 = 0.33, rejected).
+     *
+     * Trailing-only, not anywhere in the string: a brand that is itself
+     * genuinely named after a platform ("Steam Wallet", "PlayStation
+     * Network") must never be touched, since the platform word there is
+     * the actual brand identity, not decoration appended after a real
+     * title. Walking from the end and stopping at the first token that is
+     * neither a platform word nor pure punctuation is what tells the two
+     * apart generically: "Steam Wallet"'s last token is "Wallet" -- not a
+     * platform word -- so the scan never even starts; "Grim Dawn PC -
+     * Steam"'s last token is "Steam", which strips, then "-", then "PC",
+     * stopping at "Dawn".
+     *
+     * isPlatformWord() is reused as-is (already word-boundary-safe --
+     * "PCMark" is one token, never confused with "PC"). Never strips down
+     * to nothing: if every token would be removed, the original text is
+     * kept, the same fallback parseLocalProduct()'s own platform-word
+     * filtering already uses.
+     */
+    private function stripTrailingPlatformDecoration(string $value): string
+    {
+        $tokens = preg_split('/\s+/', trim($value)) ?: [];
+
+        while (! empty($tokens)) {
+            $last = end($tokens);
+            $normalized = preg_replace('/[^A-Za-z0-9]/', '', $last) ?? '';
+
+            if ($normalized !== '' && ! $this->isPlatformWord($last)) {
+                break;
+            }
+
+            array_pop($tokens);
+        }
+
+        return $tokens === [] ? $value : implode(' ', $tokens);
     }
 
     /**

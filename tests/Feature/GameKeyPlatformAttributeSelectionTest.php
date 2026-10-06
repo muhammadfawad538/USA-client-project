@@ -177,4 +177,121 @@ class GameKeyPlatformAttributeSelectionTest extends TestCase
 
         $this->build($product, [$this->sevenDaysToDieGroup()]);
     }
+
+    /**
+     * The confirmed live #3801 shape: EA rebranded its PC storefront from
+     * "Origin" to "EA App" industry-wide in 2024, but normalizeGameKeyPlatformKey()
+     * had no case for it at all, so a product whose platform column still
+     * reads "Origin" could never match G2G's now-renamed "PC - EA App"
+     * option -- every option in "Titanfall 2_Platform (Global)" scored
+     * zero and the job refused rather than guess.
+     */
+    public function test_origin_platform_resolves_pc_ea_app_automatically(): void
+    {
+        $product = $this->gameKeyProduct('Titanfall 2 Origin Key GLOBAL', 'Origin');
+
+        $attributes = $this->build($product, [
+            $this->group('Titanfall 2_Platform (Global)', ['PC - EA App', 'PC - Steam', 'PlayStation', 'Xbox']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('pc-ea-app', $attributes[0]['attribute_id']);
+    }
+
+    /**
+     * A listing still spelled the old way ("Origin") must also resolve --
+     * the alias accepts either term, since G2G's own catalogue may not have
+     * every listing renamed yet.
+     */
+    public function test_origin_platform_also_resolves_a_listing_still_named_origin(): void
+    {
+        $product = $this->gameKeyProduct('Titanfall 2 Origin Key GLOBAL', 'Origin');
+
+        $attributes = $this->build($product, [
+            $this->group('Titanfall 2_Platform (Global)', ['PC - Origin', 'PC - Steam', 'PlayStation', 'Xbox']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('pc-origin', $attributes[0]['attribute_id']);
+    }
+
+    /** "EA App"/"Origin" must never be matched by an unrelated platform -- proves the alias is scoped, not a wildcard. */
+    public function test_steam_platform_does_not_accidentally_match_an_ea_app_option(): void
+    {
+        $product = $this->gameKeyProduct('7 Days to Die Steam Key GLOBAL', 'Steam');
+
+        $attributes = $this->build($product, [
+            $this->group('7 Days to Die_Platform (Global)', ['PC - EA App', 'PC - Steam', 'Xbox']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('pc-steam', $attributes[0]['attribute_id']);
+    }
+
+    /**
+     * The confirmed live #3846 shape, simplified: G2G sometimes states no
+     * launcher at all, just bare "PC" -- previously this scored zero for
+     * every platform key, since attributeNameHasPlatformToken() only ever
+     * checked for the canonical key's own literal word ("steam"), never
+     * the bare "pc" it was collapsed from.
+     */
+    public function test_bare_pc_resolves_automatically_for_steam_platform_with_no_launcher_stated(): void
+    {
+        $product = $this->gameKeyProduct('Elite Dangerous Steam Key GLOBAL', 'Steam');
+
+        $attributes = $this->build($product, [
+            $this->group('Elite Dangerous_Platform (Global)', ['PC', 'PlayStation', 'Xbox']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('pc', $attributes[0]['attribute_id']);
+    }
+
+    /**
+     * The real, unresolved #3846 shape: both "PC" options state no
+     * launcher, so the bare-PC fallback matches BOTH of them equally --
+     * a genuine tie with no further signal, which must still refuse
+     * rather than guess between "Live Server" and "Legacy Server".
+     */
+    public function test_two_bare_pc_options_with_no_other_signal_still_tie_and_refuse(): void
+    {
+        $product = $this->gameKeyProduct('Elite Dangerous Steam Key GLOBAL', 'Steam');
+
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $this->build($product, [
+            $this->group('Elite: Dangerous_Server', ['PC - Live Server', 'PC - Legacy Server', 'Xbox - Legacy Server']),
+        ]);
+    }
+
+    /**
+     * The critical safety property: a Steam-platform product must NEVER
+     * match a bare-PC fallback against an option that states a SPECIFIC,
+     * different launcher ("PC - EA App") just because both happen to say
+     * "PC" -- the competing launcher word must disqualify the fallback.
+     */
+    public function test_steam_platform_does_not_match_a_pc_option_naming_a_different_launcher(): void
+    {
+        $product = $this->gameKeyProduct('7 Days to Die Steam Key GLOBAL', 'Steam');
+
+        $attributes = $this->build($product, [
+            $this->group('7 Days to Die_Platform (Global)', ['PC - EA App', 'PC - Steam', 'Xbox']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('pc-steam', $attributes[0]['attribute_id']);
+    }
+
+    /** Symmetric safety check: an Origin/EA-platform product must never match a bare-PC option naming Steam specifically. */
+    public function test_origin_platform_does_not_match_a_pc_option_naming_steam(): void
+    {
+        $product = $this->gameKeyProduct('Titanfall 2 Origin Key GLOBAL', 'Origin');
+
+        $attributes = $this->build($product, [
+            $this->group('Titanfall 2_Platform (Global)', ['PC - Steam', 'PC - EA App', 'Xbox']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('pc-ea-app', $attributes[0]['attribute_id']);
+    }
 }

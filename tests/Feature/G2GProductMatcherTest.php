@@ -93,6 +93,98 @@ class G2GProductMatcherTest extends TestCase
         $this->assertSame('GB', $parsed['region'], 'UK must fold to the ISO code GB');
     }
 
+    // ----------------------------------- remote platform decoration (live-verified)
+
+    /**
+     * G2G bakes its own platform decoration directly into the brand segment
+     * ("Trailmakers PC - Steam"), which normalizeBrand() has no reason to
+     * strip on its own -- "pc"/"steam" are not noise words. For a one- or
+     * two-word local title this diluted the remote token count enough to
+     * fail brandSimilarity()'s 50% overlap floor outright. Confirmed live
+     * against the real G2G catalogue for all four cases below.
+     */
+    public function test_grim_dawn_remote_brand_strips_platform_decoration(): void
+    {
+        $parsed = $this->matcher->parseG2GProductName('Gift Cards > Grim Dawn PC - Steam > Global');
+
+        $this->assertSame('grim dawn', $parsed['brand']);
+        $this->assertSame('Grim Dawn PC - Steam', $parsed['brand_raw'], 'the diagnostic brand_raw value keeps the original, undecorated-removal text');
+    }
+
+    public function test_tricky_towers_remote_brand_strips_platform_decoration(): void
+    {
+        $parsed = $this->matcher->parseG2GProductName('Gift Cards > Tricky Towers PC - Steam > Global');
+
+        $this->assertSame('tricky towers', $parsed['brand']);
+    }
+
+    /**
+     * The exact live defect: before this fix, "trailmakers" (1 token) vs
+     * the undecorated remote brand "trailmakers pc steam" (3 tokens) scored
+     * 1/3 = 0.33, below the 0.5 overlap floor, and was rejected outright
+     * even though it was the only, correct candidate.
+     */
+    public function test_trailmakers_remote_brand_strips_platform_decoration(): void
+    {
+        $parsed = $this->matcher->parseG2GProductName('Gift Cards > Trailmakers PC - Steam > Global');
+
+        $this->assertSame('trailmakers', $parsed['brand']);
+    }
+
+    /** G2G's own subtitle ("MudRunner") is real signal and must survive -- only the platform words are stripped. */
+    public function test_spintires_remote_brand_strips_only_platform_words_not_the_real_subtitle(): void
+    {
+        $parsed = $this->matcher->parseG2GProductName('Gift Cards > Spintires: MudRunner PC - Steam > Global');
+
+        $this->assertSame('spintires mudrunner', $parsed['brand']);
+    }
+
+    /**
+     * The false-positive protection isPlatformWord() already has must carry
+     * over unaffected: "PCMark" is one token, not "PC" + "Mark", so it must
+     * never be stripped as a platform word on the remote side either.
+     */
+    public function test_pcmark_is_not_stripped_as_a_platform_word_on_the_remote_side(): void
+    {
+        $parsed = $this->matcher->parseG2GProductName('Gift Cards > 3DMark + PCMark 10 + VRMark - Key > Global');
+
+        $this->assertStringContainsString('pcmark', $parsed['brand']);
+    }
+
+    /**
+     * End-to-end proof, not just the parsed token: the real match() path
+     * now confidently resolves Trailmakers against its only live candidate,
+     * which was rejected before this fix.
+     */
+    public function test_trailmakers_matches_confidently_end_to_end(): void
+    {
+        $product = $this->product('Trailmakers Steam Key GLOBAL', 'flashbulb', null, null, 'GLOBAL');
+        $product->store_category = 'game_keys';
+        $product->platform = 'Steam';
+
+        $result = $this->matcher->match($product, [
+            $this->candidate('Gift Cards > Trailmakers PC - Steam > Global', 'g2g-trailmakers'),
+        ]);
+
+        $this->assertTrue($result['confident'], $result['reason']);
+        $this->assertSame('g2g-trailmakers', $result['product']['product_id'] ?? null);
+    }
+
+    /** Same end-to-end proof for Spintires, whose remote brand also carries a real subtitle alongside the platform decoration. */
+    public function test_spintires_matches_confidently_end_to_end(): void
+    {
+        $product = $this->product('Spintires Steam Key GLOBAL', 'imgn pro', null, null, 'GLOBAL');
+        $product->store_category = 'game_keys';
+        $product->platform = 'Steam';
+
+        $result = $this->matcher->match($product, [
+            $this->candidate('Gift Cards > Spintires: MudRunner PC - Steam > Global', 'g2g-spintires'),
+        ]);
+
+        $this->assertTrue($result['confident'], $result['reason']);
+        $this->assertSame('g2g-spintires', $result['product']['product_id'] ?? null);
+    }
+
     /**
      * The trailing token of a local name is not always a region — it is often a
      * currency. Treating "EUR" as a region would reject every valid candidate.
