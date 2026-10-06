@@ -2129,34 +2129,56 @@ class SyncProductToG2GJob implements ShouldQueue
         ?MarketplaceProductOverride $override = null
     ): array {
         $offerAttributes = [];
-        
-        // The last number, not the first. A brand name that is itself a number
-        // sequence -- "1-800-Flowers" -- puts a "1" before the real denomination,
-        // and \b\d+\b matched that first: "1-800-Flowers 75 USD" resolved against
-        // the "1" every attribute in the group shares, not the 75 that actually
-        // distinguishes them. Denominations are conventionally stated after the
-        // brand, so the last number is the safer read.
-        preg_match_all('/\b\d+\b/', $product->name, $allMatches);
-        $numericValue = $allMatches[0] ? end($allMatches[0]) : null;
-
-        preg_match('/\b(USD|EUR|GBP|SEK|AED|MXN|JPY|TRY|AUD|CAD|CHF|PLN|BRL|RUB|INR|SAR)\b/i', $product->name, $currMatch);
-        $currencyValue = strtoupper($currMatch[0] ?? '');
 
         /*
-         * A bare-titled product -- "App Store & iTunes France", nothing
-         * else -- states its denomination nowhere in its own name, even
-         * though the database already has it in face_value_amount /
-         * face_value_currency (Product::withDenomination() already reads
-         * these as a fallback for the storefront's own display name, for
-         * exactly this reason). Read only when the name itself said
-         * nothing, so a name that does state one is never overridden.
+         * A Game Key has no denomination at all -- it is identified by its
+         * title, not a brand-and-amount pair (see Product::identityFor()'s
+         * own reasoning for why). Deriving $numericValue from the product's
+         * own name here caused a real defect: "7 Days to Die Steam Key
+         * GLOBAL" produced numericValue "7", which then matched as a whole
+         * word inside G2G's own "7 Days to Die - Key" and "7 Days to Die
+         * 2-Pack - Key" options -- both restate the title verbatim, so both
+         * scored the same false +2 and tied, while the actually-correct
+         * "Base Game" option (stating no number at all) scored zero and
+         * lost. Left null/empty for every Game Key, generically -- not
+         * keyed to this or any other specific title/group/id -- so this
+         * false signal can never reach scoreAttributeName() for this
+         * category. face_value_amount/face_value_currency are also never
+         * populated for a Game Key, so skipping that fallback too costs
+         * nothing real.
          */
-        if ($numericValue === null && $product->face_value_amount !== null) {
-            $numericValue = rtrim(rtrim(number_format((float) $product->face_value_amount, 2, '.', ''), '0'), '.');
-        }
+        if ($product->store_category === StoreCategory::GAME_KEYS) {
+            $numericValue  = null;
+            $currencyValue = '';
+        } else {
+            // The last number, not the first. A brand name that is itself a number
+            // sequence -- "1-800-Flowers" -- puts a "1" before the real denomination,
+            // and \b\d+\b matched that first: "1-800-Flowers 75 USD" resolved against
+            // the "1" every attribute in the group shares, not the 75 that actually
+            // distinguishes them. Denominations are conventionally stated after the
+            // brand, so the last number is the safer read.
+            preg_match_all('/\b\d+\b/', $product->name, $allMatches);
+            $numericValue = $allMatches[0] ? end($allMatches[0]) : null;
 
-        if ($currencyValue === '' && $product->face_value_currency) {
-            $currencyValue = strtoupper($product->face_value_currency);
+            preg_match('/\b(USD|EUR|GBP|SEK|AED|MXN|JPY|TRY|AUD|CAD|CHF|PLN|BRL|RUB|INR|SAR)\b/i', $product->name, $currMatch);
+            $currencyValue = strtoupper($currMatch[0] ?? '');
+
+            /*
+             * A bare-titled product -- "App Store & iTunes France", nothing
+             * else -- states its denomination nowhere in its own name, even
+             * though the database already has it in face_value_amount /
+             * face_value_currency (Product::withDenomination() already reads
+             * these as a fallback for the storefront's own display name, for
+             * exactly this reason). Read only when the name itself said
+             * nothing, so a name that does state one is never overridden.
+             */
+            if ($numericValue === null && $product->face_value_amount !== null) {
+                $numericValue = rtrim(rtrim(number_format((float) $product->face_value_amount, 2, '.', ''), '0'), '.');
+            }
+
+            if ($currencyValue === '' && $product->face_value_currency) {
+                $currencyValue = strtoupper($product->face_value_currency);
+            }
         }
 
         // A Game Key's own platform column ("Steam", "PlayStation", "Xbox")
