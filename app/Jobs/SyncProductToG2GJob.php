@@ -1570,7 +1570,7 @@ class SyncProductToG2GJob implements ShouldQueue
      * the last thing that matched. The number is worth more than the currency,
      * because the currency alone cannot separate options within one group.
      */
-    private function scoreAttributeName(string $attributeName, ?string $numericValue, string $currencyValue, ?string $brandSlug = null): int
+    private function scoreAttributeName(string $attributeName, ?string $numericValue, string $currencyValue, ?string $brandSlug = null, ?string $platform = null): int
     {
         $score = 0;
 
@@ -1606,7 +1606,71 @@ class SyncProductToG2GJob implements ShouldQueue
             $score += 1;
         }
 
+        /*
+         * A Game Key's own platform ("Steam", "PlayStation", "Xbox") is the
+         * one signal that can decide a required "...Platform..." group --
+         * G2G lists console/store options there (e.g. "7 Days to Die_Platform
+         * (Global)": "PC - Steam", "Playstation", "Xbox") that this method
+         * otherwise has no way to tell apart: none state a number, a
+         * currency, or the publisher's brand text, so every option scored
+         * zero and nothing was ever selected automatically (confirmed for
+         * product #3818).
+         *
+         * $platform is only ever non-null for a GAME_KEYS product (gated in
+         * buildAndStoreOfferAttributes()), so this adds no signal, and
+         * changes no score, for any other category -- including an
+         * unrelated group that also happens to be named "Platform" (an
+         * account/subscription "Engagement Platform" group, for instance),
+         * since a non-Game-Key product simply never passes one in.
+         *
+         * Matched by whole token, not substring -- normalizeGameKeyPlatformKey()
+         * reduces both sides to the same short keyword first, so "Steam"
+         * matches "PC - Steam" without "steam" ever being tested as a bare
+         * substring that could falsely hit something like "SteamVR" (a
+         * different word once tokenized, not matched here).
+         */
+        if ($platform !== null && $platform !== '') {
+            $platformKey = $this->normalizeGameKeyPlatformKey($platform);
+
+            if ($platformKey !== '' && $this->attributeNameHasPlatformToken($attributeName, $platformKey)) {
+                $score += 1;
+            }
+        }
+
         return $score;
+    }
+
+    /**
+     * A Game Key's platform column reduced to one of a handful of short
+     * keywords G2G's own option names actually use. Scoped entirely to this
+     * one scoring rule -- deliberately not reusing G2GProductMatcher's own
+     * PLATFORM_ALIASES, since that class' product/brand matching is
+     * untouched by this fix and must stay that way.
+     */
+    private function normalizeGameKeyPlatformKey(string $platform): string
+    {
+        $key = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $platform) ?? '');
+
+        return match (true) {
+            $key === ''                                                      => '',
+            in_array($key, ['PLAYSTATION', 'PSN', 'PS3', 'PS4', 'PS5'], true) => 'playstation',
+            str_contains($key, 'XBOX')                                       => 'xbox',
+            in_array($key, ['STEAM', 'PC', 'WINDOWS'], true)                 => 'steam',
+            in_array($key, ['SWITCH', 'NINTENDO'], true)                     => 'nintendo',
+            default                                                          => strtolower($key),
+        };
+    }
+
+    /**
+     * Whether $platformKey appears as a whole word in $attributeName, not
+     * merely as a substring -- "steam" must match "PC - Steam" but never
+     * "SteamVR" (one token, "steamvr", not equal to "steam").
+     */
+    private function attributeNameHasPlatformToken(string $attributeName, string $platformKey): bool
+    {
+        $tokens = preg_split('/[^a-z0-9]+/i', strtolower($attributeName)) ?: [];
+
+        return in_array($platformKey, $tokens, true);
     }
 
     /**
@@ -2095,6 +2159,16 @@ class SyncProductToG2GJob implements ShouldQueue
             $currencyValue = strtoupper($product->face_value_currency);
         }
 
+        // A Game Key's own platform column ("Steam", "PlayStation", "Xbox")
+        // is the one signal that can decide a required "...Platform..."
+        // group G2G offers no other way to resolve automatically -- see
+        // scoreAttributeName()'s own docblock. Null for every other
+        // category, so nothing else here ever receives a platform value to
+        // score against at all.
+        $platform = $product->store_category === StoreCategory::GAME_KEYS
+            ? $product->platform
+            : null;
+
         if (! empty($apiResponse['payload']['attribute_group_list'])) {
             foreach ($apiResponse['payload']['attribute_group_list'] as $group) {
                 $offerAttributes = array_merge($offerAttributes, $this->resolveAttributeGroup(
@@ -2104,7 +2178,8 @@ class SyncProductToG2GJob implements ShouldQueue
                     $numericValue,
                     $currencyValue,
                     null,
-                    $product->brand_slug
+                    $product->brand_slug,
+                    $platform
                 ));
             }
         }
@@ -2142,7 +2217,8 @@ class SyncProductToG2GJob implements ShouldQueue
         ?string $currencyValue,
         ?string $parentAttributeId,
         array $group,
-        ?string $brandSlug = null
+        ?string $brandSlug = null,
+        ?string $platform = null
     ): ?array {
         $selectedAttr = null;
         $bestScore    = 0;
@@ -2168,7 +2244,7 @@ class SyncProductToG2GJob implements ShouldQueue
             );
 
             $attrName = $attr['attribute_name'] ?? '';
-            $score    = $this->scoreAttributeName($attrName, $numericValue, $currencyValue, $brandSlug);
+            $score    = $this->scoreAttributeName($attrName, $numericValue, $currencyValue, $brandSlug, $platform);
 
             if ($score > $bestScore) {
                 $bestScore    = $score;
@@ -2334,7 +2410,8 @@ class SyncProductToG2GJob implements ShouldQueue
         ?string $numericValue,
         ?string $currencyValue,
         ?string $parentAttributeId,
-        ?string $brandSlug = null
+        ?string $brandSlug = null,
+        ?string $platform = null
     ): array {
         if (empty($group['attribute_group_id'])) {
             return [];
@@ -2367,7 +2444,8 @@ class SyncProductToG2GJob implements ShouldQueue
             $currencyValue,
             $parentAttributeId,
             $group,
-            $brandSlug
+            $brandSlug,
+            $platform
         );
 
         /*
@@ -2392,7 +2470,8 @@ class SyncProductToG2GJob implements ShouldQueue
                 $currencyValue,
                 (string) $selectedAttr['attribute_id'],
                 $group,
-                $brandSlug
+                $brandSlug,
+                $platform
             );
         }
 
@@ -2442,7 +2521,8 @@ class SyncProductToG2GJob implements ShouldQueue
                 $numericValue,
                 $currencyValue,
                 (string) $selectedAttr['attribute_id'],
-                $brandSlug
+                $brandSlug,
+                $platform
             ));
         }
 
