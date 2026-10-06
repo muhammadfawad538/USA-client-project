@@ -109,23 +109,153 @@ class SyncProductToG2GJob implements ShouldQueue
     private const MAX_CATEGORY_ATTEMPTS = 8;
 
     /**
-     * Minimum length the SHORTER of the two brand-comparison keys must have
-     * before containment alone is accepted as a match in tryCategoryCandidate()'s
-     * local brand lookup.
-     *
-     * Confirmed live for product #3818 ("7 Days to Die Steam Key GLOBAL"): the
-     * publisher lookup compared brand_slug "the fun pimps entertainment llc"
-     * against every cached G2GBrand in the service and accepted a brand named
-     * just "R" (brand_id lgc_game_19747), because "r" is a bare substring of
-     * "...ente-r-tainment...". That false match pre-empted the Game Key title
-     * fallback below from ever running -- the correct "7 Days to Die" brand
-     * (lgc_game_29006) was sitting in the very same cached list. Guards only
-     * against this degenerate 1-2 character case; every brand name actually
-     * used anywhere in this catalogue's own tests and cached data is 3+
-     * characters once reduced to its comparison key, so this does not affect
-     * any genuine match.
+     * How much of the LOCAL brand text's own (meaningful) tokens must
+     * reappear in the remote candidate's tokens before
+     * bestBrandDiscoveryMatch() accepts it -- see that method's own
+     * docblock for the full reasoning. The general floor used whenever
+     * the local side has MORE than SHORT_LOCAL_TOKEN_LIMIT meaningful
+     * tokens.
      */
-    private const MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT = 3;
+    private const MIN_LOCAL_TOKEN_COVERAGE = 0.5;
+
+    /**
+     * Full one-directional containment (every meaningful local token
+     * present in the remote candidate -- the candidate may still carry
+     * its own extra tokens, such as G2G's platform decoration; that
+     * direction is never required) is required instead of
+     * MIN_LOCAL_TOKEN_COVERAGE only when the local side has this many
+     * meaningful tokens or fewer.
+     *
+     * A partial-majority floor is not safe for a short local text: a
+     * two-token local title sharing only its franchise word with an
+     * unrelated remote title ("worms, revolution" vs "worms, rumble, pc,
+     * steam") lands exactly on a 0.5 floor by coincidence -- confirmed
+     * live, G2G's "Worms Rumble" was confidently selected for a "Worms
+     * Revolution" product this way, while six OTHER real, unrelated
+     * Worms titles sat in the same local cache.
+     *
+     * Not applied universally, though -- confirmed to regress a real
+     * case: a Game Key whose platform column has no space
+     * ("UbisoftConnect", the actual stored format for this launcher) but
+     * whose own title states it WITH one ("... - Ubisoft Connect - ...")
+     * leaves "ubisoft"/"connect" un-stripped by Product::normaliseTitle()'s
+     * own word-boundary match, inflating the local token count with
+     * leftover noise unrelated to brand identity. Requiring full
+     * containment there would reject an otherwise-correct match for a
+     * reason that has nothing to do with brand ambiguity. Scoped to short
+     * local texts specifically (2 or fewer meaningful tokens) -- the
+     * shape that is actually unsafe -- rather than applied everywhere.
+     */
+    private const SHORT_LOCAL_TOKEN_LIMIT = 2;
+
+    /**
+     * Generic industry/decoration vocabulary excluded from brand-discovery
+     * token coverage ONLY -- never from G2GProductMatcher::normalizeBrand()
+     * or its NOISE_WORDS, which stay exactly as they are and keep governing
+     * the final listing-confidence decision.
+     *
+     * Confirmed live as a real, generic (not brand-specific) false-positive
+     * source: "2K Games" shares only the single word "games" with the
+     * entirely unrelated "Epic Games" -- and ten other, equally unrelated
+     * "...Games"-named brands -- all tying at exactly the coverage floor
+     * purely because "games" carries no actual brand identity. The same
+     * shape hit "Sleeping Dogs Definitive Edition" against eight other,
+     * unrelated "... Definitive Edition" titles via "definitive"/"edition"
+     * alone. None of these words distinguish one brand from another; they
+     * describe a kind of company or a kind of release, not a specific one,
+     * so they are never counted as shared evidence here -- on EITHER side
+     * of the comparison, local or remote.
+     *
+     * Platform words (isPlatformWord()) were deliberately NOT folded into
+     * this list -- confirmed to cause a real regression ("playstation" vs
+     * G2G's own "PlayStation Network" strips to nothing on the local side,
+     * where it's the brand's entire identity, while the remote side still
+     * has "network" left; see meaningfulBrandTokens()'s own docblock).
+     * Neither confirmed bug this list targets ever shares a platform word,
+     * so leaving platform words out of this exclusion costs nothing real.
+     */
+    private const BRAND_DISCOVERY_DECORATION_WORDS = [
+        'games', 'entertainment', 'studios', 'interactive', 'edition',
+        'definitive', 'ultimate', 'deluxe', 'goty', 'remastered',
+        'collection', 'complete', 'bundle', 'pack',
+    ];
+
+    /**
+     * A small, fixed, closed-class set of English grammatical connector
+     * words -- never brand-specific, never tuned per-title. Distinct in
+     * kind from BRAND_DISCOVERY_DECORATION_WORDS above: decoration words are
+     * open-class industry jargon ("edition", "collection") that merely
+     * happen to be too common in this domain to discriminate; these are
+     * closed-class grammar with zero semantic content in any title,
+     * confirmed live to let two otherwise-unrelated titles rack up shared
+     * "evidence" through nothing but a preposition/conjunction -- "of" in
+     * "Warhammer 40,000: Dawn of War" vs "Total War: Warhammer Call of the
+     * Beastmen".
+     *
+     * Deliberately NOT "the": a Game Key whose platform column has no
+     * space ("UbisoftConnect") but whose own title states it WITH one
+     * leaves "ubisoft"/"connect" un-stripped by Product::normaliseTitle(),
+     * and "The Crew 2" (G2G's own real, correct brand) sharing "the" was
+     * exactly what kept that local text's coverage at the 0.5 floor --
+     * confirmed live to regress that case for no gain, since the
+     * full-remote-containment tier (see bestBrandDiscoveryMatch()) already
+     * resolves Wolfenstein II / Wolfenstein: The New Order without needing
+     * "the" removed at all. Only a word that is never load-bearing for any
+     * confirmed real case belongs in this list.
+     */
+    private const BRAND_DISCOVERY_STOPWORDS = ['a', 'an', 'and', 'of'];
+
+    /**
+     * Canonical Game-Key platform key => every token G2G's own catalogue
+     * actually uses for it, across naming eras. Scoped entirely to
+     * normalizeGameKeyPlatformKey()/attributeNameHasPlatformToken() (Game
+     * Key platform matching only); G2GProductMatcher's own PLATFORM_ALIASES
+     * is untouched by this.
+     *
+     * EA rebranded its PC storefront from "Origin" to "EA App" industry-wide
+     * in 2024 -- not a product-specific rename, the same class of
+     * storefront/platform alias PLAYSTATION/PSN or SWITCH/NINTENDO already
+     * cover. G2G's own option/brand names may still use either term
+     * depending on when the listing was created, so both tokens are
+     * accepted for the one canonical key.
+     */
+    private const GAME_KEY_PLATFORM_TOKEN_ALIASES = [
+        'ea' => ['ea', 'origin'],
+    ];
+
+    /**
+     * Canonical Game-Key platform keys that all mean "a PC storefront" --
+     * 'steam' (collapsed from STEAM/PC/WINDOWS) and 'ea' (collapsed from
+     * ORIGIN/EA/EAAPP/EAPLAY). Used only by attributeNameHasPlatformToken()'s
+     * guarded bare-"PC" fallback below.
+     */
+    private const GAME_KEY_PC_FAMILY_KEYS = ['steam', 'ea'];
+
+    /**
+     * Every launcher-specific word any PC-family canonical key's own alias
+     * list accepts, flattened into one set -- used only to detect whether a
+     * bare "PC" option is actually qualified by a SPECIFIC launcher
+     * ("PC - EA App") rather than stated generically ("PC - Live Server").
+     * Kept in sync with GAME_KEY_PLATFORM_TOKEN_ALIASES plus the bare
+     * 'steam' word itself (which has no alias entry of its own, since no
+     * other spelling for it has ever been confirmed).
+     */
+    private const GAME_KEY_PC_FAMILY_LAUNCHER_TOKENS = ['steam', 'ea', 'origin'];
+
+    /**
+     * G2G's own fixed, structural catalogue vocabulary for "this option is
+     * some kind of add-on, not the base product" -- the same class of
+     * term as "Base Game" itself (G2G's literal, recurring convention
+     * word, confirmed across multiple franchises), never a game or
+     * publisher name. Used only by selectGameKeyBaseGameOrDlcVariant()'s
+     * generic Base-Game-vs-sibling rule, gated on the sibling actually
+     * using one of these words -- "7 Days to Die - Key" (a title restated
+     * with no edition meaning at all) must never be treated as a DLC
+     * signal just for being the one other option next to "Base Game".
+     */
+    private const GAME_KEY_DLC_VARIANT_TERMS = [
+        'dlc', 'downloadable content', 'expansion', 'add-on', 'addon', 'season pass',
+    ];
 
     protected Product $product;
 
@@ -768,6 +898,8 @@ class SyncProductToG2GJob implements ShouldQueue
         $matchedBrand = null;
         $matcher      = new G2GProductMatcher();
 
+        $publisherWasExactMatch = false;
+
         if (trim((string) $product->brand_slug) !== '') {
             // A bare instance, not app(G2GProductMatcher::class): normalizeBrand()
             // is pure string parsing with nothing to fake in a test, unlike
@@ -775,17 +907,14 @@ class SyncProductToG2GJob implements ShouldQueue
             // stub it) -- going through the container here would mean any test
             // that mocks only match() breaks on this too. Same reasoning as
             // categoryFromBrandHistory()'s own bare instance above.
-            $targetKey = $this->brandComparisonKey($matcher, (string) $product->brand_slug);
+            $localBrandText = (string) $product->brand_slug;
 
-            if ($targetKey !== '') {
-                $matchedBrand = G2GBrand::where('service_id', $serviceId)
-                    ->get(['brand_id', 'brand_name'])
-                    ->first(function ($brand) use ($matcher, $targetKey) {
-                        $brandKey = $this->brandComparisonKey($matcher, (string) $brand->brand_name);
-
-                        return $this->brandKeysMatch($targetKey, $brandKey);
-                    });
-            }
+            $matchedBrand = $this->bestBrandDiscoveryMatch(
+                $matcher,
+                $localBrandText,
+                G2GBrand::where('service_id', $serviceId)->get(['brand_id', 'brand_name']),
+                $publisherWasExactMatch
+            );
         }
 
         /*
@@ -804,20 +933,51 @@ class SyncProductToG2GJob implements ShouldQueue
          * searchOneCategory()'s search; it never selects a product or
          * attribute by itself, and every existing G2GProductMatcher
          * confidence/review rule below still applies unchanged.
+         *
+         * Also runs -- and, if it finds a qualifying candidate, is
+         * preferred over the publisher result -- when the publisher
+         * lookup above DID find something, but only through token
+         * coverage/containment rather than exact collapsed-key
+         * equality. Confirmed live as a real defect ("Atari" fully
+         * contained in the entirely unrelated "Atari Vault", a specific
+         * compilation product, while the actual correct brand --
+         * "RollerCoaster Tycoon 2: Triple Thrill Pack PC - Steam" -- sat
+         * unused in the very same local cache): a publisher name is a
+         * one-to-many signal for this category (one company, many
+         * unrelated games), so a coverage-based publisher match is
+         * comparatively weak evidence next to a title match, which
+         * identifies this specific game directly. An EXACT publisher
+         * match ("hellogames" == "hellogames") is not weakened by this at
+         * all -- the whole collapsed string agreeing is strong, specific
+         * evidence regardless of category, so it keeps winning
+         * unconditionally, exactly as before. If the title fallback finds
+         * nothing either, the coverage-based publisher result is kept as
+         * the fallback of last resort, not discarded.
          */
-        if ($matchedBrand === null && $product->store_category === StoreCategory::GAME_KEYS) {
-            $titleKey = $this->brandComparisonKey($matcher, Product::normaliseTitle(
+        if ($product->store_category === StoreCategory::GAME_KEYS
+            && ($matchedBrand === null || ! $publisherWasExactMatch)
+        ) {
+            $localTitleText = Product::normaliseTitle(
                 $product->name, $product->platform, $product->region_code
-            ));
+            );
 
-            if ($titleKey !== '') {
-                $matchedBrand = G2GBrand::where('service_id', $serviceId)
-                    ->get(['brand_id', 'brand_name'])
-                    ->first(function ($brand) use ($matcher, $titleKey) {
-                        $brandKey = $this->brandComparisonKey($matcher, (string) $brand->brand_name);
+            // Only ever consulted as a tiebreaker between otherwise-equal
+            // title candidates (see bestBrandDiscoveryMatch()'s own
+            // docblock) -- Game-Key scoped, since $product->platform means
+            // nothing for a non-Game-Key brand lookup.
+            $titleWasExactMatch = false;
+            $titlePlatformKey   = $this->normalizeGameKeyPlatformKey((string) $product->platform);
 
-                        return $this->brandKeysMatch($titleKey, $brandKey);
-                    });
+            $titleMatch = $this->bestBrandDiscoveryMatch(
+                $matcher,
+                $localTitleText,
+                G2GBrand::where('service_id', $serviceId)->get(['brand_id', 'brand_name']),
+                $titleWasExactMatch,
+                $titlePlatformKey
+            );
+
+            if ($titleMatch !== null) {
+                $matchedBrand = $titleMatch;
             }
         }
 
@@ -858,23 +1018,285 @@ class SyncProductToG2GJob implements ShouldQueue
     }
 
     /**
-     * Whether two brand-comparison keys are close enough to accept as the same
-     * brand -- containment either direction, but only once both sides clear
-     * MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT. Shared by the publisher lookup and
-     * the Game Key title fallback above, so a short-brand false positive is
-     * fixed in exactly one place for both.
+     * Brand discovery: the best-matching candidate in $candidates for
+     * $local (our own brand_slug, or a Game Key's normalised title) --
+     * never the final listing decision, only which brand_id (if any)
+     * scopes the live search that follows.
+     *
+     * Scans every candidate rather than stopping at the first one that
+     * merely clears the floor (Eloquent's own row order is arbitrary, not
+     * a quality signal -- confirmed live for #3991 "Sleeping Dogs
+     * Definitive Edition", where the correct brand, coverage 1.0, sat
+     * later in the same result set than eight unrelated "...Definitive
+     * Edition" titles each coincidentally tied at the 0.5 floor; the old
+     * first-match logic returned whichever of those wrong candidates the
+     * database happened to list first).
+     *
+     * Exact collapsed-key equality (brandComparisonKey()) is checked
+     * first and returns immediately on a hit -- this is what "freefire"
+     * vs "Free Fire" needs, with no token logic involved at all. Otherwise
+     * every candidate's shared-token coverage is computed (see
+     * sharedMeaningfulTokens()), candidates that clear neither the plain
+     * local-coverage floor nor full remote containment are discarded, and
+     * the single best-ranked candidate wins. A genuine tie (identical tier
+     * and score, different candidates) is broken deterministically --
+     * first by whether the candidate's own
+     * name contains a token matching the product's Game-Key platform
+     * (only ever consulted on an otherwise-exact tie, and only for a Game
+     * Key -- $platformKey is null for every other caller), then by
+     * whichever candidate's own meaningful token count is closest to the
+     * local meaningful token count (least unexplained extra decoration),
+     * then by the lowest brand_id as a final, fully stable fallback --
+     * never by whichever row the database happened to return first.
+     *
+     * Candidates are ranked in two tiers, full remote containment first:
+     * a candidate whose ENTIRE meaningful-token set is shared with local
+     * (G2G's own brand name is fully consumed, modulo its own extra
+     * decoration -- "Wolfenstein II" inside "wolfenstein ii the new
+     * colossus") is preferred over one that merely clears the plain
+     * local-coverage floor, regardless of which one has the higher raw
+     * coverage score -- confirmed live necessary: "Wolfenstein: The New
+     * Order" (a different, wrong game) outscores the correct, short
+     * "Wolfenstein II" under local-coverage alone (3/5 vs 2/5), purely by
+     * accumulating more shared words against a longer local title. A
+     * single-token remote candidate can never qualify through this path
+     * (a bare "War" fully "contained" in anything is not evidence of
+     * identity, just of being short) -- it must still clear the plain
+     * floor like everything else.
+     *
+     * Before tier/score ranking runs, every qualifying candidate is
+     * checked for DOMINANCE: if candidate A's own shared-token set is a
+     * strict subset of candidate B's shared-token set (B explains
+     * everything A does, plus more), A is dropped from contention
+     * entirely, regardless of tier. Confirmed live necessary: a generic
+     * umbrella brand ("The Sims 4", shared = {the, sims}) reached tier 1
+     * (trivially, by being short) ahead of the correct, more specific
+     * "The Sims 4: Discover University DLC PC - Origin" (shared = {the,
+     * sims, discover, university} -- a strict superset -- but tier 2,
+     * since it also carries its own extra decoration), even though the
+     * specific candidate explains strictly more of the local title and
+     * is never wrong to prefer. This only ever removes an
+     * already-qualifying candidate; it can never let a candidate that
+     * failed to qualify on its own merits back in, and it never fires
+     * between two candidates whose shared sets merely overlap without
+     * one fully containing the other (Wolfenstein II vs Wolfenstein: The
+     * New Order share only "wolfenstein" in common -- neither set
+     * contains the other -- so dominance never applies there and the
+     * tier system above still decides it).
      */
-    private function brandKeysMatch(string $targetKey, string $brandKey): bool
+    private function bestBrandDiscoveryMatch(
+        G2GProductMatcher $matcher,
+        string $local,
+        \Illuminate\Support\Collection $candidates,
+        bool &$wasExactMatch = false,
+        ?string $platformKey = null
+    ): ?object {
+        $wasExactMatch = false;
+
+        if (trim($local) === '') {
+            return null;
+        }
+
+        $localKey    = $this->brandComparisonKey($matcher, $local);
+        $localNumber = $this->trailingNumber($local);
+        $localTokens = $this->meaningfulBrandTokens($matcher, $local);
+
+        $localMeaningfulCount = count($localTokens);
+        $requiredCoverage     = $localMeaningfulCount <= self::SHORT_LOCAL_TOKEN_LIMIT
+            ? 1.0
+            : self::MIN_LOCAL_TOKEN_COVERAGE;
+
+        $qualifying = [];
+
+        foreach ($candidates as $candidate) {
+            $candidateName = (string) $candidate->brand_name;
+
+            /*
+             * Disqualified outright, before either comparison below ever
+             * runs: a number is a stronger identity signal than any word
+             * overlap, and normalizeBrand() strips it as "noise" before
+             * either comparison sees it -- which is exactly how "Wreckfest"
+             * (local, no number) and G2G's own "Wreckfest 2" (a real,
+             * separately-sold sequel) collapsed to the textually identical
+             * "wreckfest" and matched at the EXACT-KEY step with no floor
+             * to fail at all. Rejected only in this direction: the
+             * candidate states a number local doesn't, or the two state
+             * different numbers. The reverse -- local states a number the
+             * candidate doesn't ("Yakuza 0" vs G2G's bare "Yakuza") -- is
+             * deliberately allowed through: confirmed live, "Yakuza" is
+             * the correct, real franchise brand whose own attribute
+             * structure (a "_Series" group) lists "Yakuza 0" as one of
+             * several numbered entries, resolved one stage later, not
+             * here. Disqualifying that direction too would have made the
+             * correct brand unreachable.
+             */
+            $candidateNumber = $this->trailingNumber($candidateName);
+
+            if ($candidateNumber !== null && $candidateNumber !== $localNumber) {
+                continue;
+            }
+
+            if ($localKey !== '' && $localKey === $this->brandComparisonKey($matcher, $candidateName)) {
+                $wasExactMatch = true;
+
+                return $candidate;
+            }
+
+            $remoteTokens = $this->meaningfulBrandTokens($matcher, $candidateName);
+            $shared       = $this->sharedMeaningfulTokens($localTokens, $remoteTokens);
+
+            if (empty($localTokens) || empty($remoteTokens) || empty($shared)) {
+                continue;
+            }
+
+            $localCoverage           = count($shared) / count($localTokens);
+            $remoteCoverage          = count($shared) / count($remoteTokens);
+            // count(shared) === count(remoteTokens), not a float-equality
+            // check against 1.0 -- PHP's `/` returns an int, not a float,
+            // when it divides evenly (2/2 is int(1)), so `$remoteCoverage
+            // === 1.0` silently never matches.
+            $isFullRemoteContainment = count($shared) === count($remoteTokens) && count($remoteTokens) >= 2;
+
+            if (! $isFullRemoteContainment && $localCoverage < $requiredCoverage) {
+                continue;
+            }
+
+            $qualifying[] = [
+                'candidate'     => $candidate,
+                'candidateName' => $candidateName,
+                'shared'        => $shared,
+                'tier'          => $isFullRemoteContainment ? 1 : 2,
+                'score'         => $localCoverage,
+                'remoteCount'   => count($remoteTokens),
+            ];
+        }
+
+        $survivors = array_values(array_filter($qualifying, function ($item) use ($qualifying) {
+            foreach ($qualifying as $other) {
+                if ($other === $item) {
+                    continue;
+                }
+
+                if (count($item['shared']) < count($other['shared'])
+                    && empty(array_diff($item['shared'], $other['shared']))
+                ) {
+                    return false;
+                }
+            }
+
+            return true;
+        }));
+
+        $best         = null;
+        $bestTier     = PHP_INT_MAX; // 1 = full remote containment, 2 = plain local coverage
+        $bestScore    = -1.0;
+        $bestPlatform = false;
+        $bestGap      = PHP_INT_MAX;
+
+        foreach ($survivors as $item) {
+            $candidate     = $item['candidate'];
+            $candidateName = $item['candidateName'];
+            $tier          = $item['tier'];
+            $score         = $item['score'];
+
+            $platformMatches = $platformKey !== null
+                && $platformKey !== ''
+                && $this->attributeNameHasPlatformToken($candidateName, $platformKey);
+
+            $gap = abs($localMeaningfulCount - $item['remoteCount']);
+
+            $better = $tier < $bestTier
+                || ($tier === $bestTier && $score > $bestScore)
+                || ($tier === $bestTier && $score === $bestScore && $platformMatches && ! $bestPlatform)
+                || ($tier === $bestTier && $score === $bestScore && $platformMatches === $bestPlatform && (
+                    $gap < $bestGap
+                    || ($gap === $bestGap && $best !== null && (string) $candidate->brand_id < (string) $best->brand_id)
+                ));
+
+            if ($better) {
+                $best         = $candidate;
+                $bestTier     = $tier;
+                $bestScore    = $score;
+                $bestPlatform = $platformMatches;
+                $bestGap      = $gap;
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * The last bare number stated in $value, read the same way
+     * buildAndStoreOfferAttributes() already reads a product's own
+     * denomination -- the last one, not the first, since a name that is
+     * itself a number sequence puts a misleading one before the real
+     * identity. Null when $value states none at all, which is distinct
+     * from "0" -- a title can genuinely state "0".
+     */
+    private function trailingNumber(string $value): ?string
     {
-        if ($targetKey === '' || $brandKey === '') {
-            return false;
-        }
+        preg_match_all('/\b\d+\b/', $value, $matches);
 
-        if (min(strlen($targetKey), strlen($brandKey)) < self::MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT) {
-            return false;
-        }
+        return $matches[0] ? end($matches[0]) : null;
+    }
 
-        return str_contains($brandKey, $targetKey) || str_contains($targetKey, $brandKey);
+    /**
+     * $value reduced to the tokens that actually carry brand identity --
+     * normalizeBrand()'s own tokens, with generic industry/decoration
+     * vocabulary (BRAND_DISCOVERY_DECORATION_WORDS) removed. Scoped
+     * entirely to brand discovery; G2GProductMatcher::normalizeBrand() and
+     * its own NOISE_WORDS are never touched by this.
+     */
+    private function meaningfulBrandTokens(G2GProductMatcher $matcher, string $value): array
+    {
+        $tokens = array_values(array_filter(explode(' ', $matcher->normalizeBrand($value))));
+
+        /*
+         * Platform words (isPlatformWord()) were tried here too, per the
+         * original design, but confirmed to cause a real regression:
+         * "playstation" (brand_slug) vs G2G's own "PlayStation Network"
+         * strips to nothing on the local side (its only token IS a
+         * platform word) while the remote side still has "network" left
+         * over, so the two can never share anything -- the same class of
+         * problem "Steam Wallet" posed for the remote-brand trailing-strip
+         * fix, just unresolvable here by a trailing-only rule since a bare
+         * brand_slug has no concept of "trailing". Neither confirmed bug
+         * this exclusion targets (Sleeping Dogs/Borderlands) ever involves
+         * a shared platform word, so dropping this half of the filter costs
+         * nothing real while removing a confirmed false-negative risk.
+         */
+        return array_values(array_filter(
+            $tokens,
+            fn ($token) => ! in_array($token, self::BRAND_DISCOVERY_DECORATION_WORDS, true)
+                && ! in_array($token, self::BRAND_DISCOVERY_STOPWORDS, true)
+        ));
+    }
+
+    /**
+     * The intersection of two meaningful-token sets, with one further
+     * reduction: a shared token that is itself wholly a substring of
+     * ANOTHER shared token is dropped, keeping only the longer one. A short
+     * word and a longer word that contains it are not two independent
+     * pieces of identity evidence once the longer one is already counted --
+     * confirmed live for "war" riding along with the already-shared
+     * "warhammer" to tip "Total War: Warhammer Call of the Beastmen" over
+     * the coverage floor against an unrelated "Warhammer 40,000: Dawn of
+     * War" title. This only ever shrinks the shared set, so it can only
+     * make a match harder to accept, never easier.
+     */
+    private function sharedMeaningfulTokens(array $localTokens, array $remoteTokens): array
+    {
+        $shared = array_values(array_intersect($localTokens, $remoteTokens));
+
+        return array_values(array_filter($shared, function ($token) use ($shared) {
+            foreach ($shared as $other) {
+                if ($other !== $token && str_contains($other, $token)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }));
     }
 
     /**
@@ -1655,6 +2077,14 @@ class SyncProductToG2GJob implements ShouldQueue
             $key === ''                                                      => '',
             in_array($key, ['PLAYSTATION', 'PSN', 'PS3', 'PS4', 'PS5'], true) => 'playstation',
             str_contains($key, 'XBOX')                                       => 'xbox',
+            // EA rebranded its PC storefront from "Origin" to "EA App"
+            // industry-wide in 2024 -- a platform/storefront rename, the
+            // same class as the PLAYSTATION/PSN or SWITCH/NINTENDO
+            // collapses above, not specific to any one game. G2G's own
+            // catalogue may still use either term depending on when a
+            // listing was created, so both map to one canonical key,
+            // matched against both tokens in GAME_KEY_PLATFORM_TOKEN_ALIASES.
+            in_array($key, ['ORIGIN', 'EA', 'EAAPP', 'EAPLAY'], true)        => 'ea',
             in_array($key, ['STEAM', 'PC', 'WINDOWS'], true)                 => 'steam',
             in_array($key, ['SWITCH', 'NINTENDO'], true)                     => 'nintendo',
             default                                                          => strtolower($key),
@@ -1665,12 +2095,44 @@ class SyncProductToG2GJob implements ShouldQueue
      * Whether $platformKey appears as a whole word in $attributeName, not
      * merely as a substring -- "steam" must match "PC - Steam" but never
      * "SteamVR" (one token, "steamvr", not equal to "steam").
+     *
+     * A canonical key with more than one real-world spelling
+     * (GAME_KEY_PLATFORM_TOKEN_ALIASES) accepts a match on any of its
+     * accepted tokens, not just the key itself -- "ea" must match both
+     * "PC - EA App" and any listing still spelled "PC - Origin".
+     *
+     * A PC-family key (GAME_KEY_PC_FAMILY_KEYS) additionally accepts a
+     * BARE "pc" token, but only when the option states no OTHER PC-family
+     * launcher word at all -- confirmed live necessary for Elite
+     * Dangerous's real "Elite: Dangerous_Server" group ("PC - Live
+     * Server", "PC - Legacy Server"), which states no launcher at all, so
+     * a Steam-platform product has no other way to match either option.
+     * Never fires when a specific launcher IS stated ("PC - EA App" must
+     * never match a Steam-platform product just because both say "PC" --
+     * "ea" there is a real, competing signal that the direct alias check
+     * above already handles correctly for its own canonical key, and this
+     * fallback must not override it for a different one).
      */
     private function attributeNameHasPlatformToken(string $attributeName, string $platformKey): bool
     {
         $tokens = preg_split('/[^a-z0-9]+/i', strtolower($attributeName)) ?: [];
 
-        return in_array($platformKey, $tokens, true);
+        $accepted = self::GAME_KEY_PLATFORM_TOKEN_ALIASES[$platformKey] ?? [$platformKey];
+
+        foreach ($accepted as $acceptedToken) {
+            if (in_array($acceptedToken, $tokens, true)) {
+                return true;
+            }
+        }
+
+        if (in_array($platformKey, self::GAME_KEY_PC_FAMILY_KEYS, true)
+            && in_array('pc', $tokens, true)
+            && empty(array_intersect(self::GAME_KEY_PC_FAMILY_LAUNCHER_TOKENS, $tokens))
+        ) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -2131,24 +2593,79 @@ class SyncProductToG2GJob implements ShouldQueue
         $offerAttributes = [];
 
         /*
-         * A Game Key has no denomination at all -- it is identified by its
-         * title, not a brand-and-amount pair (see Product::identityFor()'s
-         * own reasoning for why). Deriving $numericValue from the product's
-         * own name here caused a real defect: "7 Days to Die Steam Key
-         * GLOBAL" produced numericValue "7", which then matched as a whole
-         * word inside G2G's own "7 Days to Die - Key" and "7 Days to Die
-         * 2-Pack - Key" options -- both restate the title verbatim, so both
-         * scored the same false +2 and tied, while the actually-correct
-         * "Base Game" option (stating no number at all) scored zero and
-         * lost. Left null/empty for every Game Key, generically -- not
-         * keyed to this or any other specific title/group/id -- so this
-         * false signal can never reach scoreAttributeName() for this
-         * category. face_value_amount/face_value_currency are also never
-         * populated for a Game Key, so skipping that fallback too costs
-         * nothing real.
+         * A Game Key has no denomination, so $currencyValue is always
+         * empty here -- but $numericValue is NOT blanket-suppressed
+         * anymore. It used to be, to stop "7 Days to Die Steam Key
+         * GLOBAL" producing numericValue "7", which matched as a whole
+         * word inside BOTH "7 Days to Die - Key" and "7 Days to Die
+         * 2-Pack - Key" (both restate the title verbatim) -- but that
+         * exact 3-option case was already correctly caught by
+         * selectAttribute()'s own tie-detector regardless (both score the
+         * same, tie, refuse), and blanket suppression had a real,
+         * separate cost: it also disabled the one case where a Game
+         * Key's own number IS the correct, necessary signal -- a franchise
+         * brand's "_Series" attribute group listing every entry
+         * ("Yakuza_Platform_Series": Yakuza 0, Yakuza Kiwami, Kiwami 2, ...),
+         * distinguishable only by the number each product's own title
+         * states. Confirmed live: "Yakuza 0" is the only one of ten
+         * sibling options containing "0" -- a clean, correct, unique
+         * score with nothing to tie against, exactly as safe as any other
+         * unique numeric match already trusted for non-Game-Key products.
+         *
+         * The actual, narrower risk blanket suppression was guarding
+         * against is a number that is simply restating the MATCHED G2G
+         * BRAND's own title ("7" is literally part of "7 Days to Die",
+         * the brand this product already confidently resolved to) --
+         * every sibling option under that brand restates the same title,
+         * so that number carries zero discriminating information between
+         * them, tie-detector or not, and must not be trusted. "0" is not
+         * part of "Yakuza" (the matched brand), so it genuinely does
+         * discriminate. This is read off G2GProduct's own already-cached
+         * product_name for $g2gProductId (written by lookupG2GProductId()
+         * earlier in this same run, no extra live call needed) -- never a
+         * brand name list, so it generalises to any franchise, not just
+         * the ones seen so far.
          */
+        $titleLeftoverTokens = null;
+
         if ($product->store_category === StoreCategory::GAME_KEYS) {
-            $numericValue  = null;
+            preg_match_all('/\b\d+\b/', $product->name, $allMatches);
+            $numericValue = $allMatches[0] ? end($allMatches[0]) : null;
+
+            $matchedBrandText = (string) G2GProduct::where('product_id', $g2gProductId)->value('product_name');
+
+            if ($numericValue !== null
+                && $matchedBrandText !== ''
+                && preg_match('/\b'.preg_quote($numericValue, '/').'\b/', $matchedBrandText)
+            ) {
+                $numericValue = null;
+            }
+
+            /*
+             * What the local title states beyond the brand it already,
+             * confidently matched -- "scandinavia" for "Euro Truck
+             * Simulator 2 - Scandinavia", nothing at all for a plain
+             * "Euro Truck Simulator 2" key. Read off the SAME cached
+             * G2GProduct row the numeric suppression above already reads
+             * (service > brand > region), so no extra lookup is needed.
+             * Used only by selectGameKeyBaseGameOrDlcVariant() below --
+             * never to pick a brand or category, only to decide, as a
+             * last resort, between a literal "Base Game" option and one
+             * G2G itself labels as a DLC/expansion variant.
+             */
+            if ($matchedBrandText !== '') {
+                $leftoverMatcher    = new G2GProductMatcher();
+                $localTitleTokens   = $this->meaningfulBrandTokens($leftoverMatcher, Product::normaliseTitle(
+                    $product->name, $product->platform, $product->region_code
+                ));
+                $matchedBrandTokens = $this->meaningfulBrandTokens(
+                    $leftoverMatcher,
+                    $this->matchedBrandNameSegment($matchedBrandText)
+                );
+
+                $titleLeftoverTokens = array_values(array_diff($localTitleTokens, $matchedBrandTokens));
+            }
+
             $currencyValue = '';
         } else {
             // The last number, not the first. A brand name that is itself a number
@@ -2201,7 +2718,8 @@ class SyncProductToG2GJob implements ShouldQueue
                     $currencyValue,
                     null,
                     $product->brand_slug,
-                    $platform
+                    $platform,
+                    $titleLeftoverTokens
                 ));
             }
         }
@@ -2240,7 +2758,8 @@ class SyncProductToG2GJob implements ShouldQueue
         ?string $parentAttributeId,
         array $group,
         ?string $brandSlug = null,
-        ?string $platform = null
+        ?string $platform = null,
+        ?array $titleLeftoverTokens = null
     ): ?array {
         $selectedAttr = null;
         $bestScore    = 0;
@@ -2342,6 +2861,17 @@ class SyncProductToG2GJob implements ShouldQueue
         }
 
         /*
+         * Base Game vs. a DLC/expansion sibling, Game-Key scoped, generic
+         * G2G vocabulary only -- see selectGameKeyBaseGameOrDlcVariant()'s
+         * own docblock for the full reasoning and why it is deliberately
+         * narrower than it might first appear (confirmed necessary against
+         * an existing, already-approved 7 Days to Die refusal test).
+         */
+        if ($selectedAttr === null && $titleLeftoverTokens !== null) {
+            $selectedAttr = $this->selectGameKeyBaseGameOrDlcVariant($attributeList, $titleLeftoverTokens);
+        }
+
+        /*
          * A currency-aware fallback, tried only once literal matching and a
          * lock have both had their chance and found nothing -- never in
          * place of them. Some suppliers (Mifinity is the case this was
@@ -2355,6 +2885,85 @@ class SyncProductToG2GJob implements ShouldQueue
         }
 
         return $selectedAttr;
+    }
+
+    /**
+     * The narrow, generic Base-Game-vs-DLC rule: engages only when the
+     * group offers EXACTLY two real options, one of which is literally
+     * "Base Game" (G2G's own fixed convention word -- confirmed verbatim
+     * across multiple, unrelated franchises, never a game or publisher
+     * name) and the OTHER is one G2G itself labels as a variant using its
+     * own closed vocabulary (GAME_KEY_DLC_VARIANT_TERMS: "dlc",
+     * "downloadable content", "expansion", ...). Confirmed live necessary
+     * for Euro Truck Simulator 2's real "..._Platform_Deno" shape
+     * (["Base Game", "Downloadable Content"]), where neither option
+     * states a number, currency, brand, or platform token for
+     * scoreAttributeName() to use at all.
+     *
+     * $titleLeftoverTokens is whatever the local title states beyond the
+     * brand it already matched (see buildAndStoreOfferAttributes()) --
+     * empty for a plain "Euro Truck Simulator 2" key (nothing left over,
+     * so "Base Game" is correct), non-empty for "Euro Truck Simulator 2 -
+     * Scandinavia" ("scandinavia" left over, so the DLC-vocabulary sibling
+     * is correct).
+     *
+     * Deliberately does NOT fire just because the sibling is "something
+     * other than Base Game" -- confirmed live unsafe: "7 Days to Die -
+     * Key" is the exact same two-option shape, but merely restates the
+     * title with no edition/DLC meaning at all, and an already-approved
+     * test requires that case to keep refusing. Requiring the sibling to
+     * match G2G's own DLC vocabulary is what tells the two apart without
+     * naming either game.
+     *
+     * Deliberately scoped to exactly two options -- three or more
+     * differently-named variants (e.g. several distinct map DLCs) would
+     * need to match the leftover text against a SPECIFIC name, a
+     * different and stronger claim this rule does not make; it stays
+     * silent (returns null) rather than guess among them.
+     */
+    private function selectGameKeyBaseGameOrDlcVariant(array $attributeList, array $titleLeftoverTokens): ?array
+    {
+        $validOptions = array_values(array_filter(
+            $attributeList,
+            fn ($attr) => is_array($attr) && isset($attr['attribute_id'], $attr['attribute_name'])
+        ));
+
+        if (count($validOptions) !== 2) {
+            return null;
+        }
+
+        $baseGameIndex = null;
+        $siblingIndex  = null;
+
+        foreach ($validOptions as $index => $attr) {
+            if (strcasecmp(trim((string) $attr['attribute_name']), 'Base Game') === 0) {
+                $baseGameIndex = $index;
+            } else {
+                $siblingIndex = $index;
+            }
+        }
+
+        if ($baseGameIndex === null || $siblingIndex === null) {
+            return null;
+        }
+
+        $siblingName = strtolower((string) $validOptions[$siblingIndex]['attribute_name']);
+
+        $siblingIsDlcVariant = false;
+
+        foreach (self::GAME_KEY_DLC_VARIANT_TERMS as $term) {
+            if (str_contains($siblingName, $term)) {
+                $siblingIsDlcVariant = true;
+
+                break;
+            }
+        }
+
+        if (! $siblingIsDlcVariant) {
+            return null;
+        }
+
+        return empty($titleLeftoverTokens) ? $validOptions[$baseGameIndex] : $validOptions[$siblingIndex];
     }
 
     /**
@@ -2454,6 +3063,23 @@ class SyncProductToG2GJob implements ShouldQueue
     }
 
     /**
+     * The bare brand segment of a cached G2GProduct row's own product_name
+     * ("Gift Cards > 7 Days to Die > Global" -> "7 Days to Die") -- used
+     * only to compute the Game-Key title-leftover signal
+     * buildAndStoreOfferAttributes() feeds to selectGameKeyBaseGameOrDlcVariant().
+     * Falls back to the whole string when it isn't the expected three-part
+     * shape, which only ever makes the leftover set smaller (never
+     * fabricates a false leftover), so it costs nothing to be permissive
+     * here.
+     */
+    private function matchedBrandNameSegment(string $cachedProductName): string
+    {
+        $parts = explode(' > ', $cachedProductName);
+
+        return count($parts) === 3 ? trim($parts[1]) : $cachedProductName;
+    }
+
+    /**
      * Resolve one attribute group (top-level or nested) and, if it turns out
      * to depend on a further group, resolve that too.
      *
@@ -2476,7 +3102,8 @@ class SyncProductToG2GJob implements ShouldQueue
         ?string $currencyValue,
         ?string $parentAttributeId,
         ?string $brandSlug = null,
-        ?string $platform = null
+        ?string $platform = null,
+        ?array $titleLeftoverTokens = null
     ): array {
         if (empty($group['attribute_group_id'])) {
             return [];
@@ -2510,7 +3137,8 @@ class SyncProductToG2GJob implements ShouldQueue
             $parentAttributeId,
             $group,
             $brandSlug,
-            $platform
+            $platform,
+            $titleLeftoverTokens
         );
 
         /*
@@ -2536,7 +3164,8 @@ class SyncProductToG2GJob implements ShouldQueue
                 (string) $selectedAttr['attribute_id'],
                 $group,
                 $brandSlug,
-                $platform
+                $platform,
+                $titleLeftoverTokens
             );
         }
 
@@ -2587,7 +3216,8 @@ class SyncProductToG2GJob implements ShouldQueue
                 $currencyValue,
                 (string) $selectedAttr['attribute_id'],
                 $brandSlug,
-                $platform
+                $platform,
+                $titleLeftoverTokens
             ));
         }
 

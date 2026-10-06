@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Jobs\SyncProductToG2GJob;
+use App\Models\G2GProduct;
 use App\Models\Product;
 use App\Services\CurrencyConverter;
 use App\Services\Exceptions\AttributeUnresolvedException;
@@ -19,14 +20,28 @@ use Tests\TestCase;
  * actually-correct "Base Game" option (stating no number at all) scored
  * zero and lost the tie entirely. Confirmed live for product #3818.
  *
- * $numericValue/$currencyValue are now left null/empty for every Game Key
- * -- a title has no denomination to state in the first place -- while
- * every other category's existing numeric/currency matching (and the
- * missing-FX-rate safeguard) is unchanged.
+ * $numericValue is no longer blanket-suppressed for every Game Key --
+ * that cost a real, separate, legitimate case: a franchise brand's
+ * "_Series" attribute group (G2G's real "Yakuza_Platform_Series", 10
+ * entries) distinguishable only by the number each entry's own name
+ * states, where "Yakuza 0" is the sole option containing "0" and should
+ * be selected cleanly, with nothing to tie against.
+ *
+ * The contextual rule: $numericValue is only suppressed when it is
+ * already part of the MATCHED G2G BRAND's own name (read from the
+ * G2GProduct row lookupG2GProductId() caches earlier in the same real
+ * run, for $g2gProductId -- seeded directly in these tests via
+ * seedMatchedBrand() to simulate that same sequencing). "7" is part of
+ * the matched brand "7 Days to Die" -- every sibling option restates it,
+ * so it carries no discriminating information and is suppressed. "0" is
+ * not part of the matched brand "Yakuza" -- it genuinely discriminates
+ * between real sibling entries, so it stays active.
  */
 class GameKeyNumericDenominationFalsePositiveTest extends TestCase
 {
     use RefreshDatabase;
+
+    private const G2G_PRODUCT_ID = 'g2g-product-1';
 
     private function gameKeyProduct(string $name): Product
     {
@@ -38,6 +53,23 @@ class GameKeyNumericDenominationFalsePositiveTest extends TestCase
             'brand_slug'     => 'the fun pimps entertainment llc',
             'platform'       => 'Steam',
             'region_code'    => 'GLOBAL',
+        ]);
+    }
+
+    /**
+     * Simulates the G2GProduct cache row lookupG2GProductId() writes
+     * earlier in a real run, before buildAndStoreOfferAttributes() ever
+     * sees $g2gProductId -- $matchedBrandText is what the contextual
+     * numeric-suppression rule reads to decide whether the product's own
+     * number is part of the matched brand's own identity.
+     */
+    private function seedMatchedBrand(string $matchedBrandText): void
+    {
+        G2GProduct::create([
+            'product_id'   => self::G2G_PRODUCT_ID,
+            'service_id'   => 'svc-test',
+            'brand_id'     => 'brand-test',
+            'product_name' => $matchedBrandText,
         ]);
     }
 
@@ -74,7 +106,7 @@ class GameKeyNumericDenominationFalsePositiveTest extends TestCase
         return $method->invoke(
             $job,
             ['payload' => ['attribute_group_list' => $groups]],
-            'g2g-product-1',
+            self::G2G_PRODUCT_ID,
             $product,
             null
         );
@@ -95,6 +127,7 @@ class GameKeyNumericDenominationFalsePositiveTest extends TestCase
      */
     public function test_a_game_key_title_number_no_longer_wins_a_lookalike_option_by_accident(): void
     {
+        $this->seedMatchedBrand('Gift Cards > 7 Days to Die > Global');
         $product = $this->gameKeyProduct('7 Days to Die Steam Key GLOBAL');
 
         $this->expectException(AttributeUnresolvedException::class);
@@ -118,6 +151,7 @@ class GameKeyNumericDenominationFalsePositiveTest extends TestCase
      */
     public function test_the_live_three_option_shape_still_correctly_refuses_with_no_other_signal(): void
     {
+        $this->seedMatchedBrand('Gift Cards > 7 Days to Die > Global');
         $product = $this->gameKeyProduct('7 Days to Die Steam Key GLOBAL');
 
         $this->expectException(AttributeUnresolvedException::class);
@@ -127,6 +161,60 @@ class GameKeyNumericDenominationFalsePositiveTest extends TestCase
                 'Base Game',
                 '7 Days to Die - Key',
                 '7 Days to Die 2-Pack - Key',
+            ]),
+        ]);
+    }
+
+    /**
+     * The exact live shape confirmed for "Yakuza 0": a required
+     * "_Series" group listing every franchise entry, distinguishable
+     * only by the number each entry's own name states. "0" is not part
+     * of the matched brand "Yakuza", so it stays active, scores uniquely
+     * against the one option that states it, and is selected cleanly --
+     * nothing to tie against, exactly as trusted for any other unique
+     * numeric match.
+     */
+    public function test_a_franchise_series_selector_resolves_via_its_own_discriminating_number(): void
+    {
+        $this->seedMatchedBrand('Gift Cards > Yakuza > Global');
+        $product = $this->gameKeyProduct('Yakuza 0 Steam Key GLOBAL');
+
+        $attributes = $this->build($product, [
+            $this->group('Yakuza_Platform_Series', [
+                'Yakuza 0',
+                'Yakuza Kiwami',
+                'Yakuza Kiwami 2',
+                'Yakuza 3 Remastered',
+                'Yakuza 4 Remastered',
+                'Yakuza 5 Remastered',
+                "Yakuza 6: The Song of Life",
+                'Yakuza: Like a Dragon',
+                'Like a Dragon: Infinite Wealth',
+            ]),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('yakuza-0', $attributes[0]['attribute_id']);
+    }
+
+    /**
+     * Same series-selector shape, but the product's OWN title states no
+     * number at all -- nothing should win, since no option can be
+     * preferred over any other without a signal to go on (the generic
+     * refuse-rather-than-guess backstop, unaffected by this fix).
+     */
+    public function test_a_franchise_series_selector_still_refuses_when_the_product_states_no_number(): void
+    {
+        $this->seedMatchedBrand('Gift Cards > Yakuza > Global');
+        $product = $this->gameKeyProduct('Yakuza Steam Key GLOBAL');
+
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $this->build($product, [
+            $this->group('Yakuza_Platform_Series', [
+                'Yakuza 0',
+                'Yakuza Kiwami',
+                'Yakuza Kiwami 2',
             ]),
         ]);
     }

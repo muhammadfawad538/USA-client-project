@@ -20,8 +20,10 @@ use Tests\TestCase;
  * That false match set $matchedBrand before the Game Key title fallback's
  * own `if ($matchedBrand === null ...)` guard ever ran, so the correct
  * "7 Days to Die" brand -- cached in the very same service -- was never
- * even looked for. brandKeysMatch()'s MIN_BRAND_KEY_LENGTH_FOR_CONTAINMENT
- * guard fixes this for both the publisher lookup and the title fallback.
+ * even looked for. brandDiscoveryMatches()'s localBrandTokenCoverage()
+ * check fixes this for both the publisher lookup and the title fallback --
+ * "r" shares no token at all with "the fun pimps entertainment llc", so
+ * coverage is 0.0, well below the floor.
  */
 class G2GShortBrandContainmentFalsePositiveTest extends TestCase
 {
