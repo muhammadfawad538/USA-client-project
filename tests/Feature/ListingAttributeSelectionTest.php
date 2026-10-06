@@ -109,6 +109,56 @@ class ListingAttributeSelectionTest extends TestCase
         $this->assertSame([], $attributes);
     }
 
+    // ------------------------------------------------------- a single option
+
+    /**
+     * A required dependent group with exactly one real option is not a
+     * guess -- there is nothing to choose between. G2G's own shape: a
+     * title with no edition/DLC variants still nests a "_Deno" group under
+     * its platform pick, offering only "Base Game". That one option's name
+     * states no number, currency, or brand text for the heuristic above to
+     * match, so it used to be refused purely for lacking a score, even
+     * though selecting the only entry present carries none of the coin-flip
+     * risk a genuine multi-option tie does.
+     */
+    public function test_a_required_group_with_exactly_one_option_is_selected_automatically(): void
+    {
+        $attributes = $this->build($this->product(), [
+            $this->group('Platform_Deno', ['Base Game']),
+        ]);
+
+        $this->assertCount(1, $attributes);
+        $this->assertStringContainsString('base-game', $attributes[0]['attribute_id']);
+    }
+
+    /** Multiple options that all score zero must still be refused -- this never widens past exactly one. */
+    public function test_multiple_zero_score_options_are_still_refused_not_just_the_first(): void
+    {
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $this->build($this->product(), [
+            $this->group('Platform_Deno', ['Base Game', 'Deluxe Edition']),
+        ]);
+    }
+
+    /**
+     * A lock that does not match the only option present must still refuse,
+     * never let the single-option fallback silently select that option in
+     * place of the operator's own explicit (if mismatched) instruction.
+     */
+    public function test_a_mismatched_lock_still_refuses_even_with_a_single_option_present(): void
+    {
+        $product = $this->product();
+
+        $this->expectException(AttributeUnresolvedException::class);
+
+        $this->build(
+            $product,
+            [$this->group('Platform_Deno', ['Base Game'])],
+            $this->override($product, ['locked_platform' => 'xbox'])
+        );
+    }
+
     /** The existing heuristic still works and is unaffected. */
     public function test_a_denomination_matching_the_product_is_still_chosen_automatically(): void
     {

@@ -2277,6 +2277,49 @@ class SyncProductToG2GJob implements ShouldQueue
         }
 
         /*
+         * Exactly one real option is not a guess -- there is nothing to
+         * choose between. A required dependent group with a single child
+         * (G2G's own shape: a platform's "_Deno" group offering only "Base
+         * Game" because that title has no edition/DLC variants) used to be
+         * refused here just because that one option's name states no
+         * number, currency, brand, or platform word for scoreAttributeName()
+         * to match -- even though selecting it carries none of the
+         * ambiguity risk a multi-option tie or a zero-score field of several
+         * candidates does. Checked generically on $attributeList itself, not
+         * on any option's name or id, so this applies to any group (Game Key
+         * or otherwise) that happens to have exactly one real entry.
+         *
+         * Gated on the one option itself stating no parseable denomination
+         * (parseAttributeDenomination() -- the same reader
+         * selectByCurrencyConvertedFaceValue() below uses). A "Base Game"
+         * or "Standard Edition" option states none, so there is genuinely
+         * nothing further to verify. An option that DOES state an amount
+         * ("TestVoucher USD 10") is a different situation entirely: the
+         * product may still state its own face value in a different
+         * currency with no known FX rate to compare them, which is a real,
+         * confirmed mismatch, not an absence of information -- count alone
+         * must never short-circuit that still-pending verification (see
+         * test_a_missing_fx_rate_stays_unresolved, a single option that
+         * must stay unresolved, not be waved through for being the only
+         * one present).
+         */
+        if ($selectedAttr === null) {
+            $validOptions = array_values(array_filter(
+                $attributeList,
+                fn ($attr) => is_array($attr) && isset($attr['attribute_id'])
+            ));
+
+            if (count($validOptions) === 1) {
+                $onlyOption = $validOptions[0];
+                $parsedDenomination = $this->parseAttributeDenomination((string) ($onlyOption['attribute_name'] ?? ''));
+
+                if ($parsedDenomination['amount'] === null) {
+                    $selectedAttr = $onlyOption;
+                }
+            }
+        }
+
+        /*
          * A currency-aware fallback, tried only once literal matching and a
          * lock have both had their chance and found nothing -- never in
          * place of them. Some suppliers (Mifinity is the case this was
