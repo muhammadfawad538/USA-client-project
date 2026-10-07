@@ -243,6 +243,25 @@ class SyncProductToG2GJob implements ShouldQueue
     private const GAME_KEY_PC_FAMILY_LAUNCHER_TOKENS = ['steam', 'ea', 'origin'];
 
     /**
+     * Every token any canonical Game-Key platform key is ever recognised by
+     * -- used only by gameKeyCandidatesHavePlatformMatch() to tell "this
+     * candidate states a DIFFERENT, contradicting platform" apart from
+     * "this candidate states no platform at all". A candidate's own name
+     * not mentioning a platform ("No Man's Sky", G2G's real, plain brand
+     * cache entry) is not evidence of the wrong platform -- it is simply
+     * silent on the question, exactly how G2GProductMatcher::score()'s own
+     * platform bonus/penalty already treats it (only applied "if
+     * ($local['platform'] && $remote['platform'])" -- never when the
+     * remote states none). Confirmed necessary: treating "no platform
+     * word" the same as "wrong platform word" triggered the category-wide
+     * widening for every ordinary, already-confidently-matching Game Key
+     * whose cached brand name simply never states a platform at all.
+     */
+    private const GAME_KEY_RECOGNIZED_PLATFORM_TOKENS = [
+        'steam', 'pc', 'windows', 'xbox', 'playstation', 'psn', 'nintendo', 'switch', 'ea', 'origin',
+    ];
+
+    /**
      * G2G's own fixed, structural catalogue vocabulary for "this option is
      * some kind of add-on, not the base product" -- the same class of
      * term as "Base Game" itself (G2G's literal, recurring convention
@@ -1305,6 +1324,24 @@ class SyncProductToG2GJob implements ShouldQueue
      * finalizing anything -- shared by the quiet verification above and by
      * lookupG2GProductId() itself, so a category is always searched the exact
      * same way whether it is being tried or already accepted.
+     *
+     * The category-alone tier is also a Game-Key-only PLATFORM widening, not
+     * only the original "nothing found yet" fallback: a brand-scoped search
+     * can find candidates that are all the wrong platform (confirmed live for
+     * "King of Seas (Xbox One) - Xbox Live Key - EUROPE", whose only cached
+     * G2G brand is "King of Seas PC - Steam" -- the brand-scoped tier finds
+     * it, but it can never confidently match an Xbox product, and the
+     * category-wide tier used to never even run because the brand-scoped
+     * list wasn't empty). Widening here never accepts a wrong-platform
+     * candidate itself -- G2GProductMatcher::match() still makes that
+     * decision, completely unchanged, against whatever this hands it; it
+     * only gives a platform-correct sibling brand/product a chance to be
+     * found at all, in case brand enumeration's own 1,000-brand-per-service
+     * cap (see ProcessG2GBrandsSync) never surfaced it. Gated on
+     * store_category so no other category ever runs this extra search, and
+     * a product with no usable platform value (normalizeGameKeyPlatformKey()
+     * returns '') is left exactly as before -- there is no platform to widen
+     * for.
      */
     private function searchOneCategory(
         G2GService $g2gService,
@@ -1326,13 +1363,111 @@ class SyncProductToG2GJob implements ShouldQueue
             $productList = $this->searchG2GProductsPaginated($g2gService, $product, '', $queryBrandId, $categoryId);
         }
 
-        if (empty($productList) && ! empty($categoryId)) {
-            $productList = $this->searchG2GProductsPaginated(
+        $needsCategoryWideSearch = empty($productList)
+            || ($product->store_category === StoreCategory::GAME_KEYS
+                && ! $this->gameKeyCandidatesHavePlatformMatch($product, $productList));
+
+        if ($needsCategoryWideSearch && ! empty($categoryId)) {
+            $categoryOnlyList = $this->searchG2GProductsPaginated(
                 $g2gService, $product, '', '', $categoryId, $this->categoryOnlySearchPageBudget($product)
             );
+
+            $productList = empty($productList)
+                ? $categoryOnlyList
+                : $this->dedupeCandidatesByProductId(array_merge($productList, $categoryOnlyList));
         }
 
         return $productList;
+    }
+
+    /**
+     * Whether $candidates already contain at least one candidate that is not
+     * PROVABLY the wrong platform -- used only to decide whether
+     * searchOneCategory()'s category-wide tier should still run even though
+     * a brand-scoped search already found candidates. Never used to select
+     * or reject a specific candidate itself; G2GProductMatcher::match()
+     * alone decides that, against whatever candidate list this widens to.
+     *
+     * A candidate counts as acceptable here in either of two cases: its own
+     * name states a token matching $product's platform (direct evidence),
+     * OR its name states no recognised platform token at all (no evidence
+     * either way -- not a contradiction, so not grounds to widen). Only a
+     * candidate list where EVERY entry explicitly states a DIFFERENT
+     * platform is treated as needing a wider search. Confirmed necessary:
+     * G2G's own cached brand/product names routinely state no platform at
+     * all ("No Man's Sky"), and widening for those too would fire the
+     * category-wide search for every ordinary Game Key already matching
+     * confidently, not just a genuine cross-platform mismatch.
+     *
+     * Reuses normalizeGameKeyPlatformKey()/attributeNameHasPlatformToken() as
+     * -is -- the exact same canonical-key/alias logic already relied on for
+     * brand-discovery tiebreaking and attribute platform matching -- so a
+     * product with no usable platform value is treated as having nothing to
+     * check against (returns true: no widening, same as before this fix).
+     */
+    private function gameKeyCandidatesHavePlatformMatch(Product $product, array $candidates): bool
+    {
+        $platformKey = $this->normalizeGameKeyPlatformKey((string) $product->platform);
+
+        if ($platformKey === '') {
+            return true;
+        }
+
+        foreach ($candidates as $candidate) {
+            $name = (string) ($candidate['product_name'] ?? '');
+
+            if ($name === '') {
+                continue;
+            }
+
+            if ($this->attributeNameHasPlatformToken($name, $platformKey)) {
+                return true;
+            }
+
+            if (! $this->attributeNameStatesAnyRecognizedPlatform($name)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Whether $name's own tokens mention any platform word at all, in either direction -- see gameKeyCandidatesHavePlatformMatch()'s own docblock. */
+    private function attributeNameStatesAnyRecognizedPlatform(string $name): bool
+    {
+        $tokens = preg_split('/[^a-z0-9]+/i', strtolower($name)) ?: [];
+
+        return array_intersect(self::GAME_KEY_RECOGNIZED_PLATFORM_TOKENS, $tokens) !== [];
+    }
+
+    /**
+     * Collapse $candidates to one entry per product_id, keeping the first
+     * occurrence -- guards G2GProductMatcher::match()'s own ambiguity/tie
+     * detector from seeing the same G2G product twice (once from a
+     * brand-scoped search, once from searchOneCategory()'s category-wide
+     * widening) and mistaking the duplicate for a second, genuinely
+     * competing candidate.
+     */
+    private function dedupeCandidatesByProductId(array $candidates): array
+    {
+        $seen   = [];
+        $result = [];
+
+        foreach ($candidates as $candidate) {
+            $id = (string) ($candidate['product_id'] ?? '');
+
+            if ($id !== '' && isset($seen[$id])) {
+                continue;
+            }
+
+            if ($id !== '') {
+                $seen[$id] = true;
+            }
+
+            $result[] = $candidate;
+        }
+
+        return $result;
     }
 
     /**
