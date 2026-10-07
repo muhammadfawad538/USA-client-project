@@ -256,4 +256,250 @@ class G2AMarketplaceTest extends TestCase
 
         (new G2AMarketplace())->deleteOffer('some-offer');
     }
+
+    // ----------------------------------------------------- async job handling (Import API 3.389.1)
+
+    /** The confirmed, normal shape: 202 + jobId, then the job itself already carries the offer id. */
+    public function test_create_offer_resolves_an_accepted_job_to_a_real_offer_id(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers' => Http::response(['data' => ['jobId' => 'job-1']], 202),
+            self::HOST.'/v3/jobs/job-1'   => Http::response(['status' => 'completed', 'data' => ['offerId' => 'resolved-offer-1']], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->createOffer(['product_id' => '10000032198001', 'price' => 5.99]);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('resolved-offer-1', $result['offer_id']);
+        $this->assertFalse($result['existing']);
+    }
+
+    /** The job is not done on the first poll -- waitForJob() must keep polling rather than giving up. */
+    public function test_create_offer_polls_until_the_job_completes(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers' => Http::response(['data' => ['jobId' => 'job-2']], 202),
+            self::HOST.'/v3/jobs/job-2'   => Http::sequence()
+                ->push(['status' => 'pending'], 200)
+                ->push(['status' => 'completed', 'data' => ['offerId' => 'resolved-offer-2']], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->createOffer(['product_id' => '10000032198001', 'price' => 5.99]);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('resolved-offer-2', $result['offer_id']);
+    }
+
+    public function test_create_offer_reports_failure_when_the_job_itself_fails(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers' => Http::response(['data' => ['jobId' => 'job-3']], 202),
+            self::HOST.'/v3/jobs/job-3'   => Http::response(['status' => 'failed', 'message' => 'Invalid product id'], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->createOffer(['product_id' => '10000032198001', 'price' => 5.99]);
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('Invalid product id', $result['error']);
+    }
+
+    /** A job that never resolves within the poll budget is a reported failure, never guessed at as a success. */
+    public function test_create_offer_reports_failure_when_the_job_never_completes(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers' => Http::response(['data' => ['jobId' => 'job-4']], 202),
+            self::HOST.'/v3/jobs/job-4'   => Http::response(['status' => 'pending'], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->createOffer(['product_id' => '10000032198001', 'price' => 5.99]);
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('did not finish within the poll budget', $result['error']);
+    }
+
+    public function test_create_offer_reports_failure_when_accepted_without_a_job_id(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers' => Http::response([], 202),
+        ]);
+
+        $result = (new G2AMarketplace())->createOffer(['product_id' => '10000032198001', 'price' => 5.99]);
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('no job id', $result['error']);
+    }
+
+    // ----------------------------------------------------- update: PATCH, not PUT (Import API 3.389.1)
+
+    public function test_update_offer_uses_patch_and_resolves_an_accepted_job(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/existing-1' => Http::response(['data' => ['jobId' => 'job-5']], 202),
+            self::HOST.'/v3/jobs/job-5'               => Http::response(['status' => 'completed', 'data' => ['offerId' => 'existing-1']], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->updateOffer('existing-1', ['product_id' => '10000032198001', 'price' => 6.99]);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('existing-1', $result['offer_id']);
+
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v3/sales/offers/existing-1') && $request->method() === 'PATCH');
+    }
+
+    public function test_update_offer_reports_failure_when_the_job_fails(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/existing-2' => Http::response(['data' => ['jobId' => 'job-6']], 202),
+            self::HOST.'/v3/jobs/job-6'               => Http::response(['status' => 'failed', 'message' => 'Price below floor'], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->updateOffer('existing-2', ['product_id' => '10000032198001', 'price' => 0.01]);
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('Price below floor', $result['error']);
+    }
+
+    // ----------------------------------------------------- archive: confirmed Import API 3.389.1 contract
+
+    /** PATCH .../offers/{id} with a singular `variant` object -- not the `variants` array create()/updateOffer() send. */
+    public function test_archive_offer_sends_the_documented_singular_variant_structure(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/archive-1' => Http::response(['data' => ['jobId' => 'archive-job-1']], 202),
+            self::HOST.'/v3/jobs/archive-job-1'      => Http::response(['status' => 'completed'], 200),
+        ]);
+
+        (new G2AMarketplace())->archiveOffer('archive-1');
+
+        Http::assertSent(function ($request) {
+            if (! str_ends_with($request->url(), '/v3/sales/offers/archive-1') || $request->method() !== 'PATCH') {
+                return false;
+            }
+
+            return $request['variant'] === ['active' => false, 'archive' => true]
+                && ! isset($request['variants']);
+        });
+    }
+
+    public function test_archive_offer_sends_offer_type_dropshipping(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/archive-2' => Http::response(['data' => ['jobId' => 'archive-job-2']], 202),
+            self::HOST.'/v3/jobs/archive-job-2'      => Http::response(['status' => 'completed'], 200),
+        ]);
+
+        (new G2AMarketplace())->archiveOffer('archive-2');
+
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v3/sales/offers/archive-2')
+            && ($request['offerType'] ?? null) === 'dropshipping');
+    }
+
+    /** The confirmed contract: 202 + jobId, polled to completion. Archive already knows its own offer id, so a bare "completed" status (no restated id) is still a success. */
+    public function test_archive_offer_handles_202_and_jobid(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/archive-3' => Http::response(['data' => ['jobId' => 'archive-job-3']], 202),
+            self::HOST.'/v3/jobs/archive-job-3'      => Http::response(['status' => 'completed'], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->archiveOffer('archive-3');
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('archive-3', $result['offer_id']);
+    }
+
+    public function test_archive_offer_reports_failure_when_the_job_fails(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/archive-4' => Http::response(['data' => ['jobId' => 'archive-job-4']], 202),
+            self::HOST.'/v3/jobs/archive-job-4'      => Http::response(['status' => 'failed', 'message' => 'Offer already archived'], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->archiveOffer('archive-4');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('already archived', $result['error']);
+    }
+
+    public function test_archiving_an_offer_is_also_guarded(): void
+    {
+        config(['services.live_guard.g2a_store_writes' => false]);
+        Http::fake();
+
+        $this->expectException(\RuntimeException::class);
+
+        (new G2AMarketplace())->archiveOffer('some-offer');
+    }
+
+    // ----------------------------------------------------- delete: its own documented operation (Import API 3.389.1), no archive-first rule
+
+    /** The confirmed contract: DELETE returns 200 (not 202) with a jobId, still polled the same way. */
+    public function test_delete_offer_handles_200_and_jobid(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/to-delete-1' => Http::sequence()
+                ->push(['data' => ['jobId' => 'delete-job-1']], 200),
+            self::HOST.'/v3/jobs/delete-job-1' => Http::response(['status' => 'completed'], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->deleteOffer('to-delete-1');
+
+        $this->assertTrue($result['success']);
+
+        // Exactly one call to the offer itself -- no archive step precedes it.
+        $calls = Http::recorded(fn ($request) => str_ends_with($request->url(), '/v3/sales/offers/to-delete-1'))->values();
+        $this->assertCount(1, $calls);
+        $this->assertSame('DELETE', $calls[0][0]->method());
+    }
+
+    /** A 200 with no jobId at all is also a valid, synchronous-success shape for delete specifically. */
+    public function test_delete_offer_treats_a_plain_200_as_success(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/to-delete-2' => Http::response([], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->deleteOffer('to-delete-2');
+
+        $this->assertTrue($result['success']);
+    }
+
+    public function test_delete_offer_failure_does_not_report_success(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/to-delete-3' => Http::response(['message' => 'Offer not found'], 404),
+        ]);
+
+        $result = (new G2AMarketplace())->deleteOffer('to-delete-3');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('not found', $result['error']);
+    }
+
+    /** The job itself failing after a 200+jobId delete response must also not be reported as success. */
+    public function test_delete_offer_reports_failure_when_the_job_fails(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/to-delete-4' => Http::response(['data' => ['jobId' => 'delete-job-4']], 200),
+            self::HOST.'/v3/jobs/delete-job-4'         => Http::response(['status' => 'failed', 'message' => 'Offer has pending orders'], 200),
+        ]);
+
+        $result = (new G2AMarketplace())->deleteOffer('to-delete-4');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('pending orders', $result['error']);
+    }
+
+    public function test_deleting_an_offer_no_longer_requires_archiving_first(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers/to-delete-5' => Http::response([], 200),
+        ]);
+
+        (new G2AMarketplace())->deleteOffer('to-delete-5');
+
+        // Exactly one request to the offer itself, a DELETE -- no preceding
+        // PATCH/archive call of any kind.
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/v3/sales/offers/to-delete-5') && $request->method() === 'PATCH');
+    }
 }

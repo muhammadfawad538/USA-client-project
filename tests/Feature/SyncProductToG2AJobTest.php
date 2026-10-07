@@ -227,7 +227,7 @@ class SyncProductToG2AJobTest extends TestCase
 
         (new SyncProductToG2AJob($product))->handle(app(\App\Services\Marketplaces\Connectors\G2AMarketplace::class));
 
-        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v3/sales/offers/existing-offer-1') && $request->method() === 'PUT');
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v3/sales/offers/existing-offer-1') && $request->method() === 'PATCH');
 
         $listing->refresh();
         $this->assertSame('existing-offer-1', $listing->external_offer_id);
