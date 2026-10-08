@@ -58,6 +58,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'check2fa' => \App\Http\Middleware\Check2FA::class,
             'storefront.locale' => \App\Http\Middleware\SetLocale::class,
             'customer.2fa.pending' => \App\Http\Middleware\EnsurePendingCustomerTwoFactor::class,
+            'g2a.merchant' => \App\Http\Middleware\G2AMerchantAuth::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

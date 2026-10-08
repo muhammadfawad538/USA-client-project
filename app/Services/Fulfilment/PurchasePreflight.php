@@ -3,6 +3,8 @@
 namespace App\Services\Fulfilment;
 
 use App\Models\G2GProductMapping;
+use App\Models\MarketplaceListing;
+use App\Models\MarketplaceOrder;
 use App\Models\Product;
 use App\Services\CurrencyConverter;
 use App\Services\Marketplaces\MarketplaceCurrency;
@@ -29,7 +31,7 @@ class PurchasePreflight
      */
     public function check(string $marketplace, array $orderData): PreflightResult
     {
-        $mapping = $this->resolveMapping($orderData);
+        $mapping = $this->resolveMapping($marketplace, $orderData);
 
         if ($mapping instanceof PreflightResult) {
             return $mapping;   // ambiguous or missing, with its own explanation
@@ -74,8 +76,19 @@ class PurchasePreflight
     }
 
     /**
-     * Which of our listings this order is actually for.
+     * Which of our listings this order is actually for, resolved the way the
+     * marketplace it came from actually maps one.
      *
+     * @return G2GProductMapping|PurchaseMapping|PreflightResult
+     */
+    private function resolveMapping(string $marketplace, array $orderData)
+    {
+        return $marketplace === MarketplaceOrder::MARKETPLACE_G2A
+            ? $this->resolveG2AMapping($orderData)
+            : $this->resolveG2GMapping($orderData);
+    }
+
+    /**
      * The offer id is the precise answer: it identifies the listing that was bought.
      * The G2G product id is not — one G2G catalogue product covers every denomination
      * of a brand, so a lookup by product id alone picks an arbitrary one of our
@@ -84,7 +97,7 @@ class PurchasePreflight
      *
      * @return G2GProductMapping|PreflightResult
      */
-    private function resolveMapping(array $orderData)
+    private function resolveG2GMapping(array $orderData)
     {
         $offerId   = $this->text($orderData['offer_id'] ?? null);
         $productId = $this->text($orderData['product_id'] ?? null);
@@ -128,13 +141,79 @@ class PurchasePreflight
     }
 
     /**
+     * G2A has no mapping table of its own. MarketplaceListing already carries
+     * exactly the pair that identifies a listing on G2A --
+     * external_offer_id/external_product_id, kept current by
+     * SyncProductToG2AJob's own automatic matching -- so that is what this
+     * resolves against, the same offer-id-first, product-id-fallback order
+     * the G2G resolver uses and for the identical reason: an offer id names
+     * one listing, a product id alone can cover more than one.
+     *
+     * No face-value lock exists on MarketplaceListing the way
+     * g2g_product_mappings.face_value_amount/currency does, so
+     * denominationMismatch() is simply never triggered for G2A (both sides
+     * come back null, which it already treats as "nothing to compare" --
+     * see its own docblock) -- not a gap, since G2A's own listed price is
+     * kept current by SyncProductToG2AJob on every push rather than cached
+     * once at mapping time the way G2G's is.
+     *
+     * @return PurchaseMapping|PreflightResult
+     */
+    private function resolveG2AMapping(array $orderData)
+    {
+        $offerId   = $this->text($orderData['offer_id'] ?? null);
+        $productId = $this->text($orderData['product_id'] ?? null);
+
+        if ($offerId !== null) {
+            $byOffer = MarketplaceListing::with('product')
+                ->forMarketplace(MarketplaceListing::MARKETPLACE_G2A)
+                ->where('external_offer_id', $offerId)
+                ->get();
+
+            if ($byOffer->count() === 1) {
+                return new PurchaseMapping($byOffer->first()->product);
+            }
+
+            if ($byOffer->count() > 1) {
+                Log::critical('[PREFLIGHT] More than one product is mapped to G2A offer '.$offerId);
+
+                return PreflightResult::hold('More than one of our products claims G2A offer '.$offerId.'. Fix the mapping before this order is bought.');
+            }
+        }
+
+        if ($productId === null) {
+            return PreflightResult::hold('The marketplace did not say which item was bought, so there is nothing to match it to.');
+        }
+
+        $byProduct = MarketplaceListing::with('product')
+            ->forMarketplace(MarketplaceListing::MARKETPLACE_G2A)
+            ->where('external_product_id', $productId)
+            ->get();
+
+        if ($byProduct->isEmpty()) {
+            return PreflightResult::hold('No product of ours is mapped to G2A item '.$productId.'. It may have been de-listed.');
+        }
+
+        if ($byProduct->count() > 1) {
+            return PreflightResult::hold(sprintf(
+                'G2A item %s covers %d of our listings and this order did not say which offer was bought, '
+                .'so the right denomination cannot be identified. Purchase it by hand.',
+                $productId,
+                $byProduct->count()
+            ));
+        }
+
+        return new PurchaseMapping($byProduct->first()->product);
+    }
+
+    /**
      * Whether the product still is what it was when it was listed.
      *
      * The mapping records the face value the listing was created at. If the product
      * has since been edited — a different denomination, a different currency — the
      * listing on the marketplace is now advertising something we would not be buying.
      */
-    private function denominationMismatch(G2GProductMapping $mapping, Product $product): ?string
+    private function denominationMismatch(G2GProductMapping|PurchaseMapping $mapping, Product $product): ?string
     {
         $listedAmount   = $mapping->face_value_amount;
         $listedCurrency = $mapping->face_value_currency;

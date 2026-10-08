@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SyncProductToG2AJob;
 use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceListing;
 use App\Models\Product;
@@ -105,12 +106,8 @@ class ListingSyncTest extends TestCase
         Queue::assertNothingPushed();
     }
 
-    /**
-     * G2A is built but its account is not configured, and Eneba has not started.
-     * Those are reported rather than silently doing nothing, so a push that achieved
-     * nothing does not look like a push that worked.
-     */
-    public function test_a_marketplace_with_no_push_path_says_so(): void
+    /** G2A has a real push path too -- an enabled G2A listing is pushed via SyncProductToG2AJob. */
+    public function test_an_enabled_g2a_listing_can_be_pushed(): void
     {
         Queue::fake();
 
@@ -121,6 +118,26 @@ class ListingSyncTest extends TestCase
             ->postJson(route('admin.marketplace.listings.sync'), [
                 'product_ids' => [$product->id],
                 'marketplace' => 'g2a',
+            ])
+            ->assertOk()
+            ->assertJson(['status' => 'success']);
+
+        Queue::assertPushed(SyncProductToG2AJob::class);
+        Queue::assertNotPushed(SyncProductToG2GJob::class);
+    }
+
+    /** Eneba has no push path yet. Reported rather than silently doing nothing, so a push that achieved nothing does not look like a push that worked. */
+    public function test_a_marketplace_with_no_push_path_says_so(): void
+    {
+        Queue::fake();
+
+        $product = $this->product();
+        $this->listing($product, ['marketplace' => 'eneba']);
+
+        $this->actingAs($this->admin())
+            ->postJson(route('admin.marketplace.listings.sync'), [
+                'product_ids' => [$product->id],
+                'marketplace' => 'eneba',
             ])
             ->assertOk()
             ->assertJsonFragment(['status' => 'success']);

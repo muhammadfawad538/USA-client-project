@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Jobs\SyncProductToG2AJob;
+use App\Models\G2AProduct;
 use App\Models\MarketplaceListing;
 use App\Models\MarketplaceMatchReview;
 use App\Models\MarketplaceProductOverride;
@@ -17,12 +18,12 @@ use Tests\TestCase;
 /**
  * G2A product/offer synchronisation.
  *
- * Deliberately narrower than SyncProductToG2GJob: G2A has no confirmed
- * catalogue-search endpoint (see G2AMarketplace's own docblock), so this job
- * only ever lists a product carrying an exact, hand-pinned G2A product id
- * (MarketplaceProductOverride, match_method = product_id) -- never a guess.
- * A 'search'-method override, or no override at all, is reported to Match
- * Review instead of being resolved automatically.
+ * A product_id override (MarketplaceProductOverride, match_method =
+ * product_id) always wins outright and is never re-scored. Otherwise this
+ * job now matches automatically against the locally-cached G2A catalogue
+ * (g2a_products) via G2AProductMatcher: a confident match is used directly,
+ * exactly like a pinned override; ambiguous/no-match/no-catalogue-at-all
+ * fails closed to Match Review instead of guessing.
  *
  * Every test runs against the sandbox host with live writes explicitly
  * enabled only for the duration of the test, the same pattern
@@ -92,6 +93,15 @@ class SyncProductToG2AJobTest extends TestCase
             'product_id'     => $product->id,
             'g2g_product_id' => $g2aProductId,
             'match_method'   => MarketplaceProductOverride::METHOD_PRODUCT_ID,
+        ]);
+    }
+
+    private function catalogueCandidate(string $productId, string $name): G2AProduct
+    {
+        return G2AProduct::create([
+            'product_id' => $productId,
+            'name'       => $name,
+            'qty'        => 10,
         ]);
     }
 
@@ -175,6 +185,109 @@ class SyncProductToG2AJobTest extends TestCase
         $review = MarketplaceMatchReview::forMarketplace('g2a')->where('product_id', $product->id)->first();
         $this->assertNotNull($review);
         $this->assertStringContainsString('Example Game', $review->reason);
+    }
+
+    // ----------------------------------------------------------------- automatic catalogue matching
+
+    /** No override at all: a confident G2AProductMatcher result is used directly, exactly like a pinned override. */
+    public function test_a_confident_automatic_match_creates_a_new_g2a_offer_without_an_override(): void
+    {
+        $product = $this->product('Grim Dawn Steam Key GLOBAL');
+        $listing = $this->enableG2A($product);
+        $this->catalogueCandidate('10000000000001', 'Grim Dawn');
+
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers' => Http::response(['data' => ['offerId' => 'new-offer-1']], 201),
+        ]);
+
+        (new SyncProductToG2AJob($product))->handle(app(\App\Services\Marketplaces\Connectors\G2AMarketplace::class));
+
+        Http::assertSent(function ($request) {
+            if (! str_ends_with($request->url(), '/v3/sales/offers') || $request->method() !== 'POST') {
+                return false;
+            }
+
+            return $request['variants'][0]['productId'] === '10000000000001';
+        });
+
+        $listing->refresh();
+        $this->assertSame('10000000000001', $listing->external_product_id);
+        $this->assertSame(MarketplaceListing::STATUS_LISTED, $listing->status);
+
+        $this->assertDatabaseMissing('marketplace_match_reviews', [
+            'marketplace' => 'g2a',
+            'product_id'  => $product->id,
+            'status'      => MarketplaceMatchReview::STATUS_PENDING,
+        ]);
+    }
+
+    /** Two ambiguous candidates: fails closed to Manual Review, no offer ever pushed. */
+    public function test_an_ambiguous_automatic_match_is_queued_for_manual_review_without_pushing_an_offer(): void
+    {
+        $product = $this->product('Nightfall Blaze Citadel Saga Steam Key GLOBAL');
+        $this->enableG2A($product);
+        $this->catalogueCandidate('10000000000001', 'Nightfall Blaze Realm');
+        $this->catalogueCandidate('10000000000002', 'Citadel Saga Online');
+
+        Http::fake();
+
+        (new SyncProductToG2AJob($product))->handle(app(\App\Services\Marketplaces\Connectors\G2AMarketplace::class));
+
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/v3/sales/offers'));
+
+        $review = MarketplaceMatchReview::forMarketplace('g2a')->where('product_id', $product->id)->first();
+        $this->assertNotNull($review);
+        $this->assertSame(MarketplaceMatchReview::STATUS_PENDING, $review->status);
+        $this->assertStringContainsString('Ambiguous', $review->reason);
+        $this->assertSame(2, $review->candidate_count);
+
+        $log = SyncLog::where('provider', 'g2a')->first();
+        $this->assertSame('skipped', $log->status);
+    }
+
+    /** Candidates exist in the catalogue, but none of them share anything with the product: fails closed, not a guess. */
+    public function test_automatic_no_match_against_a_populated_catalogue_is_queued_for_manual_review(): void
+    {
+        $product = $this->product('Totally Unrelated Title Steam Key GLOBAL');
+        $this->enableG2A($product);
+        $this->catalogueCandidate('10000000000001', 'Grim Dawn');
+
+        Http::fake();
+
+        (new SyncProductToG2AJob($product))->handle(app(\App\Services\Marketplaces\Connectors\G2AMarketplace::class));
+
+        Http::assertNothingSent();
+
+        $review = MarketplaceMatchReview::forMarketplace('g2a')->where('product_id', $product->id)->first();
+        $this->assertNotNull($review);
+        $this->assertSame(MarketplaceMatchReview::STATUS_PENDING, $review->status);
+        $this->assertSame(1, $review->candidate_count);
+    }
+
+    /** A pinned product_id override still wins outright, even when the catalogue holds a candidate the matcher itself would also confidently match. */
+    public function test_a_pinned_override_wins_over_an_automatic_catalogue_match(): void
+    {
+        $product = $this->product('Grim Dawn Steam Key GLOBAL');
+        $listing = $this->enableG2A($product);
+        $this->pinOverride($product, '10000099999999');
+        $this->catalogueCandidate('10000000000001', 'Grim Dawn');
+
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v3/sales/offers' => Http::response(['data' => ['offerId' => 'new-offer-1']], 201),
+        ]);
+
+        (new SyncProductToG2AJob($product))->handle(app(\App\Services\Marketplaces\Connectors\G2AMarketplace::class));
+
+        Http::assertSent(function ($request) {
+            if (! str_ends_with($request->url(), '/v3/sales/offers') || $request->method() !== 'POST') {
+                return false;
+            }
+
+            return $request['variants'][0]['productId'] === '10000099999999';
+        });
+
+        $listing->refresh();
+        $this->assertSame('10000099999999', $listing->external_product_id);
     }
 
     // ----------------------------------------------------------------- creating an offer

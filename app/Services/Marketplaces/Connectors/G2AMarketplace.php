@@ -149,6 +149,98 @@ class G2AMarketplace
         }
     }
 
+    /**
+     * G2A's own seller-facing product catalogue -- GET /v1/products.
+     * Confirmed live against sandbox: {total, page, docs[]}, a fixed page
+     * size of 20, no page-size parameter documented. Supported filters per
+     * the official docs: page, id, minQty, minPriceFrom, minPriceTo,
+     * includeOutOfStock, updatedAtFrom, updatedAtTo.
+     *
+     * Unlike offers() (which unwraps straight to the inner list), this
+     * returns the full decoded response -- a paginated walk needs `docs`
+     * to know what it fetched, but nothing here assumes `total`/`page` are
+     * reliable enough to use as anything but informational; a caller
+     * should still stop on an empty/short page rather than trust a
+     * computed page count. Reads are unguarded: they create nothing and
+     * cost nothing.
+     *
+     * A rate-limit refusal is deliberately NOT swallowed here, unlike a
+     * generic failure -- a paginated catalogue walk (ProcessG2AProductsSync)
+     * needs to tell "throttled, come back later" apart from "a page
+     * genuinely failed," the same distinction ProcessG2GProductsSync's own
+     * G2GService calls already preserve.
+     */
+    public function products(array $filters = []): array
+    {
+        try {
+            return (array) $this->client()->get('/v1/products', $filters)->json();
+        } catch (\App\Services\Exceptions\ApiRateLimitException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            Log::error('[G2A] Could not read products: '.$e->getMessage());
+
+            return [];
+        }
+    }
+
+    // ------------------------------------------------------ orders (reads)
+
+    /**
+     * Our own orders on G2A -- GET /v4/sales/orders / GET /v4/sales/orders/{id}.
+     *
+     * Confirmed directly by the client against G2A's official Import/Merchant
+     * API docs: the endpoint paths and that the response carries order items
+     * and a status enum including delivery/completed/refunded. The exact
+     * field names inside each order/item (offer id, product id, quantity,
+     * whether status is per-order or per-item) were not confirmed beyond
+     * that, so nothing here assumes a shape for them -- the raw decoded
+     * response is returned as-is, the same way products() does, and it is
+     * the caller's job to read only fields it has actually seen in a real
+     * response rather than ones this method would otherwise have to guess.
+     *
+     * Reads are unguarded: they create nothing and cost nothing, the same
+     * reasoning offers()/products() already rely on.
+     */
+    public function orders(array $filters = []): array
+    {
+        try {
+            return (array) $this->client()->get('/v4/sales/orders', $filters)->json();
+        } catch (\App\Services\Exceptions\ApiRateLimitException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            Log::error('[G2A] Could not read orders: '.$e->getMessage());
+
+            return [];
+        }
+    }
+
+    public function order(string $orderId): array
+    {
+        try {
+            return (array) $this->client()->get('/v4/sales/orders/'.trim($orderId))->json();
+        } catch (\Throwable $e) {
+            Log::error('[G2A] Could not read order '.$orderId.': '.$e->getMessage());
+
+            return [];
+        }
+    }
+
+    /*
+     * No reservation/order/inventory methods belong here.
+     *
+     * An earlier version of this class briefly called POST /reservation,
+     * PUT|DELETE /reservation/{id}, POST /order and GET /order/{id}/inventory
+     * as *outbound* requests to G2A, on the same misreading this class's own
+     * top docblock already warns about once before. The official G2A User
+     * Guide's own "Dropshipping flow" diagram confirms the opposite: G2A is
+     * the HTTP client for that contract, and the merchant (DigVault) is the
+     * server G2A calls into for stock reservation and order confirmation.
+     * That inbound contract is implemented in
+     * App\Http\Controllers\G2A\MerchantApiController and
+     * App\Services\Fulfilment\G2AReservationService instead -- nothing here
+     * calls out to G2A for it.
+     */
+
     // ---------------------------------------------------------------- writes
 
     /**

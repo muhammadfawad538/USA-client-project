@@ -172,6 +172,19 @@ Schedule::command('g2g:sync-products --only-mapped')
     ->runInBackground()
     ->appendOutputTo(storage_path('logs/g2g-sync-products-mapped.log'));
 
+// G2A catalogue sync, daily -- keeps g2a_products current so
+// G2AProductMatcher (and therefore SyncProductToG2AJob's automatic matching)
+// has something fresh to match against. No brand/category fan-out needed,
+// unlike G2G -- see ProcessG2AProductsSync's own docblock. The existing
+// listings:refresh schedule (above, every 4 hours) already carries any
+// resulting drift out to G2A -- its own driftReason()/handle() branch on
+// MarketplaceListing::MARKETPLACE_G2A are already generic, nothing new is
+// needed there.
+Schedule::command('g2a:sync-products')
+    ->dailyAt('04:30')
+    ->withoutOverlapping()
+    ->runInBackground();
+
 /*
 | Still to add:
 |

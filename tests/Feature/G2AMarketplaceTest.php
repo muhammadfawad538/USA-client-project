@@ -137,6 +137,80 @@ class G2AMarketplaceTest extends TestCase
         $this->assertSame([], (new G2AMarketplace())->offers());
     }
 
+    // ------------------------------------------------------- products catalogue (GET /v1/products)
+
+    /** The confirmed sandbox shape: {total, page, docs[]}, returned whole -- not unwrapped like offers(). */
+    public function test_it_reads_the_product_catalogue(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v1/products*' => Http::response([
+                'total' => 104,
+                'page'  => 1,
+                'docs'  => [
+                    ['id' => '10000000024005', 'name' => 'Random PREMIUM 5 Keys Steam Key GLOBAL', 'qty' => 2926, 'region' => '', 'platform' => '', 'publisher' => '', 'categories' => [['id' => 189, 'name' => 'Games']]],
+                ],
+            ]),
+        ]);
+
+        $result = (new G2AMarketplace())->products(['page' => 1]);
+
+        $this->assertSame(104, $result['total']);
+        $this->assertSame(1, $result['page']);
+        $this->assertCount(1, $result['docs']);
+        $this->assertSame('10000000024005', $result['docs'][0]['id']);
+    }
+
+    public function test_it_passes_filters_through_to_the_request(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v1/products*' => Http::response(['total' => 0, 'page' => 1, 'docs' => []]),
+        ]);
+
+        (new G2AMarketplace())->products([
+            'page'              => 2,
+            'includeOutOfStock' => true,
+            'updatedAtFrom'     => '2026-10-01',
+            'updatedAtTo'       => '2026-10-07',
+        ]);
+
+        Http::assertSent(function ($request) {
+            if (! str_starts_with($request->url(), self::HOST.'/v1/products')) {
+                return false;
+            }
+
+            return $request['page'] === 2
+                && $request['includeOutOfStock'] === true
+                && $request['updatedAtFrom'] === '2026-10-01'
+                && $request['updatedAtTo'] === '2026-10-07';
+        });
+    }
+
+    /** A read failing must not take a catalogue sync down with it, same as offers(). */
+    public function test_a_failed_product_read_returns_nothing_rather_than_throwing(): void
+    {
+        Http::fake($this->fakeToken() + [self::HOST.'/v1/products*' => Http::response([], 500)]);
+
+        $this->assertSame([], (new G2AMarketplace())->products());
+    }
+
+    /** Unlike a generic failure, a rate-limit refusal must propagate -- the catalogue walk job needs to tell the two apart. */
+    public function test_a_rate_limit_refusal_propagates_rather_than_being_swallowed(): void
+    {
+        config(['services.g2a.api_hash' => 'test-hash', 'services.g2a.api_secret' => 'test-secret']);
+
+        // Exhaust the background budget so the next take() refuses -- the
+        // same mechanism the real client() call goes through, not a mock of
+        // the connector itself.
+        $throttle = new \App\Services\ApiThrottle('marketplace:g2a', 30);
+        while ($throttle->take(false) === null) {
+            // drain the background ceiling
+        }
+
+        $this->expectException(\App\Services\Exceptions\ApiRateLimitException::class);
+
+        (new G2AMarketplace())->products();
+    }
+
     // ---------------------------------------------------------------- writes
 
     /**
@@ -502,4 +576,38 @@ class G2AMarketplaceTest extends TestCase
         // PATCH/archive call of any kind.
         Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/v3/sales/offers/to-delete-5') && $request->method() === 'PATCH');
     }
+
+    // ----------------------------------------- orders (reads, GET /v4/sales/orders)
+
+    public function test_it_reads_our_orders(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v4/sales/orders*' => Http::response(['data' => [
+                ['order_id' => 'ORDER-1', 'status' => 'delivery'],
+            ]]),
+        ]);
+
+        $result = (new G2AMarketplace())->orders();
+
+        $this->assertSame('ORDER-1', $result['data'][0]['order_id']);
+    }
+
+    public function test_a_failed_orders_read_returns_nothing_rather_than_throwing(): void
+    {
+        Http::fake($this->fakeToken() + [self::HOST.'/v4/sales/orders*' => Http::response([], 500)]);
+
+        $this->assertSame([], (new G2AMarketplace())->orders());
+    }
+
+    public function test_it_reads_a_single_order(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v4/sales/orders/ORDER-1' => Http::response(['order_id' => 'ORDER-1', 'status' => 'completed']),
+        ]);
+
+        $result = (new G2AMarketplace())->order('ORDER-1');
+
+        $this->assertSame('completed', $result['status']);
+    }
+
 }

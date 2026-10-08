@@ -437,6 +437,21 @@ return [
          * comparison, which is correct but means G2A never wins a routing decision.
          */
         'catalogue_currency' => env('G2A_CATALOGUE_CURRENCY'),
+
+        /*
+         * Authenticates G2A's own calls INTO DigVault's Merchant API
+         * (POST /reservation, PUT|DELETE /reservation/{id}, POST /order,
+         * GET /order/{id}/inventory) -- see App\Http\Middleware\G2AMerchantAuth.
+         *
+         * The official User Guide confirms the seller registers an "API URL"
+         * and "Token URL" with G2A for this contract, but does not document
+         * the literal header/token exchange G2A uses when calling in. A
+         * static bearer token, checked by this one middleware, is this
+         * engagement's own placeholder until that scheme is confirmed --
+         * deliberately isolated so swapping it for G2A's real mechanism
+         * later touches one file, not the five route handlers.
+         */
+        'merchant_inbound_token' => env('G2A_MERCHANT_INBOUND_TOKEN'),
     ],
 
     /*

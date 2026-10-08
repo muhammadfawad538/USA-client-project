@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Events\SingleProductSyncEvent;
+use App\Models\G2AProduct;
 use App\Models\MarketplaceListing;
 use App\Models\MarketplaceMatchReview;
 use App\Models\MarketplaceOrder;
@@ -10,6 +11,7 @@ use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
 use App\Models\SyncLog;
 use App\Services\Marketplaces\Connectors\G2AMarketplace;
+use App\Services\Marketplaces\Matching\G2AProductMatcher;
 use App\Services\Pricing\PricingEngine;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -22,17 +24,18 @@ use Illuminate\Support\Facades\Log;
 /**
  * Push one product's price and stock to G2A as a dropshipping offer.
  *
- * Deliberately narrower than SyncProductToG2GJob for now: G2A has no confirmed
- * product-catalogue search endpoint (see G2AMarketplace's own docblock -- only
- * offers(), createOffer(), updateOffer(), deleteOffer() exist), so this only
- * ever lists a product that already has an exact G2A product id pinned by
- * hand. MarketplaceProductOverride already models this distinction generically
- * -- "G2G needs an exact product id, while G2A and Eneba match on a search
- * string" (its own docblock) -- a 'search' override is a real, recorded
- * mapping, just one this job cannot resolve automatically yet; it is reported
- * to Match Review rather than guessed at. Automatic G2A catalogue matching is
- * a separate, later piece of work, once G2A's real search contract is
- * confirmed.
+ * A product_id override (MarketplaceProductOverride, match_method =
+ * product_id) is always honoured as-is -- an operator decision always wins
+ * and is never re-scored. Otherwise this now matches automatically against
+ * the locally-cached G2A catalogue (g2a_products, kept current by
+ * ProcessG2AProductsSync) via G2AProductMatcher: a confident match is used
+ * directly; anything else (ambiguous, no candidates, no catalogue at all)
+ * fails closed to Manual Review rather than guessing. A 'search'-method
+ * override's own search text is still surfaced in that review's reason when
+ * the catalogue is empty, but no longer blocks automatic matching once real
+ * candidates exist -- G2AProductMatcher's own clean-room validation (run
+ * against the real synced sandbox catalogue) is what proved this safe to
+ * wire in.
  *
  * Sync state is recorded on the product's own MarketplaceListing row --
  * external_offer_id, external_product_id, listed_price, listed_currency,
@@ -123,14 +126,12 @@ class SyncProductToG2AJob implements ShouldQueue
                 ->where('product_id', $product->id)
                 ->first();
 
-            $g2aProductId = $this->pinnedG2AProductId($override);
+            $resolved = $this->resolveG2AProduct($product, $override);
 
-            if ($g2aProductId === null) {
-                $reason = $this->unresolvedReason($override);
+            if ($resolved['product_id'] === null) {
+                $reason = $resolved['reason'];
 
                 Log::info(sprintf('[G2A SYNC] "%s": %s', $product->name, $reason));
-
-                $this->queueMatchReview($product, $reason);
 
                 $listing->update(['last_error' => Str::limit($reason, 250)]);
 
@@ -145,11 +146,7 @@ class SyncProductToG2AJob implements ShouldQueue
                 return;
             }
 
-            // A pinned mapping is, by definition, correct -- an operator put it
-            // there. Nothing further to resolve or review for it.
-            MarketplaceMatchReview::forMarketplace(self::MARKETPLACE)
-                ->where('product_id', $product->id)
-                ->update(['status' => MarketplaceMatchReview::STATUS_RESOLVED]);
+            $g2aProductId = $resolved['product_id'];
 
             // Stock is checked before price, same ordering and reasoning as
             // RefreshMarketplaceListings::driftReason(): a product nothing
@@ -290,12 +287,59 @@ class SyncProductToG2AJob implements ShouldQueue
     }
 
     /**
-     * The exact G2A product id to list against, or null if none is pinned.
+     * Resolve the exact G2A product id to list this product against.
      *
-     * Only MarketplaceProductOverride::METHOD_PRODUCT_ID overrides resolve --
-     * a METHOD_SEARCH override is a real, recorded mapping (an operator
-     * already decided the search text), just one this job has no way to turn
-     * into an id yet, since G2AMarketplace has no catalogue-search method.
+     * A product_id override always wins outright -- an operator decision is
+     * never re-scored. Otherwise the locally-cached G2A catalogue
+     * (g2a_products) is matched automatically via G2AProductMatcher: a
+     * confident match is used directly, same as a pinned override; anything
+     * else (ambiguous, no confident candidate, or no catalogue at all) fails
+     * closed, is queued to Match Review, and returns no product id so the
+     * caller skips the push entirely.
+     *
+     * @return array{product_id: ?string, product_name: ?string, reason: ?string}
+     */
+    private function resolveG2AProduct(Product $product, ?MarketplaceProductOverride $override): array
+    {
+        $pinnedId = $this->pinnedG2AProductId($override);
+
+        if ($pinnedId !== null) {
+            // A pinned mapping is, by definition, correct -- an operator put
+            // it there. Nothing further to resolve or review for it.
+            MarketplaceMatchReview::forMarketplace(self::MARKETPLACE)
+                ->where('product_id', $product->id)
+                ->update(['status' => MarketplaceMatchReview::STATUS_RESOLVED]);
+
+            return ['product_id' => $pinnedId, 'product_name' => $override->g2g_product_name, 'reason' => null];
+        }
+
+        $candidates = G2AProduct::all();
+        $result = $candidates->isEmpty() ? null : app(G2AProductMatcher::class)->match($product, $candidates);
+
+        if ($result && $result['confident'] && $result['product']) {
+            Log::info(sprintf('[G2A MATCH] "%s": %s', $product->name, $result['reason']));
+
+            MarketplaceMatchReview::forMarketplace(self::MARKETPLACE)
+                ->where('product_id', $product->id)
+                ->update(['status' => MarketplaceMatchReview::STATUS_RESOLVED]);
+
+            return [
+                'product_id'   => $result['product']['product_id'],
+                'product_name' => $result['product']['name'],
+                'reason'       => null,
+            ];
+        }
+
+        $reason = $result ? $result['reason'] : $this->unresolvedReason($override);
+
+        $this->queueMatchReview($product, $result, $reason, $candidates->count());
+
+        return ['product_id' => null, 'product_name' => null, 'reason' => $reason];
+    }
+
+    /**
+     * The exact G2A product id a product_id override pins, or null if none is pinned.
+     *
      * The column is still named g2g_product_id/g2g_product_name (the table
      * started G2G-only and was generalised without a rename -- see the
      * model's own docblock) but holds whichever marketplace's id the
@@ -312,33 +356,44 @@ class SyncProductToG2AJob implements ShouldQueue
         return $id !== '' ? $id : null;
     }
 
+    /**
+     * Only reached when the local G2A catalogue has nothing cached at all
+     * (G2AProductMatcher never ran), so there is no matcher reason to surface
+     * instead -- any candidate-backed outcome (ambiguous, no confident match)
+     * always carries its own reason from the matcher itself.
+     */
     private function unresolvedReason(?MarketplaceProductOverride $override): string
     {
         if (! $override) {
-            return 'No G2A product mapping exists yet. G2A has no confirmed catalogue-search endpoint, so this product needs a pinned product id set by hand before it can be listed.';
+            return 'No G2A product mapping exists yet, and the local G2A catalogue is empty -- run ProcessG2AProductsSync to populate it, or pin a product id by hand.';
         }
 
         if ($override->match_method === MarketplaceProductOverride::METHOD_SEARCH) {
             return sprintf(
-                'Mapped by search text ("%s"), which G2A sync cannot resolve into a product id automatically yet -- needs a pinned product id set by hand.',
+                'Mapped by search text ("%s"), but the local G2A catalogue is empty so automatic matching could not run -- run ProcessG2AProductsSync, or pin a product id by hand.',
                 (string) $override->search_term
             );
         }
 
-        return 'The G2A product mapping for this product is missing its product id.';
+        return 'The G2A product mapping for this product is missing its product id, and the local G2A catalogue is empty so automatic matching could not run.';
     }
 
-    private function queueMatchReview(Product $product, string $reason): void
+    private function queueMatchReview(Product $product, ?array $result, string $reason, int $candidateCount): void
     {
+        $best = $result['product'] ?? null;
+
         MarketplaceMatchReview::updateOrCreate(
             ['marketplace' => self::MARKETPLACE, 'product_id' => $product->id],
             [
-                'product_name'     => $product->name,
-                'parsed_brand'     => $product->brand_slug,
-                'best_score'       => 0,
-                'candidate_count'  => 0,
-                'reason'           => $reason,
-                'status'           => MarketplaceMatchReview::STATUS_PENDING,
+                'product_name'        => $product->name,
+                'parsed_brand'        => $product->brand_slug,
+                'best_score'          => $result['score'] ?? 0,
+                'best_candidate_id'   => $best['product_id'] ?? null,
+                'best_candidate_name' => $best['name'] ?? null,
+                'runner_up_name'      => $result['runner_up']['name'] ?? null,
+                'candidate_count'     => $candidateCount,
+                'reason'              => $reason,
+                'status'              => MarketplaceMatchReview::STATUS_PENDING,
             ]
         );
     }
