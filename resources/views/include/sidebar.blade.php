@@ -52,6 +52,41 @@
                 <span class="g2g-text">Marketplace Orders</span>
             </a>
         </div>
+        <div class="g2g-menu-item {{ request()->routeIs('admin.marketplace.listings.*') ? 'is-active' : '' }}"
+            data-title="Marketplace Listings">
+            <a href="{{ route('admin.marketplace.listings.index') }}" class="g2g-menu-link">
+                <i class="bi bi-shop-window"></i>
+                <span class="g2g-text">Listings</span>
+            </a>
+        </div>
+
+        <div class="g2g-menu-label">Storefront</div>
+        {{-- What the shop spotlights. Edited by the client, not by a deploy. --}}
+        <div class="g2g-menu-item {{ request()->routeIs('admin.banners.*') ? 'is-active' : '' }}"
+            data-title="Banners">
+            <a href="{{ route('admin.banners.index') }}" class="g2g-menu-link">
+                <i class="bi bi-images"></i>
+                <span class="g2g-text">Banners</span>
+            </a>
+        </div>
+        {{-- Vault subscriptions, store credit and DV Gold -- read-only plus the
+             manual corrections the ledgers already support. --}}
+        <div class="g2g-menu-item {{ request()->routeIs('admin.subscriptions.*') ? 'is-active' : '' }}"
+            data-title="Subscriptions">
+            <a href="{{ route('admin.subscriptions.index') }}" class="g2g-menu-link">
+                <i class="bi bi-gem"></i>
+                <span class="g2g-text">Subscriptions</span>
+            </a>
+        </div>
+        {{-- Customers asking for things we do not carry. Sits with the operational
+             screens because it is a list somebody has to work through. --}}
+        <div class="g2g-menu-item {{ request()->routeIs('admin.product-requests.*') ? 'is-active' : '' }}"
+            data-title="Product Requests">
+            <a href="{{ route('admin.product-requests.index') }}" class="g2g-menu-link">
+                <i class="bi bi-inbox"></i>
+                <span class="g2g-text">Product Requests</span>
+            </a>
+        </div>
 
         <div class="g2g-menu-label">Other</div>
         <div class="g2g-menu-item {{ request()->routeIs('admin.markup.rules.*') ? 'is-active' : '' }}"
@@ -59,13 +94,6 @@
             <a href="{{ route('admin.markup.rules.index') }}" class="g2g-menu-link">
                 <i class="bi bi-percent"></i>
                 <span class="g2g-text">Markup Rules</span>
-            </a>
-        </div>
-        <div class="g2g-menu-item {{ request()->routeIs('admin.marketplace.listings.*') ? 'is-active' : '' }}"
-            data-title="Marketplace Listings">
-            <a href="{{ route('admin.marketplace.listings.index') }}" class="g2g-menu-link">
-                <i class="bi bi-shop-window"></i>
-                <span class="g2g-text">Listings</span>
             </a>
         </div>
         <div class="g2g-menu-item {{ request()->routeIs('admin.invoices.*') ? 'is-active' : '' }}"
@@ -96,38 +124,12 @@
                 <span class="g2g-text">Match Reviews</span>
             </a>
         </div>
-        {{-- What the shop spotlights. Edited by the client, not by a deploy. --}}
-        <div class="g2g-menu-item {{ request()->routeIs('admin.banners.*') ? 'is-active' : '' }}"
-            data-title="Banners">
-            <a href="{{ route('admin.banners.index') }}" class="g2g-menu-link">
-                <i class="bi bi-images"></i>
-                <span class="g2g-text">Banners</span>
-            </a>
-        </div>
-        {{-- Vault subscriptions, store credit and DV Gold -- read-only plus the
-             manual corrections the ledgers already support. --}}
-        <div class="g2g-menu-item {{ request()->routeIs('admin.subscriptions.*') ? 'is-active' : '' }}"
-            data-title="Subscriptions">
-            <a href="{{ route('admin.subscriptions.index') }}" class="g2g-menu-link">
-                <i class="bi bi-gem"></i>
-                <span class="g2g-text">Subscriptions</span>
-            </a>
-        </div>
         {{-- Three products sold together at one package price. --}}
         <div class="g2g-menu-item {{ request()->routeIs('admin.bundles.*') ? 'is-active' : '' }}"
             data-title="Bundles">
             <a href="{{ route('admin.bundles.index') }}" class="g2g-menu-link">
                 <i class="bi bi-box-seam"></i>
                 <span class="g2g-text">Bundles</span>
-            </a>
-        </div>
-        {{-- Customers asking for things we do not carry. Sits with the operational
-             screens because it is a list somebody has to work through. --}}
-        <div class="g2g-menu-item {{ request()->routeIs('admin.product-requests.*') ? 'is-active' : '' }}"
-            data-title="Product Requests">
-            <a href="{{ route('admin.product-requests.index') }}" class="g2g-menu-link">
-                <i class="bi bi-inbox"></i>
-                <span class="g2g-text">Product Requests</span>
             </a>
         </div>
         <div class="g2g-menu-item {{ request()->routeIs('admin.sync.logs.*') ? 'is-active' : '' }}"
