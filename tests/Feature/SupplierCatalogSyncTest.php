@@ -221,7 +221,7 @@ class SupplierCatalogSyncTest extends TestCase
             $this->game('Cities: Skylines Steam Key GLOBAL', 'paradox interactive', 'a'),
         ]));
 
-        $this->runSync($this->connector('codeswholesale', [
+        $this->runSync($this->connector('acme', [
             $this->game('Cities: Skylines (PC) - Steam Key - GLOBAL', 'paradox', 'b'),
         ]));
 

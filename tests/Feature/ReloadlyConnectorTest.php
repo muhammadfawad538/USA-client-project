@@ -355,4 +355,38 @@ class ReloadlyConnectorTest extends TestCase
         config(['services.reloadly.sandbox' => false, 'services.reloadly.base_url' => 'https://giftcards.reloadly.com']);
         $this->assertFalse($this->connector()->isSandbox());
     }
+
+    /**
+     * The flag and the base URL are two independent settings with nothing
+     * enforcing agreement between them. When they disagree, this must not
+     * guess in either direction -- a stale flag left over after only the
+     * base URL was changed (or vice versa) is exactly the real-world shape
+     * this guards against.
+     */
+    public function test_a_conflicting_flag_and_base_url_is_reported_as_unknown(): void
+    {
+        // Flag still says sandbox, but the base URL was switched to the live host.
+        config(['services.reloadly.sandbox' => true, 'services.reloadly.base_url' => 'https://giftcards.reloadly.com']);
+        $this->assertNull($this->connector()->isSandbox());
+
+        // Flag says live, but the base URL is still the sandbox host.
+        config(['services.reloadly.sandbox' => false, 'services.reloadly.base_url' => 'https://giftcards-sandbox.reloadly.com']);
+        $this->assertNull($this->connector()->isSandbox());
+    }
+
+    /** An unknown (conflicting) environment must never be reported as sandbox money. */
+    public function test_check_balance_does_not_label_a_conflicting_environment_as_sandbox(): void
+    {
+        config(['services.reloadly.sandbox' => true, 'services.reloadly.base_url' => 'https://giftcards.reloadly.com']);
+
+        $this->fake(['https://giftcards.reloadly.com/accounts/balance' => Http::response([
+            'balance' => 500.0, 'currencyCode' => 'usd',
+        ], 200)]);
+
+        $balances = $this->connector()->checkBalance();
+
+        $this->assertNull($this->connector()->isSandbox());
+        $this->assertCount(1, $balances);
+        $this->assertFalse($balances[0]->sandbox, 'An unknown environment must not be labelled sandbox money');
+    }
 }

@@ -5,7 +5,7 @@ namespace App\Services\Suppliers;
 /**
  * Reads a face value out of a supplier's own product name text, for a
  * supplier whose API gives no structured denomination field at all
- * (Keybin, CodesWholesale).
+ * (Keybin).
  *
  * Without a real face value, Product::keyFor() falls back to the literal
  * string 'VAR' for the denomination slot of a product's identity -- correct

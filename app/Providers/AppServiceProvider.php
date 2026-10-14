@@ -2,7 +2,6 @@
 
 namespace App\Providers;
 
-use App\Services\Suppliers\Connectors\CodesWholesaleConnector;
 use App\Services\Suppliers\Connectors\ReloadlyConnector;
 use App\Services\Suppliers\Connectors\KeybinConnector;
 use App\Services\Suppliers\Connectors\RelogradeConnector;
@@ -16,17 +15,21 @@ class AppServiceProvider extends ServiceProvider
     /**
      * Connectors available to the system.
      *
-     * The remaining suppliers from the plan — Zendit, Keybin and
-     * CodesWholesale — get added here as each is written. Registering one
-     * is the only wiring step: the registry hands out whatever is configured, and
-     * the sync and routing layers iterate that rather than naming suppliers.
+     * The remaining suppliers from the plan — Zendit and Keybin — get added
+     * here as each is written. Registering one is the only wiring step: the
+     * registry hands out whatever is configured, and the sync and routing
+     * layers iterate that rather than naming suppliers.
+     *
+     * CodesWholesale was removed at the client's request (never connected --
+     * its sandbox had no client registered and its live account was blocked
+     * at their end). Removing its entry here is the only wiring step needed
+     * to detach it; nothing else names suppliers individually.
      *
      * @var array<int, class-string<\App\Services\Suppliers\Contracts\SupplierConnector>>
      */
     private const SUPPLIER_CONNECTORS = [
         RelogradeConnector::class,
         ReloadlyConnector::class,
-        CodesWholesaleConnector::class,
         ZenditConnector::class,
         KeybinConnector::class,
     ];

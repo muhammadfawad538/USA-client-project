@@ -584,4 +584,43 @@ class KeybinConnectorTest extends TestCase
         $this->assertNull($products[0]->faceValue);
         $this->assertNull($products[0]->faceValueCurrency);
     }
+
+    // --------------------------------------------- environment vs. test products
+
+    /**
+     * Keybin has exactly one environment and no sandbox host -- that is a
+     * verified, structural fact, true regardless of whether any test product
+     * ids happen to be configured. Configuring none, some, or changing them at
+     * runtime must never change this answer.
+     */
+    public function test_it_is_never_reported_as_a_sandbox_regardless_of_test_product_configuration(): void
+    {
+        config(['services.keybin.test_product_ids' => []]);
+        $this->assertFalse($this->connector()->isSandbox());
+
+        config(['services.keybin.test_product_ids' => ['11000000300', '10000048369']]);
+        $this->assertFalse($this->connector()->isSandbox(), 'Configuring test products must not make this read as a sandbox');
+    }
+
+    /** testProductIds() is its own, separate figure -- not folded into isSandbox(). */
+    public function test_test_product_ids_are_read_independently_of_sandbox_status(): void
+    {
+        config(['services.keybin.test_product_ids' => ['11000000300', ' 10000048369 ', '']]);
+
+        $this->assertSame(['11000000300', '10000048369'], array_values($this->connector()->testProductIds()));
+        $this->assertFalse($this->connector()->isSandbox());
+    }
+
+    /** A real wallet balance is never sandbox money, since there is no sandbox account to draw it from. */
+    public function test_check_balance_never_reports_a_sandbox_balance(): void
+    {
+        Http::fake([
+            self::API.'/v1/account/balance' => Http::response(['balance' => 50.0, 'currency' => 'EUR']),
+        ]);
+
+        $balances = $this->connector()->checkBalance();
+
+        $this->assertCount(1, $balances);
+        $this->assertFalse($balances[0]->sandbox);
+    }
 }

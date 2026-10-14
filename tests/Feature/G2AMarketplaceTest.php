@@ -221,7 +221,14 @@ class G2AMarketplaceTest extends TestCase
      */
     public function test_creating_an_offer_is_refused_while_the_guard_is_closed(): void
     {
-        config(['services.live_guard.g2a_store_writes' => false]);
+        // The sandbox host is now auto-trusted regardless of the switch (see
+        // LiveApiGuard::assertG2AStoreWritesAllowed()), so this test -- about
+        // the switch itself -- must point at a non-sandbox host to still
+        // exercise that path.
+        config([
+            'services.live_guard.g2a_store_writes' => false,
+            'services.g2a.base_url'                => 'https://api.g2a.com',
+        ]);
         Http::fake();
 
         $this->expectException(\RuntimeException::class);
@@ -232,13 +239,17 @@ class G2AMarketplaceTest extends TestCase
 
     public function test_the_g2g_switch_does_not_open_g2a(): void
     {
+        // Pointed at the live host, not the auto-trusted sandbox -- this test
+        // is specifically about one switch not substituting for the other.
         config([
             'services.live_guard.g2a_store_writes' => false,
             'services.live_guard.g2g_store_writes' => true,
+            'services.g2a.base_url'                => 'https://api.g2a.com',
         ]);
         Http::fake();
 
         $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches('/G2A charges per offer created/');
 
         (new G2AMarketplace())->createOffer(['product_id' => '1', 'price' => 1.00]);
     }

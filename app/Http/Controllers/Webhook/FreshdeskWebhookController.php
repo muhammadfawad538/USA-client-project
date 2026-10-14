@@ -82,8 +82,8 @@ class FreshdeskWebhookController extends Controller
     /**
      * Freshdesk's automation webhook has no built-in request signing, so this is a
      * static shared secret sent as a custom header from the automation rule itself
-     * (see the setup instructions). Refused outright when unconfigured, the same
-     * way the CodesWholesale postback refuses rather than trusting an open endpoint.
+     * (see the setup instructions). Refused outright when unconfigured, rather than
+     * trusting an open endpoint.
      */
     private function secretIsValid(Request $request): bool
     {

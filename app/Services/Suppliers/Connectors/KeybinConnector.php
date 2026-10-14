@@ -576,16 +576,33 @@ class KeybinConnector extends AbstractSupplierConnector
     }
 
     /**
-     * Keybin has no separate sandbox host. It supplies specific test product ids
-     * whose orders settle with a "test" status and never draw on the wallet, so
-     * "are we in test mode" is really "is this one of those products".
+     * Keybin has no separate sandbox host -- there is exactly one environment,
+     * and every order placed through it is real, with one narrow exception: a
+     * small, named set of test product ids (testProductIds() below) that settle
+     * with a "test" status and never draw on the wallet.
+     *
+     * This answers a different question from that list: "is the environment
+     * itself a sandbox," which for Keybin is always false -- a verified,
+     * structural fact about the connector, not a guess. It must not be derived
+     * from whether any test product ids happen to be configured; that previously
+     * made this always report "sandbox" regardless of whether a real order was
+     * about to be placed, which is the one thing this label exists to warn about.
+     * See testProductIds()'s own docblock for the order-level safety mechanism.
      */
     public function isSandbox(): bool
     {
-        return ! empty($this->testProductIds());
+        return false;
     }
 
-    /** @return array<int, string> */
+    /**
+     * Specific product ids whose orders settle with a "test" status and never
+     * draw on the wallet -- the order-level safety mechanism Keybin actually
+     * offers, distinct from (and not a substitute for) an environment-level
+     * sandbox. Surfaced on the Integrations screen as its own figure, never
+     * folded into the live/sandbox badge.
+     *
+     * @return array<int, string>
+     */
     public function testProductIds(): array
     {
         return array_filter(array_map('trim', (array) $this->config('test_product_ids', [])));

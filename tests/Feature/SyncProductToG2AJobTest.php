@@ -398,7 +398,14 @@ class SyncProductToG2AJobTest extends TestCase
 
     public function test_live_writes_disabled_blocks_the_push_without_marking_the_listing_failed(): void
     {
-        config(['services.live_guard.g2a_store_writes' => false]);
+        // The sandbox host is now auto-trusted regardless of the switch (see
+        // LiveApiGuard::assertG2AStoreWritesAllowed()), so this safety test --
+        // which is specifically about the switch being off -- must point at a
+        // non-sandbox host to still exercise that path.
+        config([
+            'services.live_guard.g2a_store_writes' => false,
+            'services.g2a.base_url'                => 'https://api.g2a.com',
+        ]);
 
         $product = $this->product();
         $listing = $this->enableG2A($product);

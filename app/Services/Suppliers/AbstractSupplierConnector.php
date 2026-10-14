@@ -219,9 +219,9 @@ abstract class AbstractSupplierConnector implements SupplierConnector
      * be told where to restart. One that cannot simply begins again, so slicing it
      * produces an endless loop over the opening pages rather than a finished import.
      *
-     * Relograde, Reloadly and CodesWholesale all ignore `start_page`. It never showed
-     * because their catalogues are small enough to finish inside one slice; the
-     * moment a rate ceiling made them slower than that, they looped.
+     * Relograde and Reloadly both ignore `start_page`. It never showed because
+     * their catalogues are small enough to finish inside one slice; the moment
+     * a rate ceiling made them slower than that, they looped.
      */
     public function supportsResume(): bool
     {

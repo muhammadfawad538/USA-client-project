@@ -115,36 +115,6 @@ final class CredentialRegistry
                 ],
             ],
 
-            'codeswholesale' => [
-                'title' => 'CodesWholesale',
-                'blurb' => 'Game keys. The postback secret authenticates the risk-score notifications they send back.',
-                'fields' => [
-                    'codeswholesale_base_url' => [
-                        'label'       => 'API base URL',
-                        'help'        => 'Sandbox and production are separate hosts.',
-                        'rule'        => 'nullable|url|max:255',
-                        'placeholder' => 'https://sandbox.codeswholesale.com',
-                    ],
-                    'codeswholesale_client_id' => [
-                        'label' => 'Client ID',
-                        'help'  => 'Identifies the application.',
-                        'rule'  => 'nullable|string|max:255',
-                    ],
-                    'codeswholesale_client_secret' => [
-                        'label'  => 'Client secret',
-                        'help'   => 'Exchanged with the ID above for an access token.',
-                        'secret' => true,
-                        'rule'   => 'nullable|string|max:500',
-                    ],
-                    'codeswholesale_postback_secret' => [
-                        'label'  => 'Postback secret',
-                        'help'   => 'Verifies inbound notifications really came from CodesWholesale.',
-                        'secret' => true,
-                        'rule'   => 'nullable|string|max:500',
-                    ],
-                ],
-            ],
-
             'g2g_core' => [
                 'title' => 'G2G marketplace',
                 'blurb' => 'Where products are listed and orders arrive from. The secret key signs every call.',

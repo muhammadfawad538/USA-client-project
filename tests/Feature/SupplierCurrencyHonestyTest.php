@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use App\Models\Settings;
 use App\Services\Invoicing\TaxFxService;
-use App\Services\Suppliers\Connectors\CodesWholesaleConnector;
 use App\Services\Suppliers\Connectors\RelogradeConnector;
 use App\Services\Suppliers\Data\SupplierOrderResult;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -77,28 +76,6 @@ class SupplierCurrencyHonestyTest extends TestCase
         $this->expectExceptionMessageMatches('/live supplier orders are disabled/');
 
         (new RelogradeConnector())->placeOrder('slug', 1, 'GUARD-FIRST-1');
-    }
-
-    // -------------------------------------------------- what the supplier charged
-
-    /** A supplier that does not say what it charged in leaves it unknown. */
-    public function test_codeswholesale_does_not_invent_the_charged_currency(): void
-    {
-        config([
-            'services.live_guard.supplier_orders' => true,
-            'services.codeswholesale.client_id'     => 'id',
-            'services.codeswholesale.client_secret' => 'secret',
-        ]);
-
-        Http::fake([
-            '*/oauth/token' => Http::response(['access_token' => 'token'], 200),
-            '*/v2/orders'   => Http::response(['orderId' => 'CW-1', 'totalPrice' => 17.90], 200),
-        ]);
-
-        $result = (new CodesWholesaleConnector())->placeOrder('cw-1', 1, 'CW-NO-CCY');
-
-        $this->assertTrue($result->successful());
-        $this->assertNull($result->chargedCurrency, 'An unstated charge currency must read as unknown');
     }
 
     // ------------------------------------------------------------- invoices

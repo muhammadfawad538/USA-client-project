@@ -393,17 +393,6 @@ return [
         ],
     ],
 
-    // Code-based items only: no DLC, add-ons, subscriptions or manual top-ups.
-    // The postback secret authenticates inbound risk-score notifications.
-    'codeswholesale' => [
-        'client_id'        => env('CODESWHOLESALE_CLIENT_ID'),
-        'client_secret'    => env('CODESWHOLESALE_CLIENT_SECRET'),
-        'base_url'         => env('CODESWHOLESALE_BASE_URL', 'https://sandbox.codeswholesale.com'),
-        'postback_secret'  => env('CODESWHOLESALE_POSTBACK_SECRET'),
-        'excluded_types'   => ['dlc', 'addon', 'subscription', 'manual_topup'],
-    ],
-
-
     /*
     |--------------------------------------------------------------------------
     | Phase 2b marketplace

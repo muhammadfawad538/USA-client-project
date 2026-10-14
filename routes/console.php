@@ -186,12 +186,8 @@ Schedule::command('g2a:sync-products')
     ->runInBackground();
 
 /*
-| Still to add:
-|
-|   Schedule::command('suppliers:sync --supplier=codeswholesale')->cron('20 *\/6 * * *');
-|
-| CodesWholesale is left out until it connects: its sandbox has no client
-| registered and its live account is currently blocked at their end.
+| CodesWholesale was removed from scope at the client's request (never
+| connected -- see AppServiceProvider's own note on the removal).
 |
 | Brolexy was removed from scope at the client's request on 6 Aug.
 */

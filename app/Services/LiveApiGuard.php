@@ -54,16 +54,34 @@ class LiveApiGuard
     }
 
     /**
+     * The one host G2A writes are allowed against without the explicit
+     * switch. Matched on the parsed scheme and hostname only -- never a
+     * substring of the configured URL -- so a lookalike such as
+     * "sandboxapi.g2a.com.evil.com" or "evil-sandboxapi.g2a.com", or the
+     * same correct hostname reached over plain http://, can never pass as
+     * the trusted sandbox.
+     */
+    private const G2A_TRUSTED_SANDBOX_SCHEME = 'https';
+
+    private const G2A_TRUSTED_SANDBOX_HOST = 'sandboxapi.g2a.com';
+
+    /**
      * Throw unless writes to the live G2A storefront are switched on.
      *
      * Separate from the G2G switch on purpose. The two marketplaces are independent,
      * and G2A charges for every offer created, so enabling one must never imply the
      * other. The same credentials work against G2A's sandbox and live hosts, which
      * makes this the second line of defence behind the base URL.
+     *
+     * The base URL is in fact the FIRST line of defence: a write against the
+     * exact sandbox host over https is allowed through even with the switch
+     * off, since nothing real can happen there. Every other host or scheme
+     * -- including the live host, plain http, and anything merely named
+     * like a sandbox -- still requires the explicit switch.
      */
     public static function assertG2AStoreWritesAllowed(string $operation): void
     {
-        if (self::g2aWritesEnabled()) {
+        if (self::g2aWritesEnabled() || self::g2aBaseUrlIsTrustedSandbox()) {
             return;
         }
 
@@ -73,6 +91,27 @@ class LiveApiGuard
             $operation,
             config('app.env')
         ));
+    }
+
+    /**
+     * Whether services.g2a.base_url resolves to exactly https://sandboxapi.g2a.com,
+     * by parsed scheme and hostname -- mirrors G2AMarketplace::baseUrl()'s
+     * own default-to-sandbox fallback for an unset/blank value, so this
+     * stays in sync with what a real G2A call would actually hit. A
+     * malformed URL parses to a null scheme/host, which never matches, so
+     * it is rejected the same as any other untrusted value rather than
+     * risking a permissive fallback.
+     */
+    private static function g2aBaseUrlIsTrustedSandbox(): bool
+    {
+        $url = trim((string) config('services.g2a.base_url'));
+        $url = $url === '' ? 'https://sandboxapi.g2a.com' : $url;
+
+        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $host = parse_url($url, PHP_URL_HOST);
+
+        return strtolower((string) $scheme) === self::G2A_TRUSTED_SANDBOX_SCHEME
+            && strtolower((string) $host) === self::G2A_TRUSTED_SANDBOX_HOST;
     }
 
     /**

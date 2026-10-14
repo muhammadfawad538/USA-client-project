@@ -163,7 +163,7 @@ class CredentialRotationTest extends TestCase
     {
         $response = $this->actingAs($this->admin())->get(route('admin.settings.index'))->assertOk();
 
-        foreach (['Relograde', 'Zendit', 'Reloadly', 'Keybin', 'CodesWholesale', 'G2G marketplace', 'G2A marketplace'] as $title) {
+        foreach (['Relograde', 'Zendit', 'Reloadly', 'Keybin', 'G2G marketplace', 'G2A marketplace'] as $title) {
             $response->assertSee($title);
         }
     }

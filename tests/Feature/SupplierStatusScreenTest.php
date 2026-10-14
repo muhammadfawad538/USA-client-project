@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\SupplierBalanceRecord;
 use App\Models\SupplierProductOffer;
 use App\Models\Product;
 use App\Models\User;
@@ -81,6 +82,33 @@ class SupplierStatusScreenTest extends TestCase
         $this->app->instance(SupplierRegistry::class, new SupplierRegistry($connectors));
     }
 
+    /**
+     * A connector with no isSandbox() method at all -- Relograde's exact
+     * shape: no distinct environment to report on its own.
+     */
+    private function connectorWithoutSandboxMethod(string $key): SupplierConnector
+    {
+        return new class($key) implements SupplierConnector
+        {
+            public function __construct(private string $k)
+            {
+            }
+
+            public function key(): string { return $this->k; }
+            public function displayName(): string { return ucfirst($this->k); }
+            public function isConfigured(): bool { return true; }
+            public function getCatalog(array $f = []): iterable { return []; }
+            public function getProductById(string $s): ?\App\Services\Suppliers\Data\SupplierProductData { return null; }
+            public function getInvoices(CarbonInterface $a, CarbonInterface $b): array { return []; }
+            public function placeOrder(string $s, int $q, string $k, array $c = []): SupplierOrderResult
+            {
+                return SupplierOrderResult::failed('not used');
+            }
+
+            public function checkBalance(): array { return []; }
+        };
+    }
+
     // --------------------------------------------------------- listing
 
     public function test_the_screen_lists_every_registered_supplier(): void
@@ -115,7 +143,7 @@ class SupplierStatusScreenTest extends TestCase
      */
     public function test_a_live_supplier_is_flagged_prominently(): void
     {
-        $this->useRegistry([$this->connector('codeswholesale', sandbox: false)]);
+        $this->useRegistry([$this->connector('acme', sandbox: false)]);
 
         $this->actingAs($this->admin())
             ->get($this->url())
@@ -162,6 +190,168 @@ class SupplierStatusScreenTest extends TestCase
         // 3 products, 1 routable, 1 paused.
         $this->assertStringContainsString('Products', $body);
         $this->assertStringContainsString('Paused', $body);
+    }
+
+    /**
+     * The whole-catalogue totals that explain why summing every supplier card's
+     * own "Products" figure never equals the dashboard's Catalogue Products count:
+     * a product carried by two suppliers is double-counted across their cards,
+     * and a product carried by none never appears on any card at all.
+     */
+    public function test_the_whole_catalogue_totals_are_not_a_sum_of_the_supplier_cards(): void
+    {
+        $this->useRegistry([$this->connector('alpha'), $this->connector('beta')]);
+
+        $shared   = Product::create(['unified_key' => 'shared', 'name' => 'Shared']);
+        $unsold   = Product::create(['unified_key' => 'unsold', 'name' => 'Unsold']);
+        $base     = ['currency' => 'USD', 'cost_price' => 1];
+
+        // Carried by both suppliers -- each card counts it once, so a naive sum
+        // of the cards would count this single product twice.
+        SupplierProductOffer::create($base + ['product_id' => $shared->id, 'supplier_key' => 'alpha', 'supplier_sku' => 'a']);
+        SupplierProductOffer::create($base + ['product_id' => $shared->id, 'supplier_key' => 'beta', 'supplier_sku' => 'b']);
+
+        // $unsold has no offer from any supplier -- it never appears on any card.
+
+        $response = $this->actingAs($this->admin())->get($this->url())->assertOk();
+
+        // One product with an offer (shared, carried by two suppliers but
+        // counted once here), one without (unsold) -- not two and zero, which
+        // a naive sum of the per-supplier cards would suggest.
+        $response->assertViewHas('productsWithAnyOffer', 1);
+        $response->assertViewHas('productsWithoutAnyOffer', 1);
+
+        $body = $response->getContent();
+        $this->assertStringContainsString(
+            'Catalogue products with at least one supplier offer, counted once',
+            $body
+        );
+        $this->assertStringContainsString(
+            'Catalogue products with no supplier offer at all',
+            $body
+        );
+    }
+
+    // --------------------------------- environment status for a connector
+    // --------------------------------- with no isSandbox() of its own
+
+    /** No stored balance reading at all: genuinely nothing to report. */
+    public function test_a_connector_without_isSandbox_and_no_balance_history_shows_configured(): void
+    {
+        $this->useRegistry([$this->connectorWithoutSandboxMethod('relograde')]);
+
+        $this->actingAs($this->admin())
+            ->get($this->url())
+            ->assertOk()
+            ->assertDontSee('Sandbox')
+            ->assertDontSee('LIVE')
+            ->assertSee('Configured');
+    }
+
+    /** A fresh, single-currency reading confirming the sandbox account is trusted. */
+    public function test_a_connector_without_isSandbox_but_a_fresh_sandbox_balance_shows_sandbox(): void
+    {
+        $this->useRegistry([$this->connectorWithoutSandboxMethod('relograde')]);
+
+        SupplierBalanceRecord::create([
+            'supplier_key' => 'relograde', 'currency' => 'EUR', 'amount' => 10,
+            'is_sandbox' => true, 'checked_at' => now(),
+        ]);
+
+        $this->actingAs($this->admin())
+            ->get($this->url())
+            ->assertOk()
+            ->assertSee('Sandbox');
+    }
+
+    /** A fresh reading confirming the live account is flagged with the real-money warning. */
+    public function test_a_connector_without_isSandbox_but_a_fresh_live_balance_shows_live(): void
+    {
+        $this->useRegistry([$this->connectorWithoutSandboxMethod('relograde')]);
+
+        SupplierBalanceRecord::create([
+            'supplier_key' => 'relograde', 'currency' => 'EUR', 'amount' => 10,
+            'is_sandbox' => false, 'checked_at' => now(),
+        ]);
+
+        $this->actingAs($this->admin())
+            ->get($this->url())
+            ->assertOk()
+            ->assertSee('LIVE')
+            ->assertSee('Any order placed here is real');
+    }
+
+    /** Two currencies disagreeing on environment is not evidence of either -- reported as unknown. */
+    public function test_a_connector_without_isSandbox_and_conflicting_balances_shows_configured(): void
+    {
+        $this->useRegistry([$this->connectorWithoutSandboxMethod('relograde')]);
+
+        SupplierBalanceRecord::create([
+            'supplier_key' => 'relograde', 'currency' => 'EUR', 'amount' => 10,
+            'is_sandbox' => true, 'checked_at' => now(),
+        ]);
+        SupplierBalanceRecord::create([
+            'supplier_key' => 'relograde', 'currency' => 'USD', 'amount' => 10,
+            'is_sandbox' => false, 'checked_at' => now(),
+        ]);
+
+        $this->actingAs($this->admin())
+            ->get($this->url())
+            ->assertOk()
+            ->assertDontSee('Sandbox')
+            ->assertDontSee('LIVE')
+            ->assertSee('Configured');
+    }
+
+    /** A reading old enough to distrust is not evidence of anything -- same as having none. */
+    public function test_a_connector_without_isSandbox_and_a_stale_balance_shows_configured(): void
+    {
+        $this->useRegistry([$this->connectorWithoutSandboxMethod('relograde')]);
+
+        SupplierBalanceRecord::create([
+            'supplier_key' => 'relograde', 'currency' => 'EUR', 'amount' => 10,
+            'is_sandbox' => true, 'checked_at' => now()->subHours(12),
+        ]);
+
+        $this->actingAs($this->admin())
+            ->get($this->url())
+            ->assertOk()
+            ->assertDontSee('Sandbox')
+            ->assertSee('Configured');
+    }
+
+    /** Keybin's own, separate safety figure must never read as an environment claim. */
+    public function test_test_product_count_is_shown_separately_from_the_environment_badge(): void
+    {
+        $connector = new class('keybin') implements SupplierConnector
+        {
+            public function __construct(private string $k)
+            {
+            }
+
+            public function key(): string { return $this->k; }
+            public function displayName(): string { return ucfirst($this->k); }
+            public function isConfigured(): bool { return true; }
+            public function isSandbox(): bool { return false; }
+            public function testProductIds(): array { return ['11000000300', '10000048369']; }
+            public function getCatalog(array $f = []): iterable { return []; }
+            public function getProductById(string $s): ?\App\Services\Suppliers\Data\SupplierProductData { return null; }
+            public function getInvoices(CarbonInterface $a, CarbonInterface $b): array { return []; }
+            public function placeOrder(string $s, int $q, string $k, array $c = []): SupplierOrderResult
+            {
+                return SupplierOrderResult::failed('not used');
+            }
+
+            public function checkBalance(): array { return []; }
+        };
+
+        $this->useRegistry([$connector]);
+
+        $response = $this->actingAs($this->admin())->get($this->url())->assertOk();
+        $response->assertSee('LIVE');
+
+        $body = preg_replace('/\s+/', ' ', $response->getContent());
+        $this->assertStringContainsString('2 known-safe test products configured', $body);
     }
 
     /** The page must render even when a supplier's API is unreachable. */

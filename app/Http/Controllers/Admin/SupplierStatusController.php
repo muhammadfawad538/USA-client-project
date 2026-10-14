@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Product;
+use App\Models\SupplierBalanceRecord;
 use App\Models\SupplierProductOffer;
 use App\Models\SyncLog;
 use App\Services\Suppliers\Contracts\SupplierConnector;
@@ -39,6 +41,18 @@ class SupplierStatusController extends Controller
             'suppliers'    => $suppliers,
             'ordersLocked' => ! (bool) config('services.live_guard.supplier_orders', false),
             'writesLocked' => ! (bool) config('services.live_guard.g2g_store_writes', false),
+            /*
+             * The catalogue-wide figures that actually explain why summing the
+             * per-supplier "Products" cards below never equals the Catalogue
+             * Products figure on the dashboard: a product carried by more than
+             * one supplier is counted once per card (inflating a naive sum),
+             * while a product with no supplier offer at all never appears on
+             * any card (deflating it) -- the two effects pull in opposite
+             * directions and do not cancel out, so neither total should be
+             * "corrected" to match the other; they measure different things.
+             */
+            'productsWithAnyOffer'    => Product::whereHas('supplierOffers')->count(),
+            'productsWithoutAnyOffer' => Product::whereDoesntHave('supplierOffers')->count(),
         ]);
     }
 
@@ -64,10 +78,15 @@ class SupplierStatusController extends Controller
             'key'          => $key,
             'name'         => $connector->displayName(),
             'configured'   => $connector->isConfigured(),
-            // Not every connector distinguishes environments; those that do expose
-            // isSandbox(), and knowing which one you are pointed at matters most
-            // for the suppliers whose credentials work against both.
-            'sandbox'      => method_exists($connector, 'isSandbox') ? $connector->isSandbox() : null,
+            'sandbox'      => $this->resolveSandboxState($connector),
+            // A connector-level signal for "will a real order through this
+            // supplier land on a known, wallet-safe SKU" -- entirely separate
+            // from the environment badge above. Never folded into "sandbox",
+            // since a connector can have no sandbox at all and still offer
+            // this (Keybin's exact shape).
+            'testProductCount' => method_exists($connector, 'testProductIds')
+                ? count($connector->testProductIds())
+                : null,
             /*
              * Offers and products are different numbers, and this screen showed the
              * first under the second's name. The client spotted it: 14k here against
@@ -83,6 +102,39 @@ class SupplierStatusController extends Controller
             'last_status'  => $lastSync?->status,
             'last_message' => $lastSync?->message,
         ];
+    }
+
+    /**
+     * Whether this connector is pointed at a sandbox, a live environment, or
+     * neither can be reliably said -- true/false/null, rendered on screen as
+     * Sandbox/LIVE/"Configured".
+     *
+     * Most connectors expose isSandbox() themselves, derived from something
+     * that actually distinguishes the environment (a key prefix, a base URL).
+     * A connector with no such distinction to make (Relograde: one documented
+     * host, no separate sandbox) has nothing to report here on its own -- but
+     * its own wallet API states which account state a balance came from, and
+     * that is already captured, without any extra network call, by the hourly
+     * suppliers:check-balances job into supplier_balances. Reusing that here
+     * is "verified account environment," not a guess: only trusted when every
+     * currency on record agrees and the reading is still fresh, since a stale
+     * or conflicting one is not evidence of anything.
+     */
+    private function resolveSandboxState(SupplierConnector $connector): ?bool
+    {
+        if (method_exists($connector, 'isSandbox')) {
+            return $connector->isSandbox();
+        }
+
+        $records = SupplierBalanceRecord::forSupplier($connector->key())->get();
+
+        if ($records->isEmpty() || $records->contains(fn (SupplierBalanceRecord $r) => $r->isStale())) {
+            return null;
+        }
+
+        $states = $records->pluck('is_sandbox')->unique();
+
+        return $states->count() === 1 ? $states->first() : null;
     }
 
     /**

@@ -243,9 +243,13 @@ class AdminAlertService
     }
 
     /**
-     * A supplier flagged a risk change — the CodesWholesale postback in the plan.
+     * A supplier flagged a risk change on a SKU via a risk-postback-style webhook.
      * The affected SKU is paused automatically; this is the notification that it
      * needs reviewing before it goes back on sale.
+     *
+     * Currently unused -- its only caller (CodesWholesale's risk postback) was
+     * removed at the client's request. Left in place as generic infrastructure
+     * for any future supplier with a similar risk-notification webhook.
      */
     public function supplierRiskNotification(string $supplierKey, string $sku, string $detail, array $context = []): AdminAlert
     {

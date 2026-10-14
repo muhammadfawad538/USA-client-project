@@ -192,11 +192,11 @@ class SupplierInvoicePullTest extends TestCase
      */
     public function test_a_failed_read_is_reported_as_failed_not_as_zero_invoices(): void
     {
-        $results = $this->puller([$this->connector('codeswholesale', [], readFailed: true)])
+        $results = $this->puller([$this->connector('acme', [], readFailed: true)])
             ->pullAll(now()->subWeek(), now());
 
-        $this->assertTrue($results['codeswholesale']['failed']);
-        $this->assertStringContainsString('not the same as having no invoices', $results['codeswholesale']['message']);
+        $this->assertTrue($results['acme']['failed']);
+        $this->assertStringContainsString('not the same as having no invoices', $results['acme']['message']);
     }
 
     /** A supplier that genuinely has none is a success, not a failure. */
@@ -216,11 +216,11 @@ class SupplierInvoicePullTest extends TestCase
     public function test_one_supplier_failing_does_not_stop_the_others(): void
     {
         $results = $this->puller([
-            $this->connector('codeswholesale', [], readFailed: true),
+            $this->connector('acme', [], readFailed: true),
             $this->connector('relograde', [$this->invoice()]),
         ])->pullAll(now()->subWeek(), now());
 
-        $this->assertTrue($results['codeswholesale']['failed']);
+        $this->assertTrue($results['acme']['failed']);
         $this->assertSame(1, $results['relograde']['recorded']);
     }
 

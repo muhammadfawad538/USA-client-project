@@ -29,6 +29,52 @@
             </div>
         </div>
 
+        {{-- The figures that explain the one question this page gets asked most:
+             "why doesn't adding up the Products cards below match the catalogue
+             total on the dashboard?" It never will, by design -- a product sold
+             by two suppliers has two cards counting it, and a product sold by
+             none has no card counting it at all. These two numbers are each a
+             single, unambiguous query against the whole catalogue, not a sum of
+             the per-supplier cards. --}}
+        <div class="row g-3 mb-4">
+            <div class="col-12 col-md-6">
+                <div class="card premium-neo-card shadow-none h-100">
+                    <div class="card-body p-3 d-flex align-items-center gap-3">
+                        <div class="d-flex align-items-center justify-content-center rounded-3 text-white"
+                            style="width:38px;height:38px;background:#10b981;font-size:1rem;flex-shrink:0;">
+                            <i class="bi bi-check2-circle"></i>
+                        </div>
+                        <div>
+                            <div class="fw-bold" style="font-size:1.2rem;color:#0f172a;line-height:1;">
+                                {{ number_format($productsWithAnyOffer) }}</div>
+                            <div class="text-muted" style="font-size:0.75rem;">
+                                Catalogue products with at least one supplier offer, counted once
+                                each regardless of how many suppliers carry them
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-12 col-md-6">
+                <div class="card premium-neo-card shadow-none h-100">
+                    <div class="card-body p-3 d-flex align-items-center gap-3">
+                        <div class="d-flex align-items-center justify-content-center rounded-3 text-white"
+                            style="width:38px;height:38px;background:#f59e0b;font-size:1rem;flex-shrink:0;">
+                            <i class="bi bi-dash-circle"></i>
+                        </div>
+                        <div>
+                            <div class="fw-bold" style="font-size:1.2rem;color:#0f172a;line-height:1;">
+                                {{ number_format($productsWithoutAnyOffer) }}</div>
+                            <div class="text-muted" style="font-size:0.75rem;">
+                                Catalogue products with no supplier offer at all -- these never
+                                appear on any card below
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <div class="row g-4">
             @foreach ($suppliers as $s)
                 @php
@@ -66,11 +112,28 @@
                                 </div>
                             @endif
 
-                            <div class="row g-2 mb-3">
+                            {{-- Entirely separate from the environment badge above: a connector can
+                                 have no sandbox at all and still offer specific, known-safe product
+                                 ids to order against (Keybin's exact shape). Showing this next to
+                                 "LIVE" rather than inside it is the point -- one is the environment,
+                                 the other is a narrow, per-order safety net within it. --}}
+                            @if (! empty($s['testProductCount']))
+                                <div class="mb-3" style="font-size: 0.72rem; color: #64748b;">
+                                    <i class="bi bi-shield-check me-1"></i>
+                                    {{ $s['testProductCount'] }} known-safe test product{{ $s['testProductCount'] === 1 ? '' : 's' }}
+                                    configured (orders against these never draw on the wallet)
+                                </div>
+                            @endif
+
+                            <div class="row g-2 mb-1">
                                 {{-- Offers, then products. One product can carry several offers when more
                                      than one merchant lists it, so the two never match and the
-                                     screen says which is which. --}}
-                                @foreach ([['Offers', $s['offers'], '#6366f1'], ['Products', $s['products'], '#8b5cf6'], ['In stock', $s['in_stock'], '#10b981'], ['Paused', $s['paused'], '#ef4444']] as [$label, $value, $colour])
+                                     screen says which is which. "Products" here is scoped to THIS
+                                     supplier only -- a product carried by several suppliers has a
+                                     card like this one for each of them, so adding this figure up
+                                     across every card on the page overcounts the catalogue; see the
+                                     two whole-catalogue totals above instead. --}}
+                                @foreach ([['Offers', $s['offers'], '#6366f1'], ['Products (this supplier)', $s['products'], '#8b5cf6'], ['In stock', $s['in_stock'], '#10b981'], ['Paused', $s['paused'], '#ef4444']] as [$label, $value, $colour])
                                     <div class="col-4">
                                         <div class="px-2 py-2 text-center"
                                             style="background: {{ $colour }}0d; border-radius: 8px;">
@@ -117,6 +180,10 @@
 
         <div class="text-muted mt-4" style="font-size: 0.78rem;">
             Test Connection reads the supplier's account balance. It changes nothing and cannot place an order.
+        </div>
+        <div class="text-muted mt-1" style="font-size: 0.78rem;">
+            Each supplier card's own "Products" figure is scoped to that supplier alone, so adding them up across
+            cards does not equal the dashboard's Catalogue Products total -- use the two totals above instead.
         </div>
     </div>
 @endsection

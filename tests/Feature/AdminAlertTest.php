@@ -124,7 +124,7 @@ class AdminAlertTest extends TestCase
         $this->assertSame(AdminAlert::SEVERITY_CRITICAL, $this->alerts->orderFailed('G2G-1', 'all declined')->severity);
         $this->assertSame(AdminAlert::SEVERITY_CRITICAL, $this->alerts->orderNeedsReconciliation('G2G-2', 'relograde', 'timeout')->severity);
         $this->assertSame(AdminAlert::SEVERITY_CRITICAL, $this->alerts->walletLow('relograde', 1.0, 'EUR', 50.0)->severity);
-        $this->assertSame(AdminAlert::SEVERITY_CRITICAL, $this->alerts->supplierRiskNotification('codeswholesale', 'SKU-1', 'risk up')->severity);
+        $this->assertSame(AdminAlert::SEVERITY_CRITICAL, $this->alerts->supplierRiskNotification('acme', 'SKU-1', 'risk up')->severity);
 
         $this->assertSame(AdminAlert::SEVERITY_WARNING, $this->alerts->outOfStockEverywhere(1, 'X')->severity);
         $this->assertSame(AdminAlert::SEVERITY_WARNING, $this->alerts->supplierOutage('zendit', 'unreachable')->severity);
