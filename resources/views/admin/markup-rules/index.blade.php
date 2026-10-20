@@ -14,6 +14,29 @@
     </div>
     <div class="container-fluid px-5 py-3">
 
+        {{-- store()/rescope()'s own validation (including the new range-overlap
+             check) redirects back with session errors; nothing on this page
+             rendered them before, so a rejected submission looked like
+             nothing happened at all. --}}
+        @if ($errors->any())
+            <div class="alert d-flex align-items-start gap-3 mb-4"
+                style="background: rgba(239,68,68,0.06); border: 1px solid rgba(239,68,68,0.2); border-radius: 12px;">
+                <i class="bi bi-exclamation-octagon-fill" style="color:#ef4444;font-size:1.1rem;"></i>
+                <div style="font-size: 0.85rem; line-height: 1.55;">
+                    @foreach ($errors->all() as $error)
+                        <div>{{ $error }}</div>
+                    @endforeach
+                </div>
+            </div>
+        @endif
+
+        @if (session('success'))
+            <div class="alert mb-4"
+                style="background: rgba(16,185,129,0.06); border: 1px solid rgba(16,185,129,0.2); border-radius: 12px; font-size: 0.85rem;">
+                <i class="bi bi-check-circle me-1" style="color:#10b981;"></i> {{ session('success') }}
+            </div>
+        @endif
+
         {{-- What the current rules actually produce, on real catalog products.
              Editing a markup without seeing its effect is how a storefront ends up
              listing at a loss. --}}
@@ -31,8 +54,11 @@
                             </div>
                         </div>
                         <div class="d-flex gap-3 flex-wrap" style="font-size: 0.75rem;">
-                            <span class="text-muted">Commission
+                            <span class="text-muted">G2G Commission
                                 <strong class="text-dark">{{ number_format($pricingSettings['commission'], 2) }}%</strong>
+                            </span>
+                            <span class="text-muted">G2A Commission
+                                <strong class="text-dark">{{ number_format($pricingSettings['commission_g2a'], 2) }}%</strong>
                             </span>
                             <span class="text-muted">Profit floor
                                 <strong
@@ -48,12 +74,23 @@
                         </div>
                     </div>
 
-                    @if ($pricingSettings['commission'] <= 0)
+                    @if ($pricingSettings['commission'] <= 0 || $pricingSettings['commission_g2a'] <= 0)
                         <div class="mx-4 mb-3 px-3 py-2"
                             style="background: rgba(245,158,11,0.07); border: 1px solid rgba(245,158,11,0.2); border-radius: 10px; font-size: 0.78rem;">
                             <i class="bi bi-exclamation-triangle me-1" style="color:#f59e0b;"></i>
-                            Marketplace commission is set to 0%, so "net profit" below is the same as gross. Set your
-                            real G2G commission rate for these figures to reflect what actually reaches you.
+                            @if ($pricingSettings['commission'] <= 0 && $pricingSettings['commission_g2a'] <= 0)
+                                Both marketplace commissions are set to 0%, so "net profit" below is the same as gross.
+                                Set your real G2G and G2A commission rates for these figures to reflect what actually
+                                reaches you.
+                            @elseif ($pricingSettings['commission'] <= 0)
+                                G2G commission is set to 0%, so "net profit" for G2G products below is the same as
+                                gross. Set your real G2G commission rate for these figures to reflect what actually
+                                reaches you.
+                            @else
+                                G2A commission is set to 0%, so "net profit" for G2A products below is the same as
+                                gross. Set your real G2A commission rate for these figures to reflect what actually
+                                reaches you.
+                            @endif
                         </div>
                     @endif
 
@@ -226,10 +263,108 @@
                                     </div>
                                 </div>
                             </div>
+
+                            {{-- Scope: the fields update()/autoSave() deliberately never touch.
+                                 A plain form submit, not AJAX -- this is a rare, deliberate edit,
+                                 not the frequent percentage tweak above. --}}
+                            <details class="mt-3 pt-3 border-top" style="border-color: #f1f5f9 !important;">
+                                <summary class="text-muted" style="font-size: 0.75rem; cursor: pointer;">
+                                    Edit scope &amp; range
+                                </summary>
+                                <form method="POST"
+                                    action="{{ route('admin.markup.rules.rescope', $rule) }}"
+                                    class="mt-2 d-flex flex-column gap-2">
+                                    @csrf
+                                    <input type="text" name="label" value="{{ $rule->label }}"
+                                        placeholder="Label" class="form-control form-control-sm">
+                                    <div class="d-flex gap-2">
+                                        <input type="number" step="0.01" name="min_discount"
+                                            value="{{ $rule->min_discount }}" placeholder="Min discount %"
+                                            class="form-control form-control-sm">
+                                        <input type="number" step="0.01" name="max_discount"
+                                            value="{{ $rule->max_discount }}" placeholder="Max discount %"
+                                            class="form-control form-control-sm">
+                                    </div>
+                                    <input type="number" step="0.01" name="markup_percentage"
+                                        value="{{ $rule->markup_percentage }}" placeholder="Markup %"
+                                        class="form-control form-control-sm">
+                                    <div class="d-flex gap-2">
+                                        <input type="text" name="supplier_key" value="{{ $rule->supplier_key }}"
+                                            placeholder="Supplier (blank = all)"
+                                            class="form-control form-control-sm">
+                                        <input type="text" name="marketplace" value="{{ $rule->marketplace }}"
+                                            placeholder="Marketplace (blank = all)"
+                                            class="form-control form-control-sm">
+                                    </div>
+                                    <div class="d-flex gap-2">
+                                        <button type="submit" class="btn btn-sm btn-outline-primary flex-fill">Save
+                                            scope</button>
+                                    </div>
+                                </form>
+                                <form method="POST" action="{{ route('admin.markup.rules.destroy', $rule) }}"
+                                    class="mt-2"
+                                    onsubmit="return confirm('Remove this rule? Products in its range will fall back to whatever rule, if any, now matches instead.');">
+                                    @csrf
+                                    @method('DELETE')
+                                    <button type="submit" class="btn btn-sm btn-outline-danger w-100">Delete
+                                        rule</button>
+                                </form>
+                            </details>
                         </div>
                     </div>
                 </div>
             @endforeach
+        </div>
+
+        {{-- Create a new rule -- the piece this screen was missing entirely: previously
+             a new per-supplier or per-marketplace rule could only be added by hand,
+             directly in the database. --}}
+        <div class="card premium-neo-card shadow-none mt-4">
+            <div class="card-body p-4">
+                <h6 class="fw-bold text-dark mb-3" style="font-size: 0.9rem;">
+                    <i class="bi bi-plus-circle me-1"></i> Add a markup rule
+                </h6>
+                <form method="POST" action="{{ route('admin.markup.rules.store') }}"
+                    class="row g-2 align-items-end">
+                    @csrf
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Label</label>
+                        <input type="text" name="label" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Min discount %</label>
+                        <input type="number" step="0.01" name="min_discount" required
+                            class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Max discount %</label>
+                        <input type="number" step="0.01" name="max_discount" required
+                            class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Markup %</label>
+                        <input type="number" step="0.01" name="markup_percentage" required
+                            class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Supplier (blank = all)</label>
+                        <input type="text" name="supplier_key" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-1">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Marketplace</label>
+                        <input type="text" name="marketplace" placeholder="g2g/g2a"
+                            class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-1">
+                        <div class="form-check mb-1">
+                            <input type="checkbox" name="is_active" value="1" checked
+                                class="form-check-input" id="newRuleActive">
+                            <label class="form-check-label" for="newRuleActive" style="font-size: 0.72rem;">Active</label>
+                        </div>
+                        <button type="submit" class="btn btn-sm btn-primary w-100">Add</button>
+                    </div>
+                </form>
+            </div>
         </div>
     </div>
 @endsection

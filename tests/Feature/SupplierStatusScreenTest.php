@@ -8,6 +8,7 @@ use App\Models\Product;
 use App\Models\User;
 use App\Services\Suppliers\Contracts\SupplierConnector;
 use App\Services\Suppliers\Data\SupplierBalance;
+use App\Services\Suppliers\Data\SupplierInvoice;
 use App\Services\Suppliers\Data\SupplierOrderResult;
 use App\Services\Suppliers\SupplierRegistry;
 use Carbon\CarbonInterface;
@@ -434,5 +435,251 @@ class SupplierStatusScreenTest extends TestCase
         $this->actingAs($this->admin())
             ->postJson($this->url('/test'), [])
             ->assertStatus(422);
+    }
+
+    // --------------------------------------------------------- inspect invoices
+
+    /** A connector whose getInvoices() returns exactly what the test hands it. */
+    private function connectorWithInvoices(string $key, array $invoices, bool $configured = true): SupplierConnector
+    {
+        return new class($key, $invoices, $configured) implements SupplierConnector
+        {
+            public function __construct(
+                private string $k,
+                private array $invoices,
+                private bool $configured,
+            ) {
+            }
+
+            public function key(): string { return $this->k; }
+            public function displayName(): string { return ucfirst($this->k); }
+            public function isConfigured(): bool { return $this->configured; }
+            public function isSandbox(): bool { return true; }
+            public function getCatalog(array $f = []): iterable { return []; }
+            public function getProductById(string $s): ?\App\Services\Suppliers\Data\SupplierProductData { return null; }
+            public function getInvoices(CarbonInterface $a, CarbonInterface $b): array { return $this->invoices; }
+            public function placeOrder(string $s, int $q, string $k, array $c = []): SupplierOrderResult
+            {
+                return SupplierOrderResult::failed('not used');
+            }
+
+            public function checkBalance(): array { return []; }
+        };
+    }
+
+    public function test_inspect_invoices_reports_the_raw_fields_seen(): void
+    {
+        $this->useRegistry([$this->connectorWithInvoices('reloadly', [
+            new SupplierInvoice(
+                invoiceId: 'TX-1',
+                issuedAt: now(),
+                amount: 100.0,
+                currency: 'USD',
+                raw: ['transactionId' => 'TX-1', 'type' => 'TOPUP', 'amount' => 100.0],
+            ),
+            new SupplierInvoice(
+                invoiceId: 'TX-2',
+                issuedAt: now(),
+                amount: 50.0,
+                currency: 'USD',
+                raw: ['transactionId' => 'TX-2', 'type' => 'TRANSFER', 'amount' => 50.0],
+            ),
+        ])]);
+
+        $response = $this->actingAs($this->admin())
+            ->postJson($this->url('/inspect-invoices'), ['supplier' => 'reloadly'])
+            ->assertOk()
+            ->assertJsonPath('status', true)
+            ->assertJsonPath('count', 2);
+
+        $fields = $response->json('fields_seen');
+        $this->assertContains('type', $fields);
+        $this->assertContains('transactionId', $fields);
+
+        $sample = $response->json('sample');
+        $this->assertCount(2, $sample);
+        $this->assertSame('TOPUP', $sample[0]['type']);
+    }
+
+    public function test_inspect_invoices_reports_when_nothing_was_found(): void
+    {
+        $this->useRegistry([$this->connectorWithInvoices('reloadly', [])]);
+
+        $this->actingAs($this->admin())
+            ->postJson($this->url('/inspect-invoices'), ['supplier' => 'reloadly'])
+            ->assertOk()
+            ->assertJsonPath('status', true)
+            ->assertJsonPath('count', 0);
+    }
+
+    public function test_inspect_invoices_reports_an_unconfigured_supplier(): void
+    {
+        $this->useRegistry([$this->connectorWithInvoices('reloadly', [], configured: false)]);
+
+        $this->actingAs($this->admin())
+            ->postJson($this->url('/inspect-invoices'), ['supplier' => 'reloadly'])
+            ->assertOk()
+            ->assertJsonPath('status', false);
+    }
+
+    public function test_inspect_invoices_rejects_an_unknown_supplier(): void
+    {
+        $this->useRegistry([$this->connector('alpha')]);
+
+        $this->actingAs($this->admin())
+            ->postJson($this->url('/inspect-invoices'), ['supplier' => 'nonsense'])
+            ->assertStatus(404);
+    }
+
+    public function test_inspect_invoices_reports_a_read_failure(): void
+    {
+        $connector = new class('reloadly') implements SupplierConnector
+        {
+            public function __construct(private string $k)
+            {
+            }
+
+            public function key(): string { return $this->k; }
+            public function displayName(): string { return ucfirst($this->k); }
+            public function isConfigured(): bool { return true; }
+            public function isSandbox(): bool { return true; }
+            public function getCatalog(array $f = []): iterable { return []; }
+            public function getProductById(string $s): ?\App\Services\Suppliers\Data\SupplierProductData { return null; }
+            public function getInvoices(CarbonInterface $a, CarbonInterface $b): array
+            {
+                throw new \RuntimeException('connection refused');
+            }
+            public function placeOrder(string $s, int $q, string $k, array $c = []): SupplierOrderResult
+            {
+                return SupplierOrderResult::failed('not used');
+            }
+
+            public function checkBalance(): array { return []; }
+        };
+
+        $this->useRegistry([$connector]);
+
+        $this->actingAs($this->admin())
+            ->postJson($this->url('/inspect-invoices'), ['supplier' => 'reloadly'])
+            ->assertOk()
+            ->assertJsonPath('status', false)
+            ->assertJsonFragment(['message' => 'Reloadly could not be read: connection refused']);
+    }
+
+    /** Never a write path: inspecting invoices must never be able to reach placeOrder(). */
+    public function test_inspect_invoices_never_calls_place_order(): void
+    {
+        $connector = new class('reloadly') implements SupplierConnector
+        {
+            public function key(): string { return 'reloadly'; }
+            public function displayName(): string { return 'Reloadly'; }
+            public function isConfigured(): bool { return true; }
+            public function isSandbox(): bool { return true; }
+            public function getCatalog(array $f = []): iterable { return []; }
+            public function getProductById(string $s): ?\App\Services\Suppliers\Data\SupplierProductData { return null; }
+            public function getInvoices(CarbonInterface $a, CarbonInterface $b): array { return []; }
+            public function placeOrder(string $s, int $q, string $k, array $c = []): SupplierOrderResult
+            {
+                throw new \RuntimeException('placeOrder must never be reachable from inspectInvoices()');
+            }
+
+            public function checkBalance(): array { return []; }
+        };
+
+        $this->useRegistry([$connector]);
+
+        $this->actingAs($this->admin())
+            ->postJson($this->url('/inspect-invoices'), ['supplier' => 'reloadly'])
+            ->assertOk()
+            ->assertJsonPath('status', true);
+    }
+
+    // ----------------------------------------------------------- redaction
+
+    /**
+     * The exact confirmed shape: Relograde's and Keybin's getInvoices() each
+     * pass their full order object through as raw, the same object their own
+     * extractDeliveries() mines for a delivered code/PIN/link nested under
+     * items[].codes[] -- this must never reach the admin UI unredacted.
+     */
+    public function test_inspect_invoices_redacts_a_nested_delivered_code_and_pin(): void
+    {
+        $this->useRegistry([$this->connectorWithInvoices('relograde', [
+            new SupplierInvoice(
+                invoiceId: 'TRX-1',
+                issuedAt: now(),
+                amount: 10.0,
+                currency: 'EUR',
+                raw: [
+                    'trx'   => 'TRX-1',
+                    'items' => [
+                        [
+                            'codes' => [
+                                ['code' => 'REAL-UNREDEEMED-KEY-123', 'pin' => '9876', 'type' => 'key'],
+                            ],
+                        ],
+                    ],
+                ],
+            ),
+        ])]);
+
+        $response = $this->actingAs($this->admin())
+            ->postJson($this->url('/inspect-invoices'), ['supplier' => 'relograde'])
+            ->assertOk()
+            ->assertJsonPath('status', true);
+
+        $body = $response->getContent();
+        $this->assertStringNotContainsString('REAL-UNREDEEMED-KEY-123', $body);
+        $this->assertStringNotContainsString('9876', $body);
+
+        $sample = $response->json('sample')[0];
+        $this->assertSame('[redacted]', $sample['items'][0]['codes'][0]['code']);
+        $this->assertSame('[redacted]', $sample['items'][0]['codes'][0]['pin']);
+        // Non-sensitive nested fields are left exactly as returned.
+        $this->assertSame('key', $sample['items'][0]['codes'][0]['type']);
+        $this->assertSame('TRX-1', $sample['trx']);
+    }
+
+    /** A redemption URL/link is exactly the kind of value this guards against too. */
+    public function test_inspect_invoices_redacts_a_redemption_link(): void
+    {
+        $this->useRegistry([$this->connectorWithInvoices('keybin', [
+            new SupplierInvoice(
+                invoiceId: 'ORD-1',
+                issuedAt: now(),
+                amount: 5.0,
+                currency: 'USD',
+                raw: ['id' => 'ORD-1', 'codes' => [['url' => 'https://supplier.test/redeem/secret-token']]],
+            ),
+        ])]);
+
+        $response = $this->actingAs($this->admin())
+            ->postJson($this->url('/inspect-invoices'), ['supplier' => 'keybin'])
+            ->assertOk();
+
+        $this->assertStringNotContainsString('secret-token', $response->getContent());
+        $this->assertSame('[redacted]', $response->json('sample')[0]['codes'][0]['url']);
+    }
+
+    /** The discriminator field this whole feature exists to surface must never itself be redacted. */
+    public function test_inspect_invoices_never_redacts_the_type_field(): void
+    {
+        $this->useRegistry([$this->connectorWithInvoices('zendit', [
+            new SupplierInvoice(
+                invoiceId: 'TX-1',
+                issuedAt: now(),
+                amount: 100.0,
+                currency: 'USD',
+                raw: ['transactionId' => 'TX-1', 'type' => 'CREDIT', 'productType' => 'WALLET_RECHARGE'],
+            ),
+        ])]);
+
+        $response = $this->actingAs($this->admin())
+            ->postJson($this->url('/inspect-invoices'), ['supplier' => 'zendit'])
+            ->assertOk();
+
+        $sample = $response->json('sample')[0];
+        $this->assertSame('CREDIT', $sample['type']);
+        $this->assertSame('WALLET_RECHARGE', $sample['productType']);
     }
 }

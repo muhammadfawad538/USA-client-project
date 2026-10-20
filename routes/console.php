@@ -60,6 +60,16 @@ Schedule::command('suppliers:pull-invoices --days=7')
     ->withoutOverlapping()
     ->runInBackground();
 
+// Retries any invoice document still PENDING or FAILED, independent of the
+// pull above's own 7-day lookback window -- a document that only becomes
+// available later than that would otherwise sit unfetched until someone
+// clicked "Retry" on the dashboard by hand. Offset from the pull itself so
+// it reads figures already settled rather than racing the same invoices.
+Schedule::command('invoices:retry-downloads')
+    ->dailyAt('04:40')
+    ->withoutOverlapping()
+    ->runInBackground();
+
 Schedule::command('suppliers:sync --supplier=reloadly')
     ->cron('50 */3 * * *')
     ->withoutOverlapping()

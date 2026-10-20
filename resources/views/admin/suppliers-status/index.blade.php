@@ -170,6 +170,17 @@
                                 </button>
                                 <div class="mt-2 test-result" data-for="{{ $s['key'] }}"
                                     style="font-size: 0.76rem; display: none;"></div>
+
+                                {{-- Read-only: calls the same getInvoices() the daily scheduled
+                                     pull uses, over the same 7-day window, and shows exactly what
+                                     came back -- no field name or value here is assumed, only
+                                     displayed for a human to confirm by eye. --}}
+                                <button class="btn btn-sm btn-outline-secondary w-100 mt-2 btn-inspect"
+                                    data-supplier="{{ $s['key'] }}" {{ $s['configured'] ? '' : 'disabled' }}>
+                                    <i class="bi bi-search me-1"></i> Inspect Invoices (7 days, read-only)
+                                </button>
+                                <pre class="mt-2 inspect-result" data-for="{{ $s['key'] }}"
+                                    style="font-size: 0.68rem; display: none; max-height: 260px; overflow:auto; background:#0f172a0d; border-radius:8px; padding:8px; white-space: pre-wrap; word-break: break-all;"></pre>
                             </div>
 
                         </div>
@@ -180,6 +191,13 @@
 
         <div class="text-muted mt-4" style="font-size: 0.78rem;">
             Test Connection reads the supplier's account balance. It changes nothing and cannot place an order.
+        </div>
+        <div class="text-muted mt-1" style="font-size: 0.78rem;">
+            Inspect Invoices reads the same 7-day transaction window the daily scheduled pull uses (a GET only --
+            nothing here can place an order or spend money) and shows the field names and a redacted sample, so a
+            wallet-top-up discriminator (if one exists) can be confirmed by eye rather than guessed at in code.
+            Anything that looks like a code, PIN, link, or other sensitive value is shown as
+            <code>[redacted]</code>, never the real value.
         </div>
         <div class="text-muted mt-1" style="font-size: 0.78rem;">
             Each supplier card's own "Products" figure is scoped to that supplier alone, so adding them up across
@@ -226,6 +244,52 @@
                         .finally(() => {
                             btn.disabled = false;
                             btn.innerHTML = '<i class="bi bi-broadcast me-1"></i> Test Connection';
+                        });
+                });
+            });
+        })();
+
+        (function () {
+            const csrf = @json(csrf_token());
+            const url = @json(route('admin.suppliers.status.inspect.invoices'));
+
+            document.querySelectorAll('.btn-inspect').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const key = btn.dataset.supplier;
+                    const out = document.querySelector(`.inspect-result[data-for="${key}"]`);
+
+                    btn.disabled = true;
+                    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Reading…';
+                    out.style.display = 'none';
+
+                    fetch(url, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': csrf,
+                            'Accept': 'application/json',
+                        },
+                        body: JSON.stringify({ supplier: key }),
+                    })
+                        .then(r => r.json())
+                        .then(res => {
+                            out.style.display = 'block';
+                            const lines = [res.message];
+                            if (res.fields_seen) {
+                                lines.push('', 'Fields seen across every transaction: ' + res.fields_seen.join(', '));
+                            }
+                            if (res.sample) {
+                                lines.push('', 'Sample (up to 5 raw transactions):', JSON.stringify(res.sample, null, 2));
+                            }
+                            out.textContent = lines.join('\n');
+                        })
+                        .catch(() => {
+                            out.style.display = 'block';
+                            out.textContent = 'The read could not be completed.';
+                        })
+                        .finally(() => {
+                            btn.disabled = false;
+                            btn.innerHTML = '<i class="bi bi-search me-1"></i> Inspect Invoices (7 days, read-only)';
                         });
                 });
             });

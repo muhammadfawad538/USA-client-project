@@ -486,8 +486,14 @@ class ZenditConnectorTest extends TestCase
 
     // ------------------------------------------------------------ invoices
 
-    /** A wallet top-up is money in, not a cost, and must not read as one. */
-    public function test_wallet_top_ups_are_excluded_from_supplier_invoices(): void
+    /**
+     * A wallet top-up is money in, not a cost. It used to be discarded
+     * outright here; it is now reported alongside ordinary invoices, flagged
+     * isWalletTopUp, so the caller (SupplierInvoicePuller) can record it as
+     * its own Invoice type instead of either dropping it or misrecording it
+     * as a supplier purchase.
+     */
+    public function test_wallet_top_ups_are_flagged_separately_not_discarded(): void
     {
         Http::fake([self::API.'/transactions*' => Http::response(['list' => [
             [
@@ -506,9 +512,17 @@ class ZenditConnectorTest extends TestCase
 
         $invoices = $this->connector()->getInvoices(now()->subDay(), now()->addDay());
 
-        $this->assertCount(1, $invoices);
-        $this->assertSame('TX-DEBIT', $invoices[0]->invoiceId);
-        $this->assertSame(9.5, $invoices[0]->amount, 'Invoice amounts convert out of minor units too');
+        $this->assertCount(2, $invoices);
+
+        $credit = collect($invoices)->firstWhere('invoiceId', 'TX-CREDIT');
+        $debit = collect($invoices)->firstWhere('invoiceId', 'TX-DEBIT');
+
+        $this->assertTrue($credit->isWalletTopUp);
+        $this->assertSame(1000.0, $credit->amount, 'Invoice amounts convert out of minor units too');
+        $this->assertSame('USD', $credit->currency);
+
+        $this->assertFalse($debit->isWalletTopUp);
+        $this->assertSame(9.5, $debit->amount);
     }
 
     /** A supplier being down must not take the sync with it. */

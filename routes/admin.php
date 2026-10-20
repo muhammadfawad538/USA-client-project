@@ -270,6 +270,9 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
                 Route::get('/', 'index')->name('markup.rules.index');
                 Route::post('update', 'update')->name('markup.rules.update');
                 Route::post('auto-save', 'autoSave')->name('markup.rules.auto.save');
+                Route::post('store', 'store')->name('markup.rules.store');
+                Route::post('{rule}/rescope', 'rescope')->name('markup.rules.rescope');
+                Route::delete('{rule}', 'destroy')->name('markup.rules.destroy');
             });
         });
 
@@ -278,6 +281,9 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
             Route::controller(InvoicesController::class)->group(function () {
                 Route::get('/', 'index')->name('invoices.index');
                 Route::post('backfill', 'backfill')->name('invoices.backfill');
+                Route::post('manual', 'storeManual')->name('invoices.manual');
+                Route::get('{invoice}/download', 'download')->name('invoices.download');
+                Route::post('{invoice}/retry-download', 'retryDownload')->name('invoices.retry.download');
             });
         });
 
@@ -301,6 +307,7 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
             Route::controller(SupplierStatusController::class)->group(function () {
                 Route::get('/', 'index')->name('suppliers.status.index');
                 Route::post('test', 'test')->name('suppliers.status.test');
+                Route::post('inspect-invoices', 'inspectInvoices')->name('suppliers.status.inspect.invoices');
             });
         });
 

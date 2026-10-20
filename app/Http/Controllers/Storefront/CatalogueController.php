@@ -311,32 +311,6 @@ class CatalogueController extends Controller
         ] + $this->shared());
     }
 
-    /**
-     * The budget shelf, for shoppers who lead with price.
-     *
-     * The client asked for this on 28 Aug. Cheapest first, with a ceiling somebody
-     * can set. The ceiling is checked against the real sell price on the way out,
-     * not just in the query: the query works on supplier cost because the sell price
-     * is worked out per product, and a heading that promises "under 5" has to mean
-     * it.
-     */
-    public function budget(Request $request): View
-    {
-        $region  = $this->visitor->region();
-        $under   = $request->query('under');
-        $filters = ['category' => $request->query('category'), 'under' => $under];
-
-        $products = $this->catalogue->budget($region, $filters);
-
-        return view('storefront.budget', [
-            'products'   => $products,
-            'under'      => $under,
-            'category'   => $request->query('category'),
-            'bands'      => [5, 10, 20, 50],
-            'counts'     => $this->catalogue->categoryCounts($region),
-        ] + $this->shared());
-    }
-
     public function search(Request $request): View
     {
         $term   = trim((string) $request->query('q', ''));

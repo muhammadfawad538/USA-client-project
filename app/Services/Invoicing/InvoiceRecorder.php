@@ -3,8 +3,12 @@
 namespace App\Services\Invoicing;
 
 use App\Models\Invoice;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Throwable;
 
 /**
  * Records invoices, converting each into NZD at the rate that applied on the day.
@@ -29,7 +33,8 @@ class InvoiceRecorder
         ?string $currency,
         Carbon $issuedAt,
         ?string $orderReference = null,
-        array $meta = []
+        array $meta = [],
+        ?string $downloadUrl = null
     ): Invoice {
         return $this->record(
             Invoice::TYPE_SUPPLIER_PURCHASE,
@@ -39,7 +44,8 @@ class InvoiceRecorder
             $currency,
             $issuedAt,
             $orderReference,
-            $meta
+            $meta,
+            $downloadUrl
         );
     }
 
@@ -127,6 +133,27 @@ class InvoiceRecorder
      * updateOrCreate on (source, external_id) so re-polling a supplier — which the
      * plan requires, because some invoices appear days after the order — refreshes
      * the record instead of duplicating it.
+     *
+     * Status reflects whether there is an external document to fetch:
+     *   - a $downloadUrl means a real document exists somewhere else and has not
+     *     been fetched yet -- STATUS_PENDING, resolved by downloadFile() below.
+     *   - no $downloadUrl means this row IS the whole record (a manual entry, a
+     *     wallet top-up, a marketplace fee with no document) -- STATUS_GENERATED,
+     *     since nothing further is ever expected to arrive for it.
+     * Re-polling a supplier that previously had no link but now does will move a
+     * row from GENERATED back to PENDING, which is correct: a document now exists
+     * to go fetch.
+     *
+     * An invoice already STATUS_DOWNLOADED is the one case this does not
+     * recompute: the schedule's deliberately overlapping window (the plan's
+     * own "poll and download when available" requirement) means the same
+     * invoice is re-pulled on a later run after its file has already been
+     * fetched. Confirmed live: recomputing status here unconditionally reset
+     * an already-downloaded row back to PENDING every time it was re-pulled,
+     * even though file_path was untouched and the file still existed -- the
+     * Document column would then show "Pending" forever, hiding a working
+     * Download link, since downloadFile() refuses to run again once file_path
+     * is set. Once downloaded, status stays downloaded.
      */
     private function record(
         string $type,
@@ -136,7 +163,8 @@ class InvoiceRecorder
         ?string $currency,
         Carbon $issuedAt,
         ?string $orderReference,
-        array $meta
+        array $meta,
+        ?string $downloadUrl = null
     ): Invoice {
         // A currency the supplier did not state stays unknown. The invoice is still
         // recorded — losing the row entirely would hide money that moved — but it
@@ -155,6 +183,12 @@ class InvoiceRecorder
             ]);
         }
 
+        $existingStatus = Invoice::where('source', $source)->where('external_id', $externalId)->value('status');
+
+        $status = $existingStatus === Invoice::STATUS_DOWNLOADED
+            ? Invoice::STATUS_DOWNLOADED
+            : ($downloadUrl !== null ? Invoice::STATUS_PENDING : Invoice::STATUS_GENERATED);
+
         return Invoice::updateOrCreate(
             ['source' => $source, 'external_id' => $externalId],
             [
@@ -167,10 +201,90 @@ class InvoiceRecorder
                 'fx_rate'         => $conversion['fx_rate'] ?? null,
                 'fx_source'       => $conversion['fx_source'] ?? null,
                 'fx_rate_at'      => $conversion['fx_rate_at'] ?? null,
-                'status'          => Invoice::STATUS_DOWNLOADED,
+                'status'          => $status,
+                // file_path is deliberately left out of this array -- it is
+                // never set here, only by downloadFile() on success, so
+                // updateOrCreate() already leaves an existing one untouched.
+                'download_url'    => $downloadUrl,
                 'meta'            => $meta,
             ]
         );
+    }
+
+    /**
+     * Fetch a pending invoice's own document and store it, so "download to
+     * the dashboard" (the plan's own requirement) means an admin-gated file
+     * this app actually holds, not a link that may have already expired by
+     * the time someone clicks it.
+     *
+     * A plain, unauthenticated GET -- the one thing confirmed generically
+     * true of every connector's reported download_url so far (Relograde,
+     * Reloadly, Zendit, Keybin). If a future supplier's link genuinely needs
+     * its own auth header, that is a real, connector-specific fact to
+     * confirm before assuming this method covers it; nothing here guesses
+     * at one.
+     */
+    public function downloadFile(Invoice $invoice): bool
+    {
+        if ($invoice->download_url === null || $invoice->file_path !== null) {
+            return false;
+        }
+
+        try {
+            $response = Http::timeout(30)->get($invoice->download_url);
+        } catch (Throwable $e) {
+            Log::warning('[INVOICE] Could not download invoice file.', [
+                'invoice_id' => $invoice->id,
+                'source'     => $invoice->source,
+                'error'      => $e->getMessage(),
+            ]);
+
+            $invoice->update(['status' => Invoice::STATUS_FAILED]);
+
+            return false;
+        }
+
+        if (! $response->successful() || $response->body() === '') {
+            $invoice->update(['status' => Invoice::STATUS_FAILED]);
+
+            return false;
+        }
+
+        $extension = match (true) {
+            str_contains((string) $response->header('Content-Type'), 'pdf') => 'pdf',
+            str_contains((string) $response->header('Content-Type'), 'png') => 'png',
+            str_contains((string) $response->header('Content-Type'), 'jpeg') => 'jpg',
+            default => 'bin',
+        };
+
+        // Sanitised: external_id is third-party data and must never be trusted
+        // as a safe path segment (a slash or ".." in it must not escape the
+        // invoices directory).
+        $safeId = preg_replace('/[^A-Za-z0-9_-]/', '_', (string) $invoice->external_id) ?? 'unknown';
+        $path = sprintf('invoices/%s/%s.%s', $invoice->source, $safeId, $extension);
+
+        // The fetch itself already succeeded at this point -- a local storage
+        // fault (permissions, disk full) is a different failure from "the
+        // supplier's link didn't work" but must still land the invoice on
+        // FAILED rather than silently crashing out of PENDING with no status
+        // update at all, which would abandon it with no visible reason why.
+        try {
+            Storage::disk('local')->put($path, $response->body());
+        } catch (Throwable $e) {
+            Log::error('[INVOICE] Fetched the document but could not store it.', [
+                'invoice_id' => $invoice->id,
+                'source'     => $invoice->source,
+                'error'      => $e->getMessage(),
+            ]);
+
+            $invoice->update(['status' => Invoice::STATUS_FAILED]);
+
+            return false;
+        }
+
+        $invoice->update(['file_path' => $path, 'status' => Invoice::STATUS_DOWNLOADED]);
+
+        return true;
     }
 
     /**
@@ -196,5 +310,28 @@ class InvoiceRecorder
         }
 
         return $filled;
+    }
+
+    /**
+     * Attach a document an operator uploaded by hand -- G2A's and G2G's own
+     * documented path for this is a human contacting Seller Support (G2A) or
+     * reading a monthly email (G2G), never an API response, so there is
+     * nothing to fetch. This is the manual equivalent of downloadFile()'s
+     * success branch: once a real document is in hand, the invoice is
+     * genuinely DOWNLOADED, not a bare book entry (GENERATED) any more.
+     *
+     * Same storage convention as downloadFile() (invoices/{source}/{id}.ext
+     * on the local disk, admin-gated download route), so both paths produce
+     * an invoice indistinguishable to the rest of the screen once attached.
+     */
+    public function attachUploadedFile(Invoice $invoice, UploadedFile $file): void
+    {
+        $safeId = preg_replace('/[^A-Za-z0-9_-]/', '_', (string) $invoice->external_id) ?? 'unknown';
+        $extension = strtolower((string) ($file->getClientOriginalExtension() ?: $file->extension() ?: 'bin'));
+        $path = sprintf('invoices/%s/%s.%s', $invoice->source, $safeId, $extension);
+
+        Storage::disk('local')->put($path, file_get_contents($file->getRealPath()));
+
+        $invoice->update(['file_path' => $path, 'status' => Invoice::STATUS_DOWNLOADED]);
     }
 }
