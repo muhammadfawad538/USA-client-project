@@ -34,6 +34,26 @@
                     'search' => true,
                     'options' => \App\Helpers\Helper::brands(),
                 ],
+                {{--
+                    Client request: a distinguishable filter for every connected
+                    marketplace (G2G, G2A, Gamivo). Offers only ever land in this
+                    table's `marketplace` column once that marketplace's own sync
+                    writes them here -- today that's G2G only, so G2A/Gamivo will
+                    correctly show no rows until those syncs populate this table
+                    too (see G2GOfferController::data()).
+                --}}
+                [
+                    'col' => 'col-md-2',
+                    'text_id' => 'marketplace-filter-text',
+                    'menu_id' => 'marketplaceFilter',
+                    'placeholder' => 'Select Marketplace',
+                    'search' => true,
+                    'options' => [
+                        ['label' => 'G2G', 'value' => 'g2g'],
+                        ['label' => 'G2A', 'value' => 'g2a'],
+                        ['label' => 'Gamivo', 'value' => 'gamivo'],
+                    ],
+                ],
             ],
         ])
 
@@ -89,6 +109,7 @@
                         d.brand_id = vsGetValue('brandFilter') || "{{ request('brand') }}";
                         d.status = vsGetValue('statusFilterMenu');
                         d.service_id = vsGetValue('serviceFilter');
+                        d.marketplace = vsGetValue('marketplaceFilter');
                     }
                 },
                 columns: [{

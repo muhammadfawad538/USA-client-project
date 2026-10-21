@@ -60,6 +60,9 @@
                             <span class="text-muted">G2A Commission
                                 <strong class="text-dark">{{ number_format($pricingSettings['commission_g2a'], 2) }}%</strong>
                             </span>
+                            <span class="text-muted">Storefront Fee <span class="text-muted" style="font-size:0.68rem;">(optional)</span>
+                                <strong class="text-dark">{{ number_format($pricingSettings['commission_storefront'], 2) }}%</strong>
+                            </span>
                             <span class="text-muted">Profit floor
                                 <strong
                                     class="text-dark">{{ number_format($pricingSettings['floor_amount'], 2) }}</strong>
@@ -352,7 +355,7 @@
                     </div>
                     <div class="col-6 col-md-1">
                         <label class="form-label mb-1" style="font-size: 0.72rem;">Marketplace</label>
-                        <input type="text" name="marketplace" placeholder="g2g/g2a"
+                        <input type="text" name="marketplace" placeholder="g2g/g2a/storefront"
                             class="form-control form-control-sm">
                     </div>
                     <div class="col-6 col-md-1">

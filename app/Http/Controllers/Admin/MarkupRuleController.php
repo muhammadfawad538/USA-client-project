@@ -27,6 +27,13 @@ class MarkupRuleController extends Controller
                 // G2G's -- PricingEngine::commissionRate() already reads this
                 // key for G2A, it was simply never surfaced on this screen.
                 'commission_g2a' => (float) Settings::getByKey('pricing_commission_rate_g2a', 0),
+                // The storefront's own scope (StorefrontPrice now prices under
+                // marketplace => 'storefront' rather than inheriting G2G's).
+                // Unlike G2G/G2A this defaults to 0 and that is correct, not a
+                // missing setting -- a direct sale has no marketplace
+                // commission, only whatever payment-processor fee is
+                // configured here once that exists.
+                'commission_storefront' => (float) Settings::getByKey('pricing_commission_rate_storefront', 0),
                 'floor_amount'   => (float) Settings::getByKey('pricing_margin_floor_amount', 0),
                 'floor_percent'  => (float) Settings::getByKey('pricing_margin_floor_percent', 0),
                 'minimum_retail_price' => (float) Settings::getByKey('pricing_minimum_retail_price', 0.50),

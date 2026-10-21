@@ -203,6 +203,24 @@ final class CredentialRegistry
                     ],
                 ],
             ],
+
+            'g2a_merchant' => [
+                'title' => 'G2A Merchant API (inbound)',
+                'blurb' => 'What G2A uses to call DigVault back for reservations and orders -- the opposite direction from the credentials above. Generate a Client ID and Client Secret here (any strong random value), then give G2A those two plus the Token URL and API URL below, in their Merchant API registration screen.',
+                'fields' => [
+                    'g2a_merchant_client_id' => [
+                        'label' => 'Client ID (give to G2A)',
+                        'help'  => 'Any value you choose -- G2A puts this in their "Client ID" field.',
+                        'rule'  => 'nullable|string|max:191',
+                    ],
+                    'g2a_merchant_client_secret' => [
+                        'label'  => 'Client secret (give to G2A)',
+                        'help'   => 'Any strong random value -- G2A puts this in their "Client secret" field.',
+                        'secret' => true,
+                        'rule'   => 'nullable|string|max:500',
+                    ],
+                ],
+            ],
         ];
     }
 

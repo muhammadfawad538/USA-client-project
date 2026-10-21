@@ -439,8 +439,24 @@ return [
          * engagement's own placeholder until that scheme is confirmed --
          * deliberately isolated so swapping it for G2A's real mechanism
          * later touches one file, not the five route handlers.
+         *
+         * Confirmed, Oct 2026: G2A's own Merchant API setup screen asks for a
+         * Client ID, a Client Secret and a Token URL -- a standard OAuth2
+         * client-credentials exchange (see MerchantOAuthController). This
+         * static token is kept only as a manual-testing fallback;
+         * G2AMerchantAuth accepts either.
          */
         'merchant_inbound_token' => env('G2A_MERCHANT_INBOUND_TOKEN'),
+
+        /**
+         * The Client ID/Secret DigVault hands to G2A for that exchange --
+         * generated here, not supplied by G2A, so any random strong value
+         * works (e.g. `php artisan tinker` -> Str::random(40)). Entered on
+         * the Settings screen like every other credential; the env vars are
+         * only the deployed default.
+         */
+        'merchant_client_id'     => env('G2A_MERCHANT_CLIENT_ID'),
+        'merchant_client_secret' => env('G2A_MERCHANT_CLIENT_SECRET'),
     ],
 
     /*

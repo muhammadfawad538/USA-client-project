@@ -3,6 +3,7 @@
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\G2A\MerchantApiController;
+use App\Http\Controllers\G2A\MerchantOAuthController;
 use App\Http\Controllers\Webhook\FreshdeskWebhookController;
 use App\Http\Controllers\Webhook\G2GWebhookController;
 
@@ -21,6 +22,12 @@ Route::post('/webhooks/g2g/orders', [G2GWebhookController::class, 'handleWebhook
 // Freshdesk agent-reply postback, registered as a Freshdesk automation rule (see
 // setup instructions). Mirrors an agent's reply onto the matching local ticket.
 Route::post('/webhooks/freshdesk', [FreshdeskWebhookController::class, 'handle']);
+
+// G2A's own Token URL -- the OAuth2 client-credentials exchange their
+// Merchant API setup screen asks for. Deliberately outside the
+// g2a.merchant group below: this is how a caller obtains the token that
+// group then checks, so it cannot itself require one.
+Route::post('/g2a/oauth/token', [MerchantOAuthController::class, 'issueToken']);
 
 // G2A's confirmed Merchant API contract -- G2A calls these, DigVault hosts them.
 // See App\Services\Fulfilment\G2AReservationService's own docblock for the

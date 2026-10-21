@@ -88,6 +88,15 @@
             </a>
         </div>
 
+        {{-- Three products sold together at one package price. --}}
+        <div class="g2g-menu-item {{ request()->routeIs('admin.bundles.*') ? 'is-active' : '' }}"
+            data-title="Bundles">
+            <a href="{{ route('admin.bundles.index') }}" class="g2g-menu-link">
+                <i class="bi bi-box-seam"></i>
+                <span class="g2g-text">Bundles</span>
+            </a>
+        </div>
+
         <div class="g2g-menu-label">Other</div>
         <div class="g2g-menu-item {{ request()->routeIs('admin.markup.rules.*') ? 'is-active' : '' }}"
             data-title="Markup Rules">
@@ -122,14 +131,6 @@
             <a href="{{ route('admin.match.reviews.index') }}" class="g2g-menu-link">
                 <i class="bi bi-diagram-3"></i>
                 <span class="g2g-text">Match Reviews</span>
-            </a>
-        </div>
-        {{-- Three products sold together at one package price. --}}
-        <div class="g2g-menu-item {{ request()->routeIs('admin.bundles.*') ? 'is-active' : '' }}"
-            data-title="Bundles">
-            <a href="{{ route('admin.bundles.index') }}" class="g2g-menu-link">
-                <i class="bi bi-box-seam"></i>
-                <span class="g2g-text">Bundles</span>
             </a>
         </div>
         <div class="g2g-menu-item {{ request()->routeIs('admin.sync.logs.*') ? 'is-active' : '' }}"

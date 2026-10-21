@@ -48,6 +48,13 @@ class G2GOfferController extends Controller
             $query->where('service_id', $request->service_id);
         }
 
+        // Client request: filter offers by connected marketplace (G2G, G2A,
+        // Gamivo). Rows only exist here for a marketplace once its own sync
+        // writes into this table -- today that's G2G only.
+        if ($request->filled('marketplace')) {
+            $query->where('marketplace', $request->marketplace);
+        }
+
         if ($request->filled('status')) {
             $query->where('status', $request->status);
         }
