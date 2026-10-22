@@ -190,4 +190,21 @@ class InvoicesController extends Controller
 
         return redirect()->back()->with('success', 'Invoice recorded.');
     }
+
+    /**
+     * Remove a recorded invoice -- asked for after manual-entry testing
+     * turned up no way to undo a mistaken or test record. Removes its
+     * stored document too, if one was attached/fetched, so nothing is left
+     * behind in storage once the record naming it is gone.
+     */
+    public function destroy(Invoice $invoice): RedirectResponse
+    {
+        if ($invoice->file_path !== null && Storage::disk('local')->exists($invoice->file_path)) {
+            Storage::disk('local')->delete($invoice->file_path);
+        }
+
+        $invoice->delete();
+
+        return redirect()->back()->with('success', 'Invoice removed.');
+    }
 }

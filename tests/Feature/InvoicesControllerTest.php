@@ -63,6 +63,38 @@ class InvoicesControllerTest extends TestCase
             ->assertNotFound();
     }
 
+    // -------------------------------------------------------------- destroy
+
+    public function test_an_invoice_can_be_deleted(): void
+    {
+        $invoice = $this->recorder()->supplierPurchase('relograde', 'DEL-1', 10.0, 'NZD', now());
+
+        $this->actingAs($this->admin())
+            ->delete(route('admin.invoices.destroy', $invoice))
+            ->assertRedirect();
+
+        $this->assertModelMissing($invoice);
+    }
+
+    public function test_deleting_an_invoice_also_removes_its_stored_file(): void
+    {
+        Http::fake(['supplier.test/*' => Http::response('pdf-bytes', 200, ['Content-Type' => 'application/pdf'])]);
+
+        $invoice = $this->recorder()->supplierPurchase(
+            'relograde', 'DEL-2', 10.0, 'NZD', now(),
+            downloadUrl: 'https://supplier.test/DEL-2.pdf'
+        );
+        $this->recorder()->downloadFile($invoice);
+        $invoice->refresh();
+
+        Storage::disk('local')->assertExists($invoice->file_path);
+
+        $this->actingAs($this->admin())
+            ->delete(route('admin.invoices.destroy', $invoice));
+
+        Storage::disk('local')->assertMissing($invoice->file_path);
+    }
+
     // ------------------------------------------------------- retry download
 
     public function test_retry_download_fetches_a_pending_invoice(): void

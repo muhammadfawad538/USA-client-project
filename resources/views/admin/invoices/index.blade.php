@@ -105,7 +105,8 @@
                                 <th class="py-3 text-end">Original</th>
                                 <th class="py-3 text-end">NZD</th>
                                 <th class="py-3">Conversion</th>
-                                <th class="py-3 pe-4">Document</th>
+                                <th class="py-3">Document</th>
+                                <th class="py-3 pe-4"></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -156,7 +157,7 @@
                                     <td class="py-3 text-muted" style="font-size:0.72rem;max-width:340px;">
                                         {{ $invoice->conversionNote() }}
                                     </td>
-                                    <td class="py-3 pe-4" style="font-size:0.78rem;">
+                                    <td class="py-3" style="font-size:0.78rem;">
                                         @if ($invoice->status === \App\Models\Invoice::STATUS_DOWNLOADED)
                                             <a href="{{ route('admin.invoices.download', $invoice) }}"
                                                 class="btn btn-sm btn-outline-success py-0 px-2">
@@ -178,10 +179,21 @@
                                             <span class="text-muted">—</span>
                                         @endif
                                     </td>
+                                    <td class="py-3 pe-4 text-end">
+                                        <form method="POST" action="{{ route('admin.invoices.destroy', $invoice) }}"
+                                            onsubmit="return confirm('Remove this invoice record? This cannot be undone.');">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2"
+                                                title="Delete this invoice record">
+                                                <i class="bi bi-trash"></i>
+                                            </button>
+                                        </form>
+                                    </td>
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="7" class="text-center py-5">
+                                    <td colspan="8" class="text-center py-5">
                                         <i class="bi bi-receipt d-block mb-2"
                                             style="font-size:2rem;color:#94a3b8;"></i>
                                         <div class="fw-bold text-dark">No invoices yet</div>

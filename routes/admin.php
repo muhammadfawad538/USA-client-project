@@ -284,6 +284,7 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
                 Route::post('manual', 'storeManual')->name('invoices.manual');
                 Route::get('{invoice}/download', 'download')->name('invoices.download');
                 Route::post('{invoice}/retry-download', 'retryDownload')->name('invoices.retry.download');
+                Route::delete('{invoice}', 'destroy')->name('invoices.destroy');
             });
         });
 
