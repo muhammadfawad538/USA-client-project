@@ -194,9 +194,8 @@ class SyncSupplierCatalogJob implements ShouldQueue
          * Handing over is meaningless to one that cannot resume: the next job begins
          * the catalogue again, so the walk loops over its opening pages and never
          * ends. Relograde did exactly that. Its own paging is fixed now, but the
-         * guard stays for any connector that cannot yet resume — CodesWholesale has
-         * no credentials to verify against, so it must not be sliced on a guess.
-         * Those run to completion in one job instead, bounded by the job timeout.
+         * guard stays for any connector that cannot yet resume -- those run to
+         * completion in one job instead, bounded by the job timeout.
          */
         $canSlice = ! method_exists($connector, 'supportsResume') || $connector->supportsResume();
         $deadline = $canSlice ? microtime(true) + $this->sliceSeconds() : INF;

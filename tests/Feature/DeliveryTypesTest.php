@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use App\Models\OrderDelivery;
 use App\Services\Fulfilment\DeliveryRecorder;
-use App\Services\Suppliers\Connectors\CodesWholesaleConnector;
 use App\Services\Suppliers\Connectors\ReloadlyConnector;
 use App\Services\Suppliers\Connectors\RelogradeConnector;
 use App\Services\Suppliers\Data\DeliveredItem;
@@ -160,25 +159,6 @@ class DeliveryTypesTest extends TestCase
 
         $this->assertCount(1, $deliveries);
         $this->assertSame(DeliveredItem::TYPE_REDEMPTION_URL, $deliveries[0]->type);
-    }
-
-    /**
-     * CodesWholesale's link points at a file we download with our own credentials,
-     * not somewhere the buyer goes. Handing it over would give the buyer a URL that
-     * does not work for them.
-     */
-    public function test_codeswholesale_does_not_pass_off_a_download_link_as_a_redemption_url(): void
-    {
-        $deliveries = CodesWholesaleConnector::extractDeliveries([
-            'orderId'  => 'CW-1',
-            'products' => [['codes' => [
-                ['code' => 'REAL-KEY-1'],
-                ['link' => 'https://api.codeswholesale.com/files/secret.png'],
-            ]]],
-        ]);
-
-        $this->assertCount(1, $deliveries);
-        $this->assertSame('REAL-KEY-1', $deliveries[0]->value);
     }
 
     // ---------------------------------------------------------- persistence

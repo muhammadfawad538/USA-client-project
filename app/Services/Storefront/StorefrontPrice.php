@@ -29,7 +29,11 @@ class StorefrontPrice
      */
     public function forDisplay(Product $product, string $displayCurrency): array
     {
-        $result   = $this->pricing->price($product);
+        // Its own marketplace scope, not G2G's by default (price()'s own
+        // fallback) -- so a markup rule or commission setting scoped to
+        // "storefront" on the Markup Rules screen actually applies here,
+        // independently of G2G/G2A pricing.
+        $result   = $this->pricing->price($product, ['marketplace' => 'storefront']);
         $currency = strtoupper((string) ($result->listCurrency ?? config('services.pricing.retail_currency', 'EUR')));
         $amount   = $result->listPrice;
 

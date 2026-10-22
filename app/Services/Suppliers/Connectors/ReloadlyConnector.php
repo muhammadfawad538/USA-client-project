@@ -60,9 +60,27 @@ class ReloadlyConnector extends AbstractSupplierConnector
         return rtrim((string) $this->config('base_url', 'https://giftcards-sandbox.reloadly.com'), '/');
     }
 
-    public function isSandbox(): bool
+    /**
+     * Whether this is pointed at the sandbox.
+     *
+     * Two independent signals exist here -- the explicit `sandbox` config flag
+     * and the base URL actually being requested -- and nothing enforces that
+     * they agree. Promoting that into a hard fact ("sandbox if EITHER one says
+     * so") previously meant a stale flag left over from a config template could
+     * keep reporting "sandbox" even after the base URL was pointed at the real
+     * host, which is exactly backwards for a label whose job is to warn when
+     * real money is at risk.
+     *
+     * When both signals agree, that is reported with confidence. When they
+     * disagree, this is unknown, not guessed at in either direction -- a
+     * conflicting answer is worse than no answer, because it would be trusted.
+     */
+    public function isSandbox(): ?bool
     {
-        return (bool) $this->config('sandbox', true) || str_contains($this->baseUrl(), 'sandbox');
+        $flagSaysSandbox = (bool) $this->config('sandbox', true);
+        $urlSaysSandbox  = str_contains($this->baseUrl(), 'sandbox');
+
+        return $flagSaysSandbox === $urlSaysSandbox ? $flagSaysSandbox : null;
     }
 
     protected function authHeaders(): array
@@ -305,7 +323,10 @@ class ReloadlyConnector extends AbstractSupplierConnector
                 // that has not been set otherwise, not a guess at a missing value.
                 currency: strtoupper((string) ($body['currencyCode'] ?? 'USD')),
                 amount: (float) $body['balance'],
-                sandbox: $this->isSandbox(),
+                // Unknown (conflicting signals) is treated as "do not label this
+                // sandbox money" -- never claim a balance is safe test money when
+                // it is not actually known to be.
+                sandbox: $this->isSandbox() ?? false,
             ),
         ];
     }

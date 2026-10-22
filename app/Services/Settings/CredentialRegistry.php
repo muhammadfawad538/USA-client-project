@@ -115,36 +115,6 @@ final class CredentialRegistry
                 ],
             ],
 
-            'codeswholesale' => [
-                'title' => 'CodesWholesale',
-                'blurb' => 'Game keys. The postback secret authenticates the risk-score notifications they send back.',
-                'fields' => [
-                    'codeswholesale_base_url' => [
-                        'label'       => 'API base URL',
-                        'help'        => 'Sandbox and production are separate hosts.',
-                        'rule'        => 'nullable|url|max:255',
-                        'placeholder' => 'https://sandbox.codeswholesale.com',
-                    ],
-                    'codeswholesale_client_id' => [
-                        'label' => 'Client ID',
-                        'help'  => 'Identifies the application.',
-                        'rule'  => 'nullable|string|max:255',
-                    ],
-                    'codeswholesale_client_secret' => [
-                        'label'  => 'Client secret',
-                        'help'   => 'Exchanged with the ID above for an access token.',
-                        'secret' => true,
-                        'rule'   => 'nullable|string|max:500',
-                    ],
-                    'codeswholesale_postback_secret' => [
-                        'label'  => 'Postback secret',
-                        'help'   => 'Verifies inbound notifications really came from CodesWholesale.',
-                        'secret' => true,
-                        'rule'   => 'nullable|string|max:500',
-                    ],
-                ],
-            ],
-
             'g2g_core' => [
                 'title' => 'G2G marketplace',
                 'blurb' => 'Where products are listed and orders arrive from. The secret key signs every call.',
@@ -228,6 +198,24 @@ final class CredentialRegistry
                     'g2a_api_secret' => [
                         'label'  => 'API secret',
                         'help'   => 'Used to obtain an access token.',
+                        'secret' => true,
+                        'rule'   => 'nullable|string|max:500',
+                    ],
+                ],
+            ],
+
+            'g2a_merchant' => [
+                'title' => 'G2A Merchant API (inbound)',
+                'blurb' => 'What G2A uses to call DigVault back for reservations and orders -- the opposite direction from the credentials above. Generate a Client ID and Client Secret here (any strong random value), then give G2A those two plus the Token URL and API URL below, in their Merchant API registration screen.',
+                'fields' => [
+                    'g2a_merchant_client_id' => [
+                        'label' => 'Client ID (give to G2A)',
+                        'help'  => 'Any value you choose -- G2A puts this in their "Client ID" field.',
+                        'rule'  => 'nullable|string|max:191',
+                    ],
+                    'g2a_merchant_client_secret' => [
+                        'label'  => 'Client secret (give to G2A)',
+                        'help'   => 'Any strong random value -- G2A puts this in their "Client secret" field.',
                         'secret' => true,
                         'rule'   => 'nullable|string|max:500',
                     ],

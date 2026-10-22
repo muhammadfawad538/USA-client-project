@@ -221,8 +221,21 @@ class MatchReviewControllerTest extends TestCase
     }
 
     // ------------------------------------------------ manual G2G product URL/ID
+    //
+    // OBSOLETE (2 of the original 4) -- these covered the retired "Manual G2G
+    // Product" paste-a-URL field successfully extracting an id from a URL
+    // (see MatchReviewController::extractG2GProductId()'s own commented-out
+    // branch, and the Blade view's comment). That extraction no longer
+    // happens, so these two no longer hold. Commented out rather than
+    // deleted, in case brand coverage ever regresses and this is needed
+    // again. The other two original tests in this group
+    // (test_a_url_ending_in_a_generic_path_segment_is_refused,
+    // test_an_unparseable_manual_value_is_refused_with_a_message) still pass
+    // unchanged -- a URL is still refused with the same message as before,
+    // it is just never parsed first -- so they are left active below,
+    // alongside test_a_bare_manual_id_is_saved_unchanged.
 
-    /** A pasted G2G product URL with a product_id query param is resolved to the id. */
+    /*
     public function test_a_manual_g2g_product_url_with_a_query_param_is_extracted(): void
     {
         $this->actingAs($this->admin)
@@ -239,7 +252,6 @@ class MatchReviewControllerTest extends TestCase
         ]);
     }
 
-    /** A pasted G2G product URL with the id as the last path segment is extracted. */
     public function test_a_manual_g2g_product_url_with_a_path_segment_is_extracted(): void
     {
         $this->actingAs($this->admin)
@@ -255,14 +267,8 @@ class MatchReviewControllerTest extends TestCase
             'g2g_product_id' => 'freefire-diamonds-topup',
         ]);
     }
+    */
 
-    /**
-     * The exact defect found on product 2910: a URL ending in a generic path
-     * segment ("/offer/group") is not a product page, and "group" is not a
-     * product id. Saving it used "group" as the G2G product id, and the sync
-     * later failed with "offer_attributes is required" because G2G has no such
-     * product. This must be refused at save time instead.
-     */
     public function test_a_url_ending_in_a_generic_path_segment_is_refused(): void
     {
         Queue::fake();

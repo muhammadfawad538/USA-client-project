@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\SyncProductToG2AJob;
 use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceMatchReview;
 use App\Models\MarketplaceOrder;
@@ -235,13 +236,20 @@ class MatchReviewController extends Controller
 
         // Publish the mapping immediately rather than leaving it for the next
         // scheduled drift check, which could be hours away. Locked briefly per
-        // product so saving the same mapping twice in quick succession (a double
-        // click, a resubmit) queues one sync, not two.
-        if ($marketplace === MarketplaceOrder::MARKETPLACE_G2G && $product !== null) {
-            $lock = Cache::lock('g2g-sync-dispatch:'.$product->id, 10);
+        // product (and per marketplace, so a G2G save and a G2A save for the
+        // same product never share a lock) so saving the same mapping twice in
+        // quick succession (a double click, a resubmit) queues one sync, not two.
+        $syncJob = match ($marketplace) {
+            MarketplaceOrder::MARKETPLACE_G2G => SyncProductToG2GJob::class,
+            MarketplaceOrder::MARKETPLACE_G2A => SyncProductToG2AJob::class,
+            default                            => null,
+        };
+
+        if ($syncJob !== null && $product !== null) {
+            $lock = Cache::lock($marketplace.'-sync-dispatch:'.$product->id, 10);
 
             if ($lock->get()) {
-                SyncProductToG2GJob::dispatch($product);
+                $syncJob::dispatch($product);
             }
         }
 
@@ -256,29 +264,25 @@ class MatchReviewController extends Controller
     }
 
     /**
-     * Path segments that are part of G2G's site structure, never a product id.
-     *
-     * "group" is what sent product 2910's mapping to G2G as a product id and got
-     * "offer_attributes is required" back -- .../offer/group?... is a grouped-offer
-     * view, not a product page, and the trailing segment is UI, not an identifier.
-     */
-    private const GENERIC_URL_SEGMENTS = [
-        'offer', 'offers', 'group', 'groups', 'product', 'products',
-        'category', 'categories', 'item', 'items', 'detail', 'details',
-        'view', 'listing', 'listings', 'store', 'shop', 'search', 'browse',
-    ];
-
-    /**
      * The G2G product id out of whatever an operator pasted.
      *
      * A bare id or slug -- what the search picker sends, and what an operator might
      * type from memory -- never contains "/" or "?", so it passes straight through.
-     * Anything that does is treated as a URL copied from G2G's own site: the id is
-     * read from a product_id-style query parameter when there is one, since that's
-     * unambiguous. Failing that, the last path segment is tried, but only if it
-     * actually looks like a product id rather than a page of G2G's own site -- a
-     * bare word with no separator, or one on the stoplist above, is refused rather
-     * than guessed at.
+     *
+     * Anything that does was, until now, treated as a URL copied from G2G's own
+     * site and parsed down to the id it pointed at. That parsing existed only for
+     * the "Manual G2G Product" paste-a-URL field, now retired (G2G brands are
+     * fully synced, so the search picker above always finds a candidate) --
+     * commented out below rather than deleted, in case brand coverage ever
+     * regresses and this is needed again. A value that still contains "/" or "?"
+     * today (nothing in the current UI sends one) is simply refused rather than
+     * parsed.
+     *
+     * private const GENERIC_URL_SEGMENTS = [
+     *     'offer', 'offers', 'group', 'groups', 'product', 'products',
+     *     'category', 'categories', 'item', 'items', 'detail', 'details',
+     *     'view', 'listing', 'listings', 'store', 'shop', 'search', 'browse',
+     * ];
      */
     private function extractG2GProductId(string $raw): ?string
     {
@@ -292,53 +296,61 @@ class MatchReviewController extends Controller
             return $raw;
         }
 
-        $url   = preg_match('#^https?://#i', $raw) ? $raw : 'https://'.ltrim($raw, '/');
-        $parts = parse_url($url);
+        return null;
 
-        if ($parts === false) {
-            return null;
-        }
-
-        if (! empty($parts['query'])) {
-            parse_str($parts['query'], $query);
-
-            foreach (['product_id', 'productId', 'pid'] as $key) {
-                if (! empty($query[$key])) {
-                    return trim((string) $query[$key]);
-                }
-            }
-        }
-
-        $segments = array_values(array_filter(explode('/', trim($parts['path'] ?? '', '/')), fn ($s) => $s !== ''));
-
-        if ($segments === []) {
-            return null;
-        }
-
-        $candidate = end($segments);
-
-        return $this->looksLikeG2GProductId($candidate) ? $candidate : null;
+        /*
+         * $url   = preg_match('#^https?://#i', $raw) ? $raw : 'https://'.ltrim($raw, '/');
+         * $parts = parse_url($url);
+         *
+         * if ($parts === false) {
+         *     return null;
+         * }
+         *
+         * if (! empty($parts['query'])) {
+         *     parse_str($parts['query'], $query);
+         *
+         *     foreach (['product_id', 'productId', 'pid'] as $key) {
+         *         if (! empty($query[$key])) {
+         *             return trim((string) $query[$key]);
+         *         }
+         *     }
+         * }
+         *
+         * $segments = array_values(array_filter(explode('/', trim($parts['path'] ?? '', '/')), fn ($s) => $s !== ''));
+         *
+         * if ($segments === []) {
+         *     return null;
+         * }
+         *
+         * $candidate = end($segments);
+         *
+         * return $this->looksLikeG2GProductId($candidate) ? $candidate : null;
+         */
     }
 
-    /**
+    /*
      * Whether a path segment plausibly names a G2G product, rather than a page of
      * G2G's own site. Every real id seen so far is either a UUID or a slug built
      * from more than one word -- "nflx-eur-25-eu", "lgc_game_25055" -- so a single
      * bare word is treated as navigation, not an identifier.
+     *
+     * OBSOLETE alongside the URL-parsing branch above -- only ever called from
+     * it. Left commented out rather than deleted, for the same reason.
+     *
+     * private function looksLikeG2GProductId(string $segment): bool
+     * {
+     *     if (in_array(strtolower($segment), self::GENERIC_URL_SEGMENTS, true)) {
+     *         return false;
+     *     }
+     *
+     *     $isUuid = (bool) preg_match(
+     *         '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i',
+     *         $segment
+     *     );
+     *
+     *     return $isUuid || preg_match('/[-_]/', $segment) === 1;
+     * }
      */
-    private function looksLikeG2GProductId(string $segment): bool
-    {
-        if (in_array(strtolower($segment), self::GENERIC_URL_SEGMENTS, true)) {
-            return false;
-        }
-
-        $isUuid = (bool) preg_match(
-            '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i',
-            $segment
-        );
-
-        return $isUuid || preg_match('/[-_]/', $segment) === 1;
-    }
 
     /**
      * Drop an override and put the product back in the queue, so the next sync

@@ -33,6 +33,9 @@
                     </div>
                     <h2 class="fw-black text-dark mb-2" style="letter-spacing:-0.02em;">{{ number_format($totalProducts) }}
                     </h2>
+                    <div class="text-muted" style="font-size: 0.72rem;">
+                        Every product row, regardless of whether a supplier currently offers it.
+                    </div>
                 </div>
             </div>
         </div>
@@ -132,11 +135,16 @@
                             style="width:34px;height:34px;background:#f59e0b;font-size:1rem;">
                             <i class="bi bi-box"></i>
                         </div>
-                        <span class="fw-semibold text-secondary text-sm">No Supplier Stock</span>
+                        <span class="fw-semibold text-secondary text-sm">No Active Supplier Offer</span>
                     </div>
                     <h2 class="fw-black text-dark mb-0" style="letter-spacing:-0.02em;">
                         {{ number_format($unsourcedProducts) }}
                     </h2>
+                    <div class="text-muted mt-1" style="font-size: 0.72rem;">
+                        No supplier offer that is currently in stock and not paused -- see
+                        <a href="{{ route('admin.suppliers.status.index') }}">Integrations</a> for how many have
+                        no supplier offer at all.
+                    </div>
                 </div>
             </div>
         </div>

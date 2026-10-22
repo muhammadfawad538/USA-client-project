@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\MarketplaceListing;
+use App\Jobs\SyncProductToG2AJob;
 use App\Jobs\SyncProductToG2GJob;
 use App\Models\Product;
 use Illuminate\Http\JsonResponse;
@@ -73,9 +74,8 @@ class MarketplaceListingsController extends Controller
             ], 422);
         }
 
-        // G2G is the only marketplace with a push path today. G2A is built but its
-        // account is not configured yet, and Eneba has not started, so anything else
-        // is counted and reported rather than silently skipped.
+        // G2G and G2A both have a real push path; Eneba has not started, so
+        // anything else is counted and reported rather than silently skipped.
         $pushed = 0;
         $unsupported = 0;
 
@@ -84,38 +84,51 @@ class MarketplaceListingsController extends Controller
                 continue;
             }
 
-            if ($marketplace !== MarketplaceListing::MARKETPLACE_G2G) {
+            if ($marketplace === MarketplaceListing::MARKETPLACE_G2G) {
+                if (! $listing->product->g2gMapping()->exists()) {
+                    $listing->product->g2gMapping()->create([
+                        'profit_margin' => 15.00,
+                        'status'        => 'pending',
+                    ]);
+                    $listing->product->unsetRelation('g2gMapping');
+                }
+
+                SyncProductToG2GJob::dispatch($listing->product);
+                $pushed++;
+            } elseif ($marketplace === MarketplaceListing::MARKETPLACE_G2A) {
+                // No pre-created mapping row needed here the way G2G's is above --
+                // SyncProductToG2AJob resolves (or fails closed to Match Review)
+                // automatically via G2AProductMatcher on its own.
+                SyncProductToG2AJob::dispatch($listing->product);
+                $pushed++;
+            } else {
                 $unsupported++;
-                continue;
             }
-
-            if (! $listing->product->g2gMapping()->exists()) {
-                $listing->product->g2gMapping()->create([
-                    'profit_margin' => 15.00,
-                    'status'        => 'pending',
-                ]);
-                $listing->product->unsetRelation('g2gMapping');
-            }
-
-            SyncProductToG2GJob::dispatch($listing->product);
-            $pushed++;
         }
 
         return response()->json([
             'status'  => 'success',
             'message' => $unsupported > 0
-                ? sprintf('%d queued for G2G. %d skipped: no push path for that marketplace yet.', $pushed, $unsupported)
+                ? sprintf('%d queued for %s. %d skipped: no push path for that marketplace yet.', $pushed, strtoupper($marketplace), $unsupported)
                 : sprintf('%d listing(s) queued for %s.', $pushed, strtoupper($marketplace)),
         ]);
     }
 
+    /** The only two marketplaces the Enablement filter below can be scoped to. */
+    private const ENABLEMENT_MARKETPLACES = [
+        MarketplaceListing::MARKETPLACE_G2G,
+        MarketplaceListing::MARKETPLACE_G2A,
+    ];
+
     public function index(Request $request): View
     {
-        $search   = trim((string) $request->query('q', ''));
-        $filter   = $request->query('listed', 'all');
-        $supplier = trim((string) $request->query('supplier', ''));
-        $category = trim((string) $request->query('category', ''));
-        $region   = trim((string) $request->query('region', ''));
+        $search      = trim((string) $request->query('q', ''));
+        $filter      = $request->query('listed', 'all');
+        $supplier    = trim((string) $request->query('supplier', ''));
+        $category    = trim((string) $request->query('category', ''));
+        $region      = trim((string) $request->query('region', ''));
+        $marketplace = $this->enablementMarketplace($request);
+        $enablement  = $this->enablementState($request);
 
         $products = $this->filteredProductsQuery($request)
             ->with('marketplaceListings')
@@ -125,6 +138,11 @@ class MarketplaceListingsController extends Controller
 
         return view('admin.marketplace-listings.index', [
             'products' => $products,
+            // The same cap bulkToggle() itself enforces -- surfaced to the view so
+            // the "Enable G2G/G2A" header controls can refuse a too-large selection
+            // with a clear message instead of letting the request hit that limit
+            // server-side and silently do nothing.
+            'bulkLimit' => self::BULK_LIMIT,
             'search'    => $search,
             'filter'    => $filter,
             'supplier'  => $supplier,
@@ -135,6 +153,11 @@ class MarketplaceListingsController extends Controller
                 ->select('region_code')->distinct()->orderBy('region_code')->pluck('region_code'),
             'suppliers' => \App\Models\SupplierProductOffer::query()
                 ->select('supplier_key')->distinct()->orderBy('supplier_key')->pluck('supplier_key'),
+            // The client's second Listings requirement: find products that are
+            // (not) enabled for a specific marketplace, independent of the
+            // existing "listed=" summary-card filter above (left untouched).
+            'enablementMarketplace' => $marketplace,
+            'enablementState'       => $enablement,
             'counts'   => [
                 'g2g'   => MarketplaceListing::forMarketplace('g2g')->enabled()->count(),
                 'g2a'   => MarketplaceListing::forMarketplace('g2a')->enabled()->count(),
@@ -156,14 +179,33 @@ class MarketplaceListingsController extends Controller
      *
      * Region, asked for on 25 Aug. It decides storefront reach, so being able to
      * work through one region at a time matters when deciding what to list.
+     *
+     * Marketplace + Enablement, the client's second Listings requirement: unlike
+     * "listed=" above (which only ever means "enabled", for one marketplace or
+     * for none at all), this can also find the *opposite* -- products NOT
+     * enabled for one specific marketplace, the thing "listed=none" cannot
+     * express (that one means not enabled anywhere, not "not on G2G
+     * specifically"). Deliberately a separate pair of params rather than
+     * folding into "listed=", so neither one has to change shape and every
+     * existing "listed=" link/test keeps meaning exactly what it already does.
+     *
+     * Enablement still applies with Marketplace left at "All marketplaces" --
+     * it only changes *which* listing row(s) count: with one marketplace
+     * chosen, forMarketplace() scopes to exactly that one; with "All", the
+     * relation is left unscoped, so "Enabled" means enabled on G2G OR G2A
+     * (any row at all) and "Not enabled" means not enabled on either (no
+     * qualifying row at all) -- the same OR/AND-across-both reading the
+     * client asked for.
      */
     private function filteredProductsQuery(Request $request)
     {
-        $search   = trim((string) $request->query('q', ''));
-        $filter   = $request->query('listed', 'all');
-        $supplier = trim((string) $request->query('supplier', ''));
-        $category = trim((string) $request->query('category', ''));
-        $region   = trim((string) $request->query('region', ''));
+        $search      = trim((string) $request->query('q', ''));
+        $filter      = $request->query('listed', 'all');
+        $supplier    = trim((string) $request->query('supplier', ''));
+        $category    = trim((string) $request->query('category', ''));
+        $region      = trim((string) $request->query('region', ''));
+        $marketplace = $this->enablementMarketplace($request);
+        $enablement  = $this->enablementState($request);
 
         return Product::query()
             ->when($search !== '', fn ($q) => $q->where('name', 'like', '%'.$search.'%'))
@@ -176,7 +218,35 @@ class MarketplaceListingsController extends Controller
             ->when($filter === 'g2a', fn ($q) => $q->whereHas('marketplaceListings',
                 fn ($l) => $l->forMarketplace('g2a')->enabled()))
             ->when($filter === 'none', fn ($q) => $q->whereDoesntHave('marketplaceListings',
-                fn ($l) => $l->enabled()));
+                fn ($l) => $l->enabled()))
+            ->when($enablement === 'enabled', fn ($q) => $q->whereHas('marketplaceListings', function ($l) use ($marketplace) {
+                if ($marketplace !== null) {
+                    $l->forMarketplace($marketplace);
+                }
+                $l->enabled();
+            }))
+            ->when($enablement === 'not_enabled', fn ($q) => $q->whereDoesntHave('marketplaceListings', function ($l) use ($marketplace) {
+                if ($marketplace !== null) {
+                    $l->forMarketplace($marketplace);
+                }
+                $l->enabled();
+            }));
+    }
+
+    /** The Enablement filter's marketplace, or null if "All marketplaces" (the filter's own default/off state). */
+    private function enablementMarketplace(Request $request): ?string
+    {
+        $value = trim((string) $request->query('marketplace', ''));
+
+        return in_array($value, self::ENABLEMENT_MARKETPLACES, true) ? $value : null;
+    }
+
+    /** 'enabled' | 'not_enabled' | 'all' (the default -- no constraint, same as the marketplace being unset). */
+    private function enablementState(Request $request): string
+    {
+        $value = $request->query('enablement', 'all');
+
+        return in_array($value, ['enabled', 'not_enabled'], true) ? $value : 'all';
     }
 
     /**
@@ -245,12 +315,29 @@ class MarketplaceListingsController extends Controller
         $product = Product::find($validated['product_id']);
         $market  = strtoupper($validated['marketplace']);
 
+        // G2A has no admin "sync" button the way G2G's product list does (see
+        // ProductsController::syncSingleProduct/syncBulkProducts), and its own
+        // scheduled drift refresh (listings:refresh --marketplace=g2a) could be
+        // hours away -- so enabling it here is what has to publish the first
+        // offer, not a separate step an operator would otherwise forget. G2G is
+        // deliberately left untouched: its own existing sync buttons already
+        // cover this, and dispatching here too would just double the push.
+        $dispatchedImmediately = $validated['enabled']
+            && $product !== null
+            && $validated['marketplace'] === MarketplaceListing::MARKETPLACE_G2A;
+
+        if ($dispatchedImmediately) {
+            SyncProductToG2AJob::dispatch($product);
+        }
+
         return response()->json([
             'status'  => true,
             'enabled' => $listing->is_enabled,
-            'message' => $validated['enabled']
-                ? sprintf('"%s" will be listed on %s at the next sync.', $product->name, $market)
-                : sprintf('"%s" will no longer be pushed to %s.', $product->name, $market),
+            'message' => match (true) {
+                $dispatchedImmediately => sprintf('"%s" has been queued for %s sync.', $product->name, $market),
+                $validated['enabled']  => sprintf('"%s" will be listed on %s at the next sync.', $product->name, $market),
+                default                => sprintf('"%s" will no longer be pushed to %s.', $product->name, $market),
+            },
         ]);
     }
 

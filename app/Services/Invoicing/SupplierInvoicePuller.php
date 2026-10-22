@@ -90,19 +90,53 @@ class SupplierInvoicePuller
 
             // Recorded by (source, external_id), so pulling the same window twice
             // updates the row rather than creating a second one. That matters
-            // because the schedule deliberately overlaps its windows.
-            $this->recorder->supplierPurchase(
+            // because the schedule deliberately overlaps its windows -- true for
+            // either branch below, since both ultimately call
+            // InvoiceRecorder::record()'s own updateOrCreate.
+            //
+            // A connector reporting isWalletTopUp (Zendit's own CREDIT
+            // transactions) is our own money moving into the wallet, not stock
+            // bought -- recorded as a wallet top-up so it never inflates
+            // supplier-purchase expenses, and kept out of the download-file
+            // attempt below, since a top-up has no document to fetch.
+            if ($invoice->isWalletTopUp) {
+                $recordedInvoice = $this->recorder->walletTopUp(
+                    supplier: $key,
+                    externalId: $invoice->invoiceId,
+                    amount: $invoice->amount,
+                    currency: $invoice->currency,
+                    issuedAt: $invoice->issuedAt,
+                    meta: array_filter(['pulled_at' => now()->toDateTimeString()]),
+                );
+
+                $recorded++;
+
+                continue;
+            }
+
+            $recordedInvoice = $this->recorder->supplierPurchase(
                 supplier: $key,
                 externalId: $invoice->invoiceId,
                 amount: $invoice->amount,
                 currency: $invoice->currency,
                 issuedAt: $invoice->issuedAt,
                 orderReference: $invoice->orderReference,
-                meta: array_filter([
-                    'download_url' => $invoice->downloadUrl,
-                    'pulled_at'    => now()->toDateTimeString(),
-                ]),
+                meta: array_filter(['pulled_at' => now()->toDateTimeString()]),
+                downloadUrl: $invoice->downloadUrl,
             );
+
+            // Best-effort, right away: most invoices will already be
+            // downloadable the moment they are recorded. A failure here
+            // leaves the row PENDING/FAILED for a human or a later retry to
+            // pick up -- it must never stop the rest of this supplier's
+            // invoices, or the others in pullAll(), from being recorded.
+            if ($recordedInvoice->download_url !== null && $recordedInvoice->file_path === null) {
+                try {
+                    $this->recorder->downloadFile($recordedInvoice);
+                } catch (Throwable $e) {
+                    Log::warning('[INVOICE PULL] '.$key.' invoice file could not be downloaded: '.$e->getMessage());
+                }
+            }
 
             $recorded++;
         }

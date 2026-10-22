@@ -25,5 +25,12 @@ class DatabaseSeeder extends Seeder
                 'email_verified_at' => now(),
             ]
         );
+
+        // The three standard discount-markup tiers. Was written but never
+        // wired here, so a fresh environment got only the negative tier the
+        // 2026-08-05 migration inserts directly -- updateOrCreate, so running
+        // this again never duplicates or overwrites an operator's own edits
+        // to an already-existing tier's percentage.
+        $this->call(MarkupRuleSeeder::class);
     }
 }

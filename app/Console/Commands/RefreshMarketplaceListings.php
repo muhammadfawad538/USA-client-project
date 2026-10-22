@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Jobs\SyncProductToG2AJob;
 use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceListing;
 use App\Services\Pricing\PricingEngine;
@@ -84,8 +85,11 @@ class RefreshMarketplaceListings extends Command
             if ($listing->marketplace === MarketplaceListing::MARKETPLACE_G2G) {
                 SyncProductToG2GJob::dispatch($product);
                 $pushed++;
+            } elseif ($listing->marketplace === MarketplaceListing::MARKETPLACE_G2A) {
+                SyncProductToG2AJob::dispatch($product);
+                $pushed++;
             } else {
-                // G2A and Eneba have no push path yet. Counted rather than silently
+                // Eneba has no push path yet. Counted rather than silently
                 // ignored, so the number of stale listings is visible.
                 $skipped++;
             }

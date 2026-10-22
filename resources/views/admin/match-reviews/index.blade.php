@@ -209,14 +209,19 @@
                         style="max-height:280px;overflow-y:auto;border-color:#e2e8f0 !important;"></div>
 
                     {{--
-                        Typing the id in directly is not an edge case on G2G.
+                        OBSOLETE -- "Manual G2G Product" paste-an-id-or-URL field.
 
-                        G2G lists only a thousand brands per service, so anything past
-                        that — Aircash, Paysafecard, Netflix — never appears in the
-                        search above no matter what is typed. It is on G2G, it just
-                        cannot be listed through the API, and this is the only way to
-                        reach it.
-                    --}}
+                        Was the only way to reach a brand past G2G's thousand-brand-
+                        per-service listing cap (Aircash, Paysafecard, Netflix), which
+                        never appeared in the search picker above no matter what was
+                        typed. G2G brands are now fully synced, so the search picker
+                        above always finds a candidate and this fallback is no longer
+                        needed. Commented out rather than deleted, in case brand
+                        coverage ever regresses and this is needed again -- see the
+                        matching commented-out block in MatchReviewController::store()
+                        and the (also commented out) extractG2GProductId()/
+                        looksLikeG2GProductId()/GENERIC_URL_SEGMENTS below it.
+
                     <label class="form-label fw-semibold mt-3" style="font-size:0.82rem;">
                         Manual G2G Product
                     </label>
@@ -225,6 +230,7 @@
                     <div class="form-text" style="font-size:0.75rem;">
                         Use this when the product isn't in the search above. Paste the G2G product URL, or the exact ID.
                     </div>
+                    --}}
                     <div id="manualIdError" class="text-danger mt-1" style="font-size:0.78rem;" hidden></div>
 
                     {{-- The four the client asked to be able to pin explicitly. --}}
@@ -357,7 +363,7 @@
                     document.getElementById('mapProductId').value = btn.dataset.productId;
                     document.getElementById('mapModalProduct').textContent = btn.dataset.productName;
                     document.getElementById('mapNote').value = '';
-                    ['mapManualId','lockCategory','lockRegion','lockPlatform','lockValue','lockCurrency']
+                    ['lockCategory','lockRegion','lockPlatform','lockValue','lockCurrency']
                         .forEach(id => { document.getElementById(id).value = ''; });
                     hideManualIdError();
                     selected = null;
@@ -368,15 +374,16 @@
                 });
             });
 
-            // A typed id or pasted URL is as valid as a picked one, and for brands
-            // past G2G's listing cap it is the only option, so the save button
-            // follows either.
-            const manualIdEl = document.getElementById('mapManualId');
-
-            manualIdEl.addEventListener('input', () => {
-                hideManualIdError();
-                saveBtn.disabled = !manualIdEl.value.trim() && !selected;
-            });
+            // OBSOLETE -- the "Manual G2G Product" paste-an-id-or-URL field this
+            // wired up. Commented out alongside the Blade field above; see its own
+            // comment for why. The save button now follows the search picker alone.
+            //
+            // const manualIdEl = document.getElementById('mapManualId');
+            //
+            // manualIdEl.addEventListener('input', () => {
+            //     hideManualIdError();
+            //     saveBtn.disabled = !manualIdEl.value.trim() && !selected;
+            // });
 
             const lockedValue = id => {
                 const v = document.getElementById(id).value.trim();
@@ -384,16 +391,14 @@
             };
 
             saveBtn.addEventListener('click', () => {
-                const manualId = manualIdEl.value.trim();
-
-                if (!selected && !manualId) return;
+                if (!selected) return;
 
                 hideManualIdError();
                 saveBtn.disabled = true;
                 post(routes.store, {
                     product_id: parseInt(document.getElementById('mapProductId').value, 10),
-                    g2g_product_id: manualId || selected.id,
-                    g2g_product_name: manualId ? null : selected.name,
+                    g2g_product_id: selected.id,
+                    g2g_product_name: selected.name,
                     locked_category: lockedValue('lockCategory'),
                     locked_region: lockedValue('lockRegion'),
                     locked_platform: lockedValue('lockPlatform'),

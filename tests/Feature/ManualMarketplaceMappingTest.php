@@ -2,11 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SyncProductToG2AJob;
+use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceMatchReview;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
 /**
@@ -206,6 +209,48 @@ class ManualMarketplaceMappingTest extends TestCase
             MarketplaceMatchReview::forMarketplace('g2a')->sole()->status,
             'Mapping on one marketplace says nothing about the other'
         );
+    }
+
+    // ------------------------------------------------- publishing on save
+
+    /** Resolving a G2A match review (saving its override) must publish it, the same as G2G already does. */
+    public function test_saving_a_g2a_mapping_dispatches_its_sync_job(): void
+    {
+        Queue::fake();
+
+        $product = $this->product();
+
+        $this->save(['marketplace' => 'g2a', 'product_id' => $product->id, 'search_term' => 'Netflix 25 EUR'])
+            ->assertOk();
+
+        Queue::assertPushed(SyncProductToG2AJob::class);
+    }
+
+    /** Saving a G2A mapping must never also dispatch G2G's own job. */
+    public function test_saving_a_g2a_mapping_does_not_dispatch_g2g(): void
+    {
+        Queue::fake();
+
+        $product = $this->product();
+
+        $this->save(['marketplace' => 'g2a', 'product_id' => $product->id, 'search_term' => 'Netflix 25 EUR'])
+            ->assertOk();
+
+        Queue::assertNotPushed(SyncProductToG2GJob::class);
+    }
+
+    /** A rapid double-save for the same product/marketplace still only queues one sync. */
+    public function test_saving_a_g2a_mapping_twice_in_quick_succession_only_queues_one_sync(): void
+    {
+        Queue::fake();
+
+        $product = $this->product();
+        $payload = ['marketplace' => 'g2a', 'product_id' => $product->id, 'search_term' => 'Netflix 25 EUR'];
+
+        $this->save($payload)->assertOk();
+        $this->save($payload)->assertOk();
+
+        Queue::assertPushed(SyncProductToG2AJob::class, 1);
     }
 
     /** A viewer must not be able to change a mapping. */

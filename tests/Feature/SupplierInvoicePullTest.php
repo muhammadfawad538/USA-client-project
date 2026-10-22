@@ -12,6 +12,7 @@ use App\Services\Suppliers\SupplierRegistry;
 use Carbon\CarbonInterface;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 /**
@@ -29,6 +30,7 @@ class SupplierInvoicePullTest extends TestCase
     {
         parent::setUp();
         Http::preventStrayRequests();
+        Storage::fake('local');
 
         config(['services.tax_fx.rates' => ['USD' => 1.6, 'EUR' => 1.8]]);
     }
@@ -109,7 +111,9 @@ class SupplierInvoicePullTest extends TestCase
             issuedAt: now()->subDay(),
             amount: $overrides['amount'] ?? 100.00,
             currency: array_key_exists('currency', $overrides) ? $overrides['currency'] : 'USD',
+            downloadUrl: $overrides['downloadUrl'] ?? null,
             orderReference: $overrides['ref'] ?? 'ORDER-1',
+            isWalletTopUp: $overrides['isWalletTopUp'] ?? false,
         );
     }
 
@@ -129,6 +133,96 @@ class SupplierInvoicePullTest extends TestCase
         $this->assertSame('INV-1', $invoice->external_id);
         $this->assertSame('USD', $invoice->currency);
         $this->assertSame('ORDER-1', $invoice->order_reference);
+        // No download_url on this fixture -- nothing further is ever expected.
+        $this->assertSame(Invoice::STATUS_GENERATED, $invoice->status);
+    }
+
+    /** A connector reporting a document link gets it fetched and stored as part of the same pull. */
+    public function test_an_invoice_with_a_download_link_is_fetched_during_the_same_pull(): void
+    {
+        Http::fake([
+            'supplier.test/*' => Http::response('pdf-bytes', 200, ['Content-Type' => 'application/pdf']),
+        ]);
+
+        $this->puller([$this->connector('relograde', [
+            $this->invoice(['id' => 'INV-DL', 'downloadUrl' => 'https://supplier.test/INV-DL.pdf']),
+        ])])->pullAll(now()->subWeek(), now());
+
+        $invoice = Invoice::where('external_id', 'INV-DL')->sole();
+
+        $this->assertSame(Invoice::STATUS_DOWNLOADED, $invoice->status);
+        $this->assertNotNull($invoice->file_path);
+        Storage::disk('local')->assertExists($invoice->file_path);
+    }
+
+    /** A supplier whose document link fails to fetch must not stop the rest of the pull. */
+    public function test_a_failed_download_does_not_stop_the_rest_of_the_pull(): void
+    {
+        Http::fake(['supplier.test/*' => Http::response('', 500)]);
+
+        $results = $this->puller([$this->connector('relograde', [
+            $this->invoice(['id' => 'INV-OK', 'downloadUrl' => null]),
+            $this->invoice(['id' => 'INV-BAD', 'downloadUrl' => 'https://supplier.test/INV-BAD.pdf']),
+        ])])->pullAll(now()->subWeek(), now());
+
+        $this->assertSame(2, $results['relograde']['recorded']);
+        $this->assertFalse($results['relograde']['failed']);
+
+        $this->assertSame(Invoice::STATUS_GENERATED, Invoice::where('external_id', 'INV-OK')->sole()->status);
+        $this->assertSame(Invoice::STATUS_FAILED, Invoice::where('external_id', 'INV-BAD')->sole()->status);
+    }
+
+    // --------------------------------------------------------- wallet top-ups
+
+    /**
+     * A connector-reported credit (Zendit's own CREDIT transactions) is
+     * recorded as a wallet top-up, not a supplier purchase -- it must never
+     * inflate what was spent on stock, and it has no document to fetch.
+     */
+    public function test_a_wallet_top_up_is_recorded_as_its_own_type_not_a_purchase(): void
+    {
+        $results = $this->puller([$this->connector('zendit', [
+            $this->invoice(['id' => 'TOPUP-1', 'amount' => 500.0, 'currency' => 'EUR', 'isWalletTopUp' => true]),
+        ])])->pullAll(now()->subWeek(), now());
+
+        $this->assertSame(1, $results['zendit']['recorded']);
+
+        $invoice = Invoice::where('source', 'zendit')->where('external_id', 'TOPUP-1')->sole();
+
+        $this->assertSame(Invoice::TYPE_WALLET_TOPUP, $invoice->type);
+        $this->assertSame(500.0, (float) $invoice->amount);
+        $this->assertSame('EUR', $invoice->currency);
+        $this->assertTrue($invoice->isPrepayment());
+        $this->assertFalse($invoice->isExpense(), 'A wallet top-up must never count as a supplier-purchase expense');
+        // Converted to NZD exactly like any other invoice -- no separate path.
+        $this->assertTrue($invoice->wasConverted());
+    }
+
+    /** An ordinary (non-credit) invoice from the same pull is unaffected -- still a supplier purchase. */
+    public function test_an_ordinary_invoice_alongside_a_wallet_top_up_is_still_a_supplier_purchase(): void
+    {
+        $this->puller([$this->connector('zendit', [
+            $this->invoice(['id' => 'ORD-1', 'isWalletTopUp' => false]),
+            $this->invoice(['id' => 'TOPUP-2', 'isWalletTopUp' => true]),
+        ])])->pullAll(now()->subWeek(), now());
+
+        $this->assertSame(Invoice::TYPE_SUPPLIER_PURCHASE, Invoice::where('external_id', 'ORD-1')->sole()->type);
+        $this->assertSame(Invoice::TYPE_WALLET_TOPUP, Invoice::where('external_id', 'TOPUP-2')->sole()->type);
+    }
+
+    /** Repeated polling (the schedule's deliberately overlapping window) must update the one row, not duplicate it. */
+    public function test_repeated_polling_does_not_duplicate_a_wallet_top_up(): void
+    {
+        $pull = fn () => $this->puller([$this->connector('zendit', [
+            $this->invoice(['id' => 'TOPUP-3', 'amount' => 250.0, 'isWalletTopUp' => true]),
+        ])])->pullAll(now()->subWeek(), now());
+
+        $pull();
+        $pull();
+        $pull();
+
+        $this->assertSame(1, Invoice::where('source', 'zendit')->where('external_id', 'TOPUP-3')->count());
+        $this->assertSame(250.0, (float) Invoice::where('external_id', 'TOPUP-3')->sole()->amount);
     }
 
     /**
@@ -192,11 +286,11 @@ class SupplierInvoicePullTest extends TestCase
      */
     public function test_a_failed_read_is_reported_as_failed_not_as_zero_invoices(): void
     {
-        $results = $this->puller([$this->connector('codeswholesale', [], readFailed: true)])
+        $results = $this->puller([$this->connector('acme', [], readFailed: true)])
             ->pullAll(now()->subWeek(), now());
 
-        $this->assertTrue($results['codeswholesale']['failed']);
-        $this->assertStringContainsString('not the same as having no invoices', $results['codeswholesale']['message']);
+        $this->assertTrue($results['acme']['failed']);
+        $this->assertStringContainsString('not the same as having no invoices', $results['acme']['message']);
     }
 
     /** A supplier that genuinely has none is a success, not a failure. */
@@ -216,11 +310,11 @@ class SupplierInvoicePullTest extends TestCase
     public function test_one_supplier_failing_does_not_stop_the_others(): void
     {
         $results = $this->puller([
-            $this->connector('codeswholesale', [], readFailed: true),
+            $this->connector('acme', [], readFailed: true),
             $this->connector('relograde', [$this->invoice()]),
         ])->pullAll(now()->subWeek(), now());
 
-        $this->assertTrue($results['codeswholesale']['failed']);
+        $this->assertTrue($results['acme']['failed']);
         $this->assertSame(1, $results['relograde']['recorded']);
     }
 

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SyncProductToG2AJob;
 use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceListing;
 use App\Models\Product;
@@ -161,6 +162,53 @@ class ListingRefreshTest extends TestCase
         $this->artisan('listings:refresh', ['--dry-run' => true]);
 
         Queue::assertNothingPushed();
+    }
+
+    // ------------------------------------------------------------- G2A
+
+    /** A drifted G2A listing is re-pushed via its own job, same as G2G. */
+    public function test_a_changed_price_queues_a_re_push_for_g2a(): void
+    {
+        Queue::fake();
+
+        $product = $this->product(cost: 30.00);
+        $this->listing($product, ['marketplace' => MarketplaceListing::MARKETPLACE_G2A]);
+
+        $this->artisan('listings:refresh')->assertExitCode(0);
+
+        Queue::assertPushed(SyncProductToG2AJob::class);
+        Queue::assertNotPushed(SyncProductToG2GJob::class);
+    }
+
+    /** --marketplace=g2a must never touch a drifted G2G listing. */
+    public function test_marketplace_scoping_leaves_the_other_marketplace_alone(): void
+    {
+        Queue::fake();
+
+        $g2gProduct = $this->product(cost: 30.00);
+        $this->listing($g2gProduct, ['marketplace' => MarketplaceListing::MARKETPLACE_G2G]);
+
+        $g2aProduct = Product::create([
+            'slug'                => 'amazon-50-eur-g2a',
+            'name'                => 'Amazon 50 EUR G2A',
+            'face_value_amount'   => 50.00,
+            'face_value_currency' => 'EUR',
+        ]);
+        SupplierProductOffer::create([
+            'product_id'      => $g2aProduct->id,
+            'supplier_key'    => 'relograde',
+            'supplier_sku'    => 'amazon-50-g2a',
+            'cost_price'      => 30.00,
+            'cost_price_usd'  => 30.00,
+            'currency'        => 'EUR',
+            'stock_available' => true,
+        ]);
+        $this->listing($g2aProduct, ['marketplace' => MarketplaceListing::MARKETPLACE_G2A]);
+
+        $this->artisan('listings:refresh', ['--marketplace' => 'g2a'])->assertExitCode(0);
+
+        Queue::assertPushed(SyncProductToG2AJob::class, 1);
+        Queue::assertNotPushed(SyncProductToG2GJob::class);
     }
 
     /**

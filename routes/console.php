@@ -60,6 +60,16 @@ Schedule::command('suppliers:pull-invoices --days=7')
     ->withoutOverlapping()
     ->runInBackground();
 
+// Retries any invoice document still PENDING or FAILED, independent of the
+// pull above's own 7-day lookback window -- a document that only becomes
+// available later than that would otherwise sit unfetched until someone
+// clicked "Retry" on the dashboard by hand. Offset from the pull itself so
+// it reads figures already settled rather than racing the same invoices.
+Schedule::command('invoices:retry-downloads')
+    ->dailyAt('04:40')
+    ->withoutOverlapping()
+    ->runInBackground();
+
 Schedule::command('suppliers:sync --supplier=reloadly')
     ->cron('50 */3 * * *')
     ->withoutOverlapping()
@@ -172,13 +182,22 @@ Schedule::command('g2g:sync-products --only-mapped')
     ->runInBackground()
     ->appendOutputTo(storage_path('logs/g2g-sync-products-mapped.log'));
 
+// G2A catalogue sync, daily -- keeps g2a_products current so
+// G2AProductMatcher (and therefore SyncProductToG2AJob's automatic matching)
+// has something fresh to match against. No brand/category fan-out needed,
+// unlike G2G -- see ProcessG2AProductsSync's own docblock. The existing
+// listings:refresh schedule (above, every 4 hours) already carries any
+// resulting drift out to G2A -- its own driftReason()/handle() branch on
+// MarketplaceListing::MARKETPLACE_G2A are already generic, nothing new is
+// needed there.
+Schedule::command('g2a:sync-products')
+    ->dailyAt('04:30')
+    ->withoutOverlapping()
+    ->runInBackground();
+
 /*
-| Still to add:
-|
-|   Schedule::command('suppliers:sync --supplier=codeswholesale')->cron('20 *\/6 * * *');
-|
-| CodesWholesale is left out until it connects: its sandbox has no client
-| registered and its live account is currently blocked at their end.
+| CodesWholesale was removed from scope at the client's request (never
+| connected -- see AppServiceProvider's own note on the removal).
 |
 | Brolexy was removed from scope at the client's request on 6 Aug.
 */

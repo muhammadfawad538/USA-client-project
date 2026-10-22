@@ -104,7 +104,9 @@
                                 <th class="py-3">Source / Reference</th>
                                 <th class="py-3 text-end">Original</th>
                                 <th class="py-3 text-end">NZD</th>
-                                <th class="py-3 pe-4">Conversion</th>
+                                <th class="py-3">Conversion</th>
+                                <th class="py-3">Document</th>
+                                <th class="py-3 pe-4"></th>
                             </tr>
                         </thead>
                         <tbody>
@@ -152,13 +154,46 @@
                                             <span class="text-muted">—</span>
                                         @endif
                                     </td>
-                                    <td class="py-3 pe-4 text-muted" style="font-size:0.72rem;max-width:340px;">
+                                    <td class="py-3 text-muted" style="font-size:0.72rem;max-width:340px;">
                                         {{ $invoice->conversionNote() }}
+                                    </td>
+                                    <td class="py-3" style="font-size:0.78rem;">
+                                        @if ($invoice->status === \App\Models\Invoice::STATUS_DOWNLOADED)
+                                            <a href="{{ route('admin.invoices.download', $invoice) }}"
+                                                class="btn btn-sm btn-outline-success py-0 px-2">
+                                                <i class="bi bi-download"></i> Download
+                                            </a>
+                                        @elseif ($invoice->status === \App\Models\Invoice::STATUS_PENDING)
+                                            <button type="button"
+                                                class="btn btn-sm btn-outline-secondary py-0 px-2 retry-download-btn"
+                                                data-url="{{ route('admin.invoices.retry.download', $invoice) }}">
+                                                <i class="bi bi-arrow-clockwise"></i> Pending
+                                            </button>
+                                        @elseif ($invoice->status === \App\Models\Invoice::STATUS_FAILED)
+                                            <button type="button"
+                                                class="btn btn-sm btn-outline-danger py-0 px-2 retry-download-btn"
+                                                data-url="{{ route('admin.invoices.retry.download', $invoice) }}">
+                                                <i class="bi bi-arrow-clockwise"></i> Retry
+                                            </button>
+                                        @else
+                                            <span class="text-muted">—</span>
+                                        @endif
+                                    </td>
+                                    <td class="py-3 pe-4 text-end">
+                                        <form method="POST" action="{{ route('admin.invoices.destroy', $invoice) }}"
+                                            onsubmit="return confirm('Remove this invoice record? This cannot be undone.');">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2"
+                                                title="Delete this invoice record">
+                                                <i class="bi bi-trash"></i>
+                                            </button>
+                                        </form>
                                     </td>
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="6" class="text-center py-5">
+                                    <td colspan="8" class="text-center py-5">
                                         <i class="bi bi-receipt d-block mb-2"
                                             style="font-size:2rem;color:#94a3b8;"></i>
                                         <div class="fw-bold text-dark">No invoices yet</div>
@@ -180,6 +215,73 @@
             Amounts are converted using rates published by <strong>{{ $fxSource }}</strong>, captured at the time of
             each transaction. The rate and its date are stored on every invoice, so a figure can always be traced back
             to its source.
+        </div>
+
+        {{-- G2A's own official API documentation states plainly that billing/invoices are
+             not API-accessible at all ("get in touch with our Seller Support team") --
+             confirmed by reading it directly, not assumed. G2G's commission arrives as a
+             monthly email (G2GService has no invoice endpoint). A wallet top-up is likewise
+             something an operator does, not something every supplier reports back. This is
+             the honest way each gets into the books: recorded by hand, with the document
+             attached when there is one, rather than this screen pretending to auto-fetch
+             from an endpoint nobody has confirmed exists. --}}
+        <div class="card premium-neo-card shadow-none mt-4">
+            <div class="card-body p-4">
+                <h6 class="fw-bold text-dark mb-1" style="font-size: 0.9rem;">
+                    <i class="bi bi-pencil-square me-1"></i> Record an invoice manually
+                </h6>
+                <p class="text-muted mb-3" style="font-size: 0.76rem;">
+                    For anything with no API to pull from -- a G2G commission invoice (emailed
+                    monthly, not fetchable), a G2A fee (per G2A's own API documentation, billing is
+                    not API-accessible at all -- contact Seller Support), or a wallet top-up.
+                    Attach the document you were sent, if any, and it downloads from this screen
+                    exactly like a fetched one would.
+                </p>
+                <form method="POST" action="{{ route('admin.invoices.manual') }}" enctype="multipart/form-data"
+                    class="row g-2 align-items-end">
+                    @csrf
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Type</label>
+                        <select name="type" required class="form-select form-select-sm">
+                            <option value="{{ \App\Models\Invoice::TYPE_MARKETPLACE_FEE }}">Marketplace fee</option>
+                            <option value="{{ \App\Models\Invoice::TYPE_WALLET_TOPUP }}">Wallet top-up</option>
+                            <option value="{{ \App\Models\Invoice::TYPE_CONSUMER }}">Consumer sale</option>
+                            <option value="{{ \App\Models\Invoice::TYPE_SUPPLIER_PURCHASE }}">Supplier purchase</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Source</label>
+                        <input type="text" name="source" required placeholder="g2g / g2a / relograde ..."
+                            class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Reference</label>
+                        <input type="text" name="external_id" required placeholder="Their invoice/reference number"
+                            class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-1">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Amount</label>
+                        <input type="number" step="0.01" name="amount" required class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-1">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Currency</label>
+                        <input type="text" name="currency" maxlength="10" placeholder="NZD"
+                            class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Issued</label>
+                        <input type="date" name="issued_at" required class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-1" style="font-size: 0.72rem;">Document (optional)</label>
+                        <input type="file" name="document" accept=".pdf,.jpg,.jpeg,.png"
+                            class="form-control form-control-sm">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <button type="submit" class="btn btn-sm btn-primary w-100">Record</button>
+                    </div>
+                </form>
+            </div>
         </div>
     </div>
 @endsection
@@ -205,6 +307,26 @@
                     .then(r => r.json())
                     .then(res => { if (res.status) location.reload(); else btn.disabled = false; })
                     .catch(() => { btn.disabled = false; btn.textContent = "Convert at today's rate"; });
+            });
+        })();
+
+        (function () {
+            document.querySelectorAll('.retry-download-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    btn.disabled = true;
+
+                    fetch(btn.dataset.url, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-TOKEN': @json(csrf_token()),
+                            'Accept': 'application/json',
+                        },
+                    })
+                        .then(r => r.json())
+                        .then(() => location.reload())
+                        .catch(() => { btn.disabled = false; });
+                });
             });
         })();
     </script>

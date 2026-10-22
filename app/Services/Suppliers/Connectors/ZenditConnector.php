@@ -442,7 +442,13 @@ class ZenditConnector extends AbstractSupplierConnector
 
     /**
      * Zendit exposes transactions rather than invoice documents, so invoices are
-     * derived from completed debits in the range.
+     * derived from completed transactions in the range -- both debits (stock
+     * bought, recorded as a supplier purchase) and credits (our own money
+     * moving into the wallet, recorded as a wallet top-up instead). A CREDIT
+     * is never counted as a cost: isWalletTopUp tells the caller
+     * (SupplierInvoicePuller) which Invoice type to record it as, rather than
+     * either silently discarding it (the previous behaviour) or misrecording
+     * it as a purchase.
      */
     public function getInvoices(CarbonInterface $from, CarbonInterface $to): array
     {
@@ -464,12 +470,6 @@ class ZenditConnector extends AbstractSupplierConnector
                     return false;
                 }
 
-                // A wallet top-up is money in, not a cost. Counting it as a supplier
-                // invoice would overstate what we spent on stock.
-                if (($t['type'] ?? null) === 'CREDIT') {
-                    return false;
-                }
-
                 return Carbon::parse($t['createdAt'])->betweenIncluded($from, $to);
             })
             ->map(fn ($t) => new SupplierInvoice(
@@ -479,6 +479,7 @@ class ZenditConnector extends AbstractSupplierConnector
                 currency: strtoupper((string) ($t['currency'] ?? '')) ?: null,
                 orderReference: $t['transactionId'] ?? null,
                 raw: $t,
+                isWalletTopUp: ($t['type'] ?? null) === 'CREDIT',
             ))
             ->values()
             ->all();

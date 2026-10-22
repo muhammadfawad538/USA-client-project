@@ -6,8 +6,8 @@ use App\Services\Suppliers\NameFaceValueParser;
 use Tests\TestCase;
 
 /**
- * The generic name-based face-value fallback for suppliers (Keybin,
- * CodesWholesale) whose API gives no structured denomination at all.
+ * The generic name-based face-value fallback for suppliers (Keybin) whose
+ * API gives no structured denomination at all.
  *
  * Deliberately narrow: only a number standing directly next to a recognised
  * currency code or symbol counts. Confirmed live that leaving every such
