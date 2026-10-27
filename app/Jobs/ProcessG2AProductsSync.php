@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\G2AProduct;
+use App\Models\SyncLog;
 use App\Services\Exceptions\ApiRateLimitException;
 use App\Services\Marketplaces\Connectors\G2AMarketplace;
 use Illuminate\Bus\Queueable;
@@ -47,6 +48,18 @@ class ProcessG2AProductsSync implements ShouldQueue
     private const CURSOR_CACHE_KEY = 'g2a-products-sync-page';
 
     /**
+     * The SyncLog row for the whole walk, carried across a throttle-and-resume
+     * the same way CURSOR_CACHE_KEY carries the page -- so a throttled run
+     * updates the one row already showing "running" instead of leaving it
+     * stranded while a second row starts, and the admin Sync Logs screen
+     * actually shows something happened. Before this, this job never wrote
+     * to sync_logs at all (only Log::info/Log::error, to the server's own
+     * log file) -- confirmed the client's own report: triggering a G2A sync
+     * showed nothing here, even though the job was genuinely running.
+     */
+    private const LOG_ID_CACHE_KEY = 'g2a-products-sync-log-id';
+
+    /**
      * Same reasoning as ProcessG2GProductsSync's own retryUntil(): a
      * throttle release burns an attempt, so a two-try cap would fail a
      * perfectly good walk that merely met the shared per-minute budget.
@@ -80,6 +93,9 @@ class ProcessG2AProductsSync implements ShouldQueue
     {
         $page = (int) Cache::get(self::CURSOR_CACHE_KEY, 1);
 
+        $syncLog = $this->resumeOrStartLog($page);
+        $totalSeen = 0;
+
         try {
             do {
                 $filters = [
@@ -103,7 +119,16 @@ class ProcessG2AProductsSync implements ShouldQueue
                 $response = $g2a->products($filters);
 
                 if (! isset($response['docs']) || ! is_array($response['docs'])) {
-                    Log::error("[G2A PRODUCTS SYNC] Malformed or failed response on page {$page}; stopping this run without clearing the resume cursor.");
+                    $message = "Malformed or failed response from G2A on page {$page}; stopping this run without clearing the resume cursor.";
+                    Log::error('[G2A PRODUCTS SYNC] '.$message);
+
+                    $syncLog->update([
+                        'status'       => 'failed',
+                        'total_count'  => $totalSeen,
+                        'message'      => $message,
+                        'completed_at' => now(),
+                    ]);
+                    Cache::forget(self::LOG_ID_CACHE_KEY);
 
                     return;
                 }
@@ -113,6 +138,8 @@ class ProcessG2AProductsSync implements ShouldQueue
                 if (empty($docs)) {
                     break;
                 }
+
+                $totalSeen += count($docs);
 
                 $upsertData = [];
 
@@ -150,6 +177,11 @@ class ProcessG2AProductsSync implements ShouldQueue
                 // ProcessG2GProductsSync's own cursor save.
                 Cache::put(self::CURSOR_CACHE_KEY, $page + 1, now()->addHours(self::CURSOR_TTL_HOURS));
 
+                // Kept current page by page, not only at the end -- a long
+                // walk watched on the Sync Logs screen should show it is
+                // actually making progress, not sit on 0 until it finishes.
+                $syncLog->update(['total_count' => $totalSeen]);
+
                 $page++;
 
                 usleep(200000);
@@ -159,16 +191,74 @@ class ProcessG2AProductsSync implements ShouldQueue
             // The walk reached its own natural end (a short/empty page) --
             // nothing left to resume, so the next dispatch starts at page 1.
             Cache::forget(self::CURSOR_CACHE_KEY);
+            Cache::forget(self::LOG_ID_CACHE_KEY);
+
+            $syncLog->update([
+                'status'       => 'success',
+                'total_count'  => $totalSeen,
+                'message'      => sprintf(
+                    'Synced %d product(s) from G2A this run. %d cached locally in total.',
+                    $totalSeen,
+                    G2AProduct::count()
+                ),
+                'completed_at' => now(),
+            ]);
 
         } catch (ApiRateLimitException $e) {
             // Being throttled is back-pressure, not a failure -- see
             // ProcessG2GProductsSync's own identical branch. The page
             // cursor from the last successfully-written page is already
             // saved above, so the retried dispatch resumes rather than
-            // re-walking from page 1.
+            // re-walking from page 1. The log stays "running" (sync_logs has
+            // no "throttled" status) and LOG_ID_CACHE_KEY is deliberately
+            // left in place so the resumed dispatch updates this same row
+            // instead of starting a second one.
             Log::info("[G2A PRODUCTS SYNC] Throttled on page {$page}; retrying in {$e->retryAfterSeconds}s.");
+
+            $syncLog->update([
+                'total_count' => $totalSeen,
+                'message'     => "Throttled on page {$page}; retrying in {$e->retryAfterSeconds}s. {$totalSeen} synced so far this run.",
+            ]);
 
             $this->release($e->retryAfterSeconds);
         }
+    }
+
+    /**
+     * The same SyncLog row across a throttle-and-resume, a fresh one for a
+     * genuinely new walk -- paired with CURSOR_CACHE_KEY the same way: a
+     * cached log id only means something while its matching page cursor is
+     * also still live (both share the walk's own lifetime), so a stale log
+     * id left over from an expired cursor is never reused for an unrelated
+     * new run.
+     */
+    private function resumeOrStartLog(int $page): SyncLog
+    {
+        // Whether this is a resume is decided by the cached log id itself,
+        // not by page > 1 -- a throttle can land on page 1 just as easily as
+        // any other page (nothing has advanced yet), and page > 1 would then
+        // wrongly read as "fresh start", losing the still-running row to an
+        // orphaned second one.
+        $cachedLogId = Cache::get(self::LOG_ID_CACHE_KEY);
+        $existing = $cachedLogId ? SyncLog::find($cachedLogId) : null;
+
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        $syncLog = SyncLog::create([
+            'provider'   => 'g2a',
+            'type'       => 'catalog_sync',
+            'entity'     => 'G2AProduct',
+            'status'     => 'running',
+            'started_at' => now(),
+            'message'    => $page > 1
+                ? "Resuming the catalogue walk from page {$page}."
+                : 'Starting a full G2A catalogue walk.',
+        ]);
+
+        Cache::put(self::LOG_ID_CACHE_KEY, $syncLog->id, now()->addHours(self::CURSOR_TTL_HOURS));
+
+        return $syncLog;
     }
 }

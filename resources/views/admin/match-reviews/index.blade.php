@@ -160,7 +160,8 @@
                                         @else
                                             <button class="btn btn-sm btn-primary btn-map"
                                                 data-product-id="{{ $review->product_id }}"
-                                                data-product-name="{{ $review->product_name }}">
+                                                data-product-name="{{ $review->product_name }}"
+                                                data-marketplace="{{ $review->marketplace }}">
                                                 <i class="bi bi-link-45deg"></i> Map Manually
                                             </button>
                                         @endif
@@ -202,6 +203,10 @@
                     <input type="hidden" id="mapProductId">
 
                     <label class="form-label fw-semibold" style="font-size:0.82rem;">Search G2G products</label>
+                    <div class="form-text mb-1" style="font-size:0.72rem;">
+                        This picker only searches G2G's own catalogue. For a G2A-only save, skip it and use the manual
+                        price override below instead -- nothing here is required to set a price.
+                    </div>
                     <input type="text" class="form-control mb-3" id="candidateSearch"
                         placeholder="Type a brand name, e.g. Amazon">
 
@@ -260,6 +265,32 @@
                             <div class="col-md-3">
                                 <label class="form-label" style="font-size:0.78rem;">Currency</label>
                                 <input type="text" maxlength="3" class="form-control form-control-sm text-uppercase" id="lockCurrency" placeholder="EUR">
+                            </div>
+                        </div>
+                    </div>
+
+                    {{--
+                        The client's own ask: a manual price for this one marketplace,
+                        that markup rules never overwrite -- and setting it here must
+                        never change what the same product sells for anywhere else.
+                        Distinct from "Value" above, which is a face value pinned for
+                        matching, not a selling price.
+                    --}}
+                    <div class="mt-3 p-3 rounded" style="background:#f8fafc;border:1px solid #e2e8f0;">
+                        <div class="fw-semibold mb-1" style="font-size:0.82rem;">Manual price override (optional)</div>
+                        <div class="form-text mb-3" style="font-size:0.75rem;">
+                            Set a fixed selling price for this product on <strong id="mapModalMarketplaceLabel">this marketplace</strong> only.
+                            Markup rules are skipped for it, future syncs will not change it, and it has no effect on
+                            any other marketplace this product is sold on. Leave blank to keep pricing it automatically.
+                        </div>
+                        <div class="row g-2">
+                            <div class="col-md-6">
+                                <label class="form-label" style="font-size:0.78rem;">Price</label>
+                                <input type="number" step="0.01" min="0" class="form-control form-control-sm" id="manualPrice" placeholder="e.g. 19.99">
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" style="font-size:0.78rem;">Currency</label>
+                                <input type="text" maxlength="3" class="form-control form-control-sm text-uppercase" id="manualPriceCurrency" placeholder="EUR">
                             </div>
                         </div>
                     </div>
@@ -343,6 +374,19 @@
                 }
             });
 
+            // A manual price alone is also a complete, valid save -- the client's
+            // own ask: a G2A price should not require also pinning a G2G match
+            // that has nothing to do with it. Enables the button the same way
+            // picking a candidate does; the two are independent, not either/or.
+            const manualPriceEl = document.getElementById('manualPrice');
+            manualPriceEl.addEventListener('input', () => {
+                if (manualPriceEl.value.trim() !== '') {
+                    saveBtn.disabled = false;
+                } else if (!selected) {
+                    saveBtn.disabled = true;
+                }
+            });
+
             let searchTimer;
             searchEl.addEventListener('input', e => {
                 clearTimeout(searchTimer);
@@ -362,8 +406,11 @@
                 btn.addEventListener('click', () => {
                     document.getElementById('mapProductId').value = btn.dataset.productId;
                     document.getElementById('mapModalProduct').textContent = btn.dataset.productName;
+                    document.getElementById('mapModal').dataset.marketplace = btn.dataset.marketplace || 'g2g';
+                    document.getElementById('mapModalMarketplaceLabel').textContent =
+                        (btn.dataset.marketplace || 'g2g').toUpperCase();
                     document.getElementById('mapNote').value = '';
-                    ['lockCategory','lockRegion','lockPlatform','lockValue','lockCurrency']
+                    ['lockCategory','lockRegion','lockPlatform','lockValue','lockCurrency','manualPrice','manualPriceCurrency']
                         .forEach(id => { document.getElementById(id).value = ''; });
                     hideManualIdError();
                     selected = null;
@@ -391,19 +438,24 @@
             };
 
             saveBtn.addEventListener('click', () => {
-                if (!selected) return;
+                const manualPrice = lockedValue('manualPrice');
+
+                if (!selected && !manualPrice) return;
 
                 hideManualIdError();
                 saveBtn.disabled = true;
                 post(routes.store, {
                     product_id: parseInt(document.getElementById('mapProductId').value, 10),
-                    g2g_product_id: selected.id,
-                    g2g_product_name: selected.name,
+                    marketplace: document.getElementById('mapModal').dataset.marketplace || 'g2g',
+                    g2g_product_id: selected ? selected.id : null,
+                    g2g_product_name: selected ? selected.name : null,
                     locked_category: lockedValue('lockCategory'),
                     locked_region: lockedValue('lockRegion'),
                     locked_platform: lockedValue('lockPlatform'),
                     locked_value: lockedValue('lockValue'),
                     locked_value_currency: lockedValue('lockCurrency'),
+                    manual_price: lockedValue('manualPrice'),
+                    manual_price_currency: lockedValue('manualPriceCurrency'),
                     note: document.getElementById('mapNote').value || null,
                 }).then(res => {
                     if (res.status) {

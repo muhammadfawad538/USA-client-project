@@ -2,6 +2,7 @@
 
 namespace App\Services\Pricing;
 
+use App\Models\MarketplaceProductOverride;
 use App\Models\MarkupRule;
 use App\Models\Product;
 use App\Models\Settings;
@@ -50,8 +51,31 @@ class PricingEngine
             ? (float) $product->face_value_amount
             : ($product->retail_value !== null ? (float) $product->retail_value : null);
 
+        // A manual price scoped to this one marketplace wins first -- the client's
+        // own ask: changing a product's price on, say, G2A must never leak into
+        // G2G's own price for the same product. Checked ahead of the global
+        // override below, which has no marketplace of its own at all.
+        $marketplaceOverride = MarketplaceProductOverride::forMarketplace($marketplace)
+            ->where('product_id', $product->id)
+            ->whereNotNull('manual_price')
+            ->first();
+
+        if ($marketplaceOverride !== null) {
+            return $this->manualOverride(
+                $product,
+                $cost,
+                $faceValue,
+                $marketplace,
+                $context,
+                overridePrice: (float) $marketplaceOverride->manual_price,
+                overrideCurrency: $marketplaceOverride->manual_price_currency,
+            );
+        }
+
         // A manually set price wins outright. This is the per-product override the
         // plan asks for, and it is already how the dashboard's edit screen works.
+        // Global, not marketplace-scoped -- the same caveat applies here as above,
+        // which is exactly why the marketplace-specific check runs first.
         if ((int) $product->is_edited === 1 && $product->retail_value !== null) {
             return $this->manualOverride($product, $cost, $faceValue, $marketplace, $context);
         }
@@ -465,13 +489,20 @@ class PricingEngine
         float $cost,
         ?float $faceValue,
         string $marketplace,
-        array $context
+        array $context,
+        ?float $overridePrice = null,
+        ?string $overrideCurrency = null
     ): PricingResult {
-        $listPrice      = $this->round((float) $product->retail_value);
+        // overridePrice is the marketplace-scoped override's own figure; falling
+        // back to the product's global retail_value is what the pre-existing,
+        // non-marketplace-scoped override still uses.
+        $listPrice      = $this->round($overridePrice ?? (float) $product->retail_value);
         $commissionRate = $this->commissionRate($marketplace, $context);
         $figures        = $this->profitFigures($listPrice, $cost, $commissionRate);
 
-        $notes = ['Manually set price; markup rules were not applied.'];
+        $notes = [$overridePrice !== null
+            ? sprintf('Manually set price for %s; markup rules were not applied.', strtoupper($marketplace))
+            : 'Manually set price; markup rules were not applied.'];
 
         if ($figures['net_profit'] <= 0) {
             $notes[] = 'This manual price does not make a profit after marketplace commission.';
@@ -498,6 +529,7 @@ class PricingEngine
             // — the owner may be clearing stock. It is flagged, not overridden.
             shouldList: true,
             notes: $notes,
+            listCurrency: $overrideCurrency,
         );
     }
 

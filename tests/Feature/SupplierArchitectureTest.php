@@ -153,6 +153,116 @@ class SupplierArchitectureTest extends TestCase
         $this->assertSame(['ABC-DEF'], $result->deliveredValues());
     }
 
+    // --------------------------------------------- create-then-resolve (v1.03)
+
+    /**
+     * Relograde's own v1.03 docs, confirmed directly: placing an order is two
+     * calls, not one. Create locks pricing without charging; nothing before
+     * this was fixed ever called the second step, so every order sat
+     * created-but-unconfirmed until someone confirmed it by hand on
+     * Relograde's own site -- the client's own diagnosis of a stuck,
+     * expired G2G delivery.
+     */
+    public function test_a_successful_purchase_calls_create_then_resolve_in_order(): void
+    {
+        config(['services.live_guard.supplier_orders' => true]);
+
+        $calls = [];
+        Http::fake(function ($request) use (&$calls) {
+            $calls[] = [$request->method(), (string) $request->url()];
+
+            return str_contains($request->url(), '/order/resolve/')
+                ? Http::response(['trx' => 'RELO-123', 'totalPrice' => 4.50, 'items' => [['codes' => ['RESOLVED-CODE']]]], 200)
+                : Http::response(['trx' => 'RELO-123', 'totalPrice' => 4.50], 200);
+        });
+
+        $result = (new RelogradeConnector())->placeOrder('slug', 1, 'G2G-RESOLVE-1', ['currency' => 'eur']);
+
+        $this->assertCount(2, $calls, 'Exactly Create, then Resolve -- nothing more, nothing less');
+        $this->assertSame('POST', $calls[0][0]);
+        $this->assertStringEndsWith('/order', $calls[0][1]);
+        $this->assertSame('PATCH', $calls[1][0]);
+        $this->assertStringEndsWith('/order/resolve/RELO-123', $calls[1][1]);
+
+        $this->assertTrue($result->successful());
+        $this->assertSame(['RESOLVED-CODE'], $result->deliveredValues());
+    }
+
+    /** Deliveries come from Resolve's own response, never from Create's. */
+    public function test_deliveries_are_read_from_resolve_not_from_create(): void
+    {
+        config(['services.live_guard.supplier_orders' => true]);
+
+        Http::fake([
+            '*/order/resolve/*' => Http::response(['trx' => 'RELO-9', 'items' => [['codes' => ['REAL-CODE']]]], 200),
+            '*' => Http::response(['trx' => 'RELO-9', 'items' => [['codes' => ['SHOULD-NOT-BE-USED']]]], 200),
+        ]);
+
+        $result = (new RelogradeConnector())->placeOrder('slug', 1, 'G2G-RESOLVE-2', ['currency' => 'eur']);
+
+        $this->assertSame(['REAL-CODE'], $result->deliveredValues());
+    }
+
+    /**
+     * Create succeeded -- a real order now exists at Relograde -- but Resolve
+     * never answered. Never assumed cancelled, never assumed expired: a human
+     * has to look, same as a Create-call timeout already does.
+     */
+    public function test_a_resolve_timeout_is_unknown_not_failed(): void
+    {
+        config(['services.live_guard.supplier_orders' => true]);
+
+        Http::fake(function ($request) {
+            if (str_contains($request->url(), '/order/resolve/')) {
+                throw new \Illuminate\Http\Client\ConnectionException('timed out');
+            }
+
+            return Http::response(['trx' => 'RELO-TIMEOUT'], 200);
+        });
+
+        $result = (new RelogradeConnector())->placeOrder('slug', 1, 'G2G-RESOLVE-3', ['currency' => 'eur']);
+
+        $this->assertSame(SupplierOrderResult::STATUS_UNKNOWN, $result->status);
+        $this->assertTrue($result->needsReconciliation());
+        $this->assertStringContainsString('RELO-TIMEOUT', $result->error);
+    }
+
+    /**
+     * Resolve's documented 20-30s auto-cancel (or any other refusal) is not
+     * treated as a clean "nothing was charged" the way Create's own refusal
+     * is -- Create already locked a real order by this point, so the true
+     * outcome is unknown, not safely nothing.
+     */
+    public function test_a_resolve_refusal_is_unknown_not_failed(): void
+    {
+        config(['services.live_guard.supplier_orders' => true]);
+
+        Http::fake([
+            '*/order/resolve/*' => Http::response(['message' => 'auto-cancelled after 30s'], 409),
+            '*' => Http::response(['trx' => 'RELO-CANCEL'], 200),
+        ]);
+
+        $result = (new RelogradeConnector())->placeOrder('slug', 1, 'G2G-RESOLVE-4', ['currency' => 'eur']);
+
+        $this->assertSame(SupplierOrderResult::STATUS_UNKNOWN, $result->status);
+        $this->assertTrue($result->needsReconciliation());
+        $this->assertStringContainsString('RELO-CANCEL', $result->error);
+        $this->assertStringContainsString('auto-cancelled after 30s', $result->error);
+    }
+
+    /** A Create response with no trx at all cannot be resolved -- never guessed at. */
+    public function test_a_create_response_with_no_trx_is_unknown(): void
+    {
+        config(['services.live_guard.supplier_orders' => true]);
+
+        Http::fake(['*' => Http::response(['totalPrice' => 4.50], 200)]);
+
+        $result = (new RelogradeConnector())->placeOrder('slug', 1, 'G2G-RESOLVE-5', ['currency' => 'eur']);
+
+        $this->assertSame(SupplierOrderResult::STATUS_UNKNOWN, $result->status);
+        $this->assertTrue($result->needsReconciliation());
+    }
+
     // ---------------------------------------------------------- throttling
 
     /** Back-pressure is applied by us before the supplier starts rejecting. */

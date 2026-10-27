@@ -96,7 +96,7 @@ class SupplierWalletRoutingTest extends TestCase
     private function sendOrder(string $orderId = 'ORDER-1', float $unitPrice = 10.00)
     {
         $payload = [
-            'event_type' => 'order.created',
+            'event_type' => 'order.confirmed',
             'payload'    => [
                 'order_id'          => $orderId,
                 'seller_id'         => self::SELLER,
@@ -264,7 +264,7 @@ class SupplierWalletRoutingTest extends TestCase
         $supplier = $this->fakeSupplier('relograde');
 
         $payload = [
-            'event_type' => 'order.created',
+            'event_type' => 'order.confirmed',
             'payload'    => [
                 'order_id'          => 'ORDER-QTY',
                 'seller_id'         => self::SELLER,

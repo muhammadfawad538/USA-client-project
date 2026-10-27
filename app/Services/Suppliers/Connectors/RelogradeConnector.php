@@ -62,7 +62,12 @@ class RelogradeConnector extends AbstractSupplierConnector
     {
         $url = Settings::getSystemSetting('relograde_api_url')
             ?: config('services.relograde.url')
-            ?: 'https://connect.relograde.com/api/1.02';
+            // Confirmed against Relograde's own v1.03 Order Flow docs (Oct
+            // 2026): Create/Resolve/Confirm/Cancel are all documented there.
+            // If the deployed Settings value still points at 1.02, placeOrder()'s
+            // new Resolve call below may hit a host that does not support it --
+            // check the live setting if Resolve starts failing outright.
+            ?: 'https://connect.relograde.com/api/1.03';
 
         return rtrim($url, '/');
     }
@@ -222,6 +227,27 @@ class RelogradeConnector extends AbstractSupplierConnector
     /**
      * Place a real order.
      *
+     * Confirmed directly from Relograde's own v1.03 Order Flow docs and
+     * support (Oct 2026), after the client reported orders stuck "held" with
+     * an expired G2G delivery window: placing an order is two separate API
+     * calls, not one. POST /order ("Create") only checks availability and
+     * locks pricing -- it does not charge the balance, and nothing confirms
+     * the stored cost breakdown there is the final one. Nothing before this
+     * fix ever called the second step, so every Relograde purchase sat
+     * created-but-unconfirmed until someone manually confirmed it by hand on
+     * Relograde's own site -- exactly the client's own diagnosis.
+     *
+     * PATCH /order/resolve/{trx} is used for that second step, not
+     * /order/confirm/{trx}: Resolve is documented as "real-time delivery" for
+     * exactly one order, which is what an instant marketplace fulfilment
+     * needs; Confirm explicitly supports an asynchronous `pending` result
+     * that would need polling GET /order/{trx} or a webhook receiver this
+     * codebase does not have. Resolve auto-cancels after 20-30 seconds if it
+     * cannot complete -- confirmed from the docs, not assumed -- which this
+     * treats the same conservative way as every other ambiguous outcome
+     * below: `unknown`, never a clean `failed`, because a real order already
+     * exists at Relograde by the time Resolve is even reached.
+     *
      * orderClient() enforces both the live-order guard and the no-retry rule. A
      * thrown exception here means no confirmed answer, which is reported as
      * unknown rather than failed — the difference decides whether a human has to
@@ -285,12 +311,71 @@ class RelogradeConnector extends AbstractSupplierConnector
             );
         }
 
+        // Create locks pricing; it does not charge anything and (unconfirmed
+        // either way by the docs) is not assumed to carry real delivery codes
+        // -- see extractDeliveries() below, which only ever runs against
+        // Resolve's own response now, never Create's.
+        $trx = $body['trx'] ?? null;
+
+        if (! is_string($trx) || $trx === '') {
+            // A real order may already exist at Relograde with no way to name
+            // it back -- never assumed closed, never retried blind.
+            Log::critical('[RELOGRADE INDETERMINATE] Create succeeded with no trx for '.$idempotencyKey, [
+                'response' => $body,
+            ]);
+
+            return SupplierOrderResult::unknown(
+                'Relograde created the order but returned no trx id, so it could not be resolved.',
+                ['request' => $payload, 'response' => $body]
+            );
+        }
+
+        try {
+            $resolveResponse = $client->patch('/order/resolve/'.$trx);
+        } catch (Throwable $e) {
+            // The order genuinely exists at Relograde by this point (trx is
+            // real) -- a network fault or timeout here means its true state
+            // is unknown, same as a Create-call exception. Never assumed to
+            // have expired or cancelled itself; see this method's own
+            // docblock.
+            Log::critical('[RELOGRADE INDETERMINATE] No confirmed resolve response for '.$idempotencyKey.' (trx '.$trx.')', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return SupplierOrderResult::unknown(
+                'Order '.$trx.' was created but could not be resolved: '.$e->getMessage(),
+                ['request' => $payload, 'create_response' => $body]
+            );
+        }
+
+        $resolveBody = $resolveResponse->json() ?? [];
+
+        if (! $resolveResponse->successful()) {
+            // Conservative on purpose: a non-2xx here is not treated as a
+            // clean refusal (unlike Create's own currency check above, which
+            // runs before anything is sent). Resolve's actual failure/
+            // auto-cancel response shape has not been confirmed, and Create
+            // already locked pricing against a real order -- so whether
+            // anything was charged is genuinely unknown, not "safely nothing
+            // happened."
+            Log::critical('[RELOGRADE INDETERMINATE] Resolve refused for '.$idempotencyKey.' (trx '.$trx.')', [
+                'status'   => $resolveResponse->status(),
+                'response' => $resolveBody,
+            ]);
+
+            return SupplierOrderResult::unknown(
+                'Order '.$trx.' was created but Relograde refused to resolve it (HTTP '.$resolveResponse->status().'): '
+                .($resolveBody['message'] ?? 'no reason given').'.',
+                ['request' => $payload, 'create_response' => $body, 'resolve_response' => $resolveBody]
+            );
+        }
+
         return SupplierOrderResult::success(
-            reference: $body['trx'] ?? $idempotencyKey,
-            deliveries: self::extractDeliveries($body),
-            chargedAmount: isset($body['totalPrice']) ? (float) $body['totalPrice'] : null,
+            reference: $resolveBody['trx'] ?? $trx,
+            deliveries: self::extractDeliveries($resolveBody),
+            chargedAmount: isset($resolveBody['totalPrice']) ? (float) $resolveBody['totalPrice'] : (isset($body['totalPrice']) ? (float) $body['totalPrice'] : null),
             chargedCurrency: strtoupper($currency),
-            raw: ['request' => $payload, 'response' => $body],
+            raw: ['request' => $payload, 'create_response' => $body, 'resolve_response' => $resolveBody],
         );
     }
 

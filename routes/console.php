@@ -1,5 +1,6 @@
 <?php
 
+use App\Jobs\ProcessRelogradeOrdersSync;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -48,6 +49,16 @@ Schedule::command('suppliers:sync --supplier=zendit')
     ->cron('35 */3 * * *')
     ->withoutOverlapping()
     ->runInBackground();
+
+// Pulls Relograde's own order history into the "Supplier Purchases" screen.
+// Previously only ever ran when someone clicked "Import" by hand, so a real
+// purchase did not appear there until someone remembered to -- the client
+// found the screen looking empty despite purchases having gone through.
+// Every 30 minutes, not daily like the catalogue syncs above: this is what
+// the dashboard is supposed to show as current, not a once-a-day snapshot.
+Schedule::job(new ProcessRelogradeOrdersSync())
+    ->everyThirtyMinutes()
+    ->withoutOverlapping();
 
 // Supplier invoices, once a day and well clear of the catalog syncs.
 //

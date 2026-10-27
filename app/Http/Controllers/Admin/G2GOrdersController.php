@@ -47,7 +47,14 @@ class G2GOrdersController extends Controller
         return DataTables::eloquent($query)
             ->addIndexColumn()
             ->editColumn('created_at', function ($row) {
-                return DataTableHelper::formatDateTime($row->created_at);
+                // The client's own ask: a red "New" tag, lasting 24 hours, to
+                // tell which orders in this list still need a look -- rather
+                // than scanning every row's timestamp by eye.
+                $badge = $row->created_at && $row->created_at->gt(now()->subDay())
+                    ? '<span class="badge bg-danger text-white px-2 py-1 rounded me-1" style="font-size:0.65rem;font-weight:700;letter-spacing:0.3px;">NEW</span>'
+                    : '';
+
+                return $badge.DataTableHelper::formatDateTime($row->created_at);
             })
             ->editColumn('order_status', function ($row) {
                 return Helper::renderG2GBadge($row->order_status);
@@ -57,6 +64,19 @@ class G2GOrdersController extends Controller
             ->addColumn('marketplace', function ($row) {
                 return '<span class="badge bg-light-primary text-primary px-2 py-1 rounded">'
                     .e($row->marketplaceLabel()).'</span>';
+            })
+            // Which product this order was actually for -- the client's own
+            // point: neither this screen nor Supplier Purchases said, so
+            // confirming the right thing was bought meant opening the order
+            // individually and cross-referencing by hand.
+            ->addColumn('product', function ($row) {
+                $product = $this->resolveOrderProduct($row);
+
+                if ($product === null) {
+                    return '<span class="text-muted" style="font-size:0.78rem;">—</span>';
+                }
+
+                return '<div class="text-dark" style="font-size:0.82rem;max-width:220px;">'.e($product->name).'</div>';
             })
             ->addColumn('quantities', function ($row) {
                 return '<div class="lh-sm">
@@ -93,13 +113,23 @@ class G2GOrdersController extends Controller
                     ? e($row->currency)
                     : '<span class="badge bg-light-danger text-danger px-1.5 py-0.5 rounded" title="The marketplace did not state a currency for this order.">Currency unknown</span>';
 
+                // g2g_product_mappings.supplier_cost has no currency column of its
+                // own -- it's written in PricingEngine's configured retail currency
+                // (SyncProductToG2GJob's own $finalG2GPrice), not the order's own
+                // currency. Shown with no unit at all, right under a properly
+                // labelled order total, it read as if it were the same currency as
+                // that line -- which is exactly the kind of thing that looks like
+                // "the display currency is wrong" without actually being a wrong
+                // number, just an unlabelled one.
+                $costCurrency = strtoupper((string) config('services.pricing.retail_currency', 'EUR'));
+
                 return '<div class="lh-sm">
                         <span class="fw-bold text-dark font-monospace d-block" style="font-size:0.9rem;">
                             '.$currencyLabel.' '.number_format($totalRetail, 2).'
                         </span>
 
                         <small class="text-muted text-xs font-monospace d-block">
-                            Cost: '.number_format($totalCost, 2).'
+                            Cost: '.e($costCurrency).' '.number_format($totalCost, 2).'
                         </small>
 
                         <span class="badge bg-light-success text-success px-1.5 py-0.5 rounded mt-1" style="font-size:0.65rem; font-weight:600;">
@@ -125,6 +155,20 @@ class G2GOrdersController extends Controller
 
                 if ($row->fulfillment_supplier) {
                     $html .= '<small class="text-muted d-block mt-1">'.e(ucfirst($row->fulfillment_supplier)).'</small>';
+
+                    // Relograde's own purchase record for this order, when there
+                    // is one -- the client's own ask: confirming the right thing
+                    // was bought from the right purchase used to mean searching
+                    // Supplier Purchases by hand.
+                    if ($row->fulfillment_supplier === 'relograde' && $row->fulfillment_reference) {
+                        $purchase = \App\Models\Order::where('trx', $row->fulfillment_reference)->first();
+
+                        if ($purchase) {
+                            $html .= '<a href="'.route('admin.orders.view', $purchase->id).'" '
+                                .'class="d-block mt-1" style="font-size:0.7rem;" target="_blank">'
+                                .'<i class="bi bi-box-arrow-up-right"></i> View supplier purchase</a>';
+                        }
+                    }
                 }
 
                 if ($row->fulfillment_error) {
@@ -156,8 +200,30 @@ class G2GOrdersController extends Controller
                         : '')
                 .'</div>';
             })
-            ->rawColumns(['order_status', 'marketplace', 'quantities', 'financials', 'fulfillment', 'action', 'created_at'])
+            ->rawColumns(['order_status', 'marketplace', 'product', 'quantities', 'financials', 'fulfillment', 'action', 'created_at'])
             ->make(true);
+    }
+
+    /**
+     * The local product this order was for, resolved the same way each
+     * marketplace's own fulfilment path resolves it -- G2G by its product
+     * mapping, G2A by its listing's external_product_id (see
+     * PurchasePreflight's own resolvers, which this mirrors for display
+     * rather than for a purchase decision).
+     */
+    private function resolveOrderProduct(MarketplaceOrder $row): ?\App\Models\Product
+    {
+        if (empty($row->product_id)) {
+            return null;
+        }
+
+        if ($row->marketplace === MarketplaceOrder::MARKETPLACE_G2A) {
+            return \App\Models\MarketplaceListing::forMarketplace(MarketplaceOrder::MARKETPLACE_G2A)
+                ->where('external_product_id', $row->product_id)
+                ->first()?->product;
+        }
+
+        return G2GProductMapping::where('g2g_product_id', $row->product_id)->first()?->product;
     }
 
     public function view($id)

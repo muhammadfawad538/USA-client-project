@@ -34,11 +34,14 @@
                     <tr>
                         <th>#</th>
                         <th>Trx ID</th>
+                        <th>Supplier</th>
+                        <th>Product</th>
                         <th>Reference Mapping</th>
                         <th>Type</th>
                         <th>Total Price</th>
                         <th>Currency</th>
                         <th>Order Status</th>
+                        <th>Fulfils Order</th>
                         <th>Created At</th>
                         <th width="100" class="text-center">Action</th>
                     </tr>
@@ -72,6 +75,16 @@
                         className: 'font-monospace fw-bold text-dark'
                     },
                     {
+                        data: 'supplier',
+                        orderable: false,
+                        searchable: false
+                    },
+                    {
+                        data: 'product',
+                        orderable: false,
+                        searchable: false
+                    },
+                    {
                         data: 'reference',
                         className: 'font-monospace'
                     },
@@ -88,6 +101,11 @@
                     },
                     {
                         data: 'price_currency'
+                    },
+                    {
+                        data: 'fulfils_order',
+                        orderable: false,
+                        searchable: false
                     },
                     {
                         data: 'created_at'
