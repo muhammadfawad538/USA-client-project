@@ -56,10 +56,14 @@ class OrderCurrencyTest extends TestCase
         ]);
 
         // A routable offer, because fulfilment is routed: the offer says who supplies
-        // this and in what currency.
+        // this and in what currency. zendit, not relograde -- this file tests paying
+        // in whatever currency the order actually came in (AUD, GBP, ...), and
+        // Relograde is now hard-restricted to its EUR wallet regardless of the
+        // order's own currency (see SupplierRoutingEngine::rankedOffers()), so it
+        // would be routed around for anything non-EUR here.
         \App\Models\SupplierProductOffer::create([
             'product_id'      => $product->id,
-            'supplier_key'    => 'relograde',
+            'supplier_key'    => 'zendit',
             'supplier_sku'    => 'test-card',
             'cost_price'      => 5.00,
             'cost_price_usd'  => 5.00,
@@ -86,7 +90,7 @@ class OrderCurrencyTest extends TestCase
     private function supplier(string $reference = 'RELO-1'): object
     {
         return $this->fakeSupplier(
-            'relograde',
+            'zendit',
             fn () => \App\Services\Suppliers\Data\SupplierOrderResult::success($reference, ['CODE-1']),
         );
     }
@@ -95,7 +99,7 @@ class OrderCurrencyTest extends TestCase
     private function sendOrder(string $orderId, array $currencyFields)
     {
         $payload = [
-            'event_type' => 'order.created',
+            'event_type' => 'order.confirmed',
             'payload'    => array_merge([
                 'order_id'      => $orderId,
                 'seller_id'     => self::SELLER,
@@ -297,7 +301,7 @@ class OrderCurrencyTest extends TestCase
         // The connector parses its own supplier's response, so the typed delivery is
         // what reaches the recorder now rather than a raw payload shape.
         $this->fakeSupplier(
-            'relograde',
+            'zendit',
             fn () => \App\Services\Suppliers\Data\SupplierOrderResult::success('RELO-9', ['DELIVERED-KEY-1']),
         );
 
@@ -307,7 +311,7 @@ class OrderCurrencyTest extends TestCase
 
         $this->assertNotNull($delivery, 'The delivered item must be recorded against the order');
         $this->assertSame('DELIVERED-KEY-1', $delivery->delivery_value);
-        $this->assertSame('relograde', $delivery->supplier_key);
+        $this->assertSame('zendit', $delivery->supplier_key);
         $this->assertSame('RELO-9', $delivery->supplier_reference);
     }
 

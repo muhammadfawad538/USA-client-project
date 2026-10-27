@@ -110,6 +110,14 @@ class G2GWebhookController extends Controller
                 case 'order.created':
                     $this->processOrderCreated($payload['payload'] ?? [], $startTime);
                     break;
+                case 'order.confirmed':
+                    // G2G's own event description: "Buyer has made the payment and
+                    // payment is confirmed." order.created fires earlier, before
+                    // payment -- buying from a supplier on that event spent money
+                    // on orders that were never actually paid for. This is the
+                    // correct, and only, trigger for a supplier purchase.
+                    $this->processOrderConfirmed($payload['payload'] ?? [], $startTime);
+                    break;
                 case 'order.api_delivery':
                     $this->processApiDelivery($payload['payload'] ?? [], $startTime);
                     break;
@@ -183,10 +191,13 @@ class G2GWebhookController extends Controller
             );
 
             // 3. Log Local Order Creation
+            //
+            // No supplier purchase here. order.created means a buyer placed the
+            // order, not that they paid for it (G2G's own event description) --
+            // buying on this event spent money on orders nobody had actually paid
+            // for yet. The purchase happens in processOrderConfirmed() instead,
+            // the one event G2G describes as "payment is confirmed".
             $this->logToSync('g2g', 'webhook', 'MarketplaceOrder', $orderId, 'success', "New G2G order received and saved to database successfully.", $startTime);
-
-            Log::info("[STEP 4] Order saved. Routing it to a supplier...");
-            $this->processSupplierOrder($orderData, $startTime);
 
             Log::info("[STEP 9] Dispatching WebSockets/Notifications to frontend.");
             $notificationData = Helper::g2gNotificationConfig($orderData['order_status'] ?? 'order.created', $orderId, 'created', $orderData);
@@ -197,6 +208,52 @@ class G2GWebhookController extends Controller
             Log::error('Failed to process G2G order creation flow: '.$e->getMessage());
             $this->logToSync('relograde', 'webhook', 'Relograde', $orderId, 'failed', "System error while saving Relograde order: " . $e->getMessage(), $startTime);
         }
+    }
+
+    /**
+     * Payment has been confirmed -- the actual trigger for a supplier purchase.
+     *
+     * Falls back to processOrderCreated() first when the local order does not
+     * exist yet, covering an order.confirmed that arrives before (or instead
+     * of, if one delivery was ever lost) its own order.created -- the same
+     * "create if missing" fallback processOrderStatusUpdate() already used for
+     * every other status event.
+     */
+    protected function processOrderConfirmed(array $orderData, $startTime)
+    {
+        if (empty($orderData)) return;
+
+        $orderId = $orderData['order_id'] ?? null;
+        $order = MarketplaceOrder::reference(self::MARKETPLACE, $orderId)->first();
+
+        if (! $order) {
+            $this->processOrderCreated($orderData, $startTime);
+            $order = MarketplaceOrder::reference(self::MARKETPLACE, $orderId)->first();
+        } else {
+            $order->update([
+                'order_status' => $orderData['order_status'] ?? $order->order_status,
+                'order_payment_status' => $orderData['order_payment_status'] ?? $order->order_payment_status,
+                'api_updated_at' => now(),
+            ]);
+        }
+
+        // Not mass-assignable (see MarketplaceOrder's own cast comment) --
+        // this is the one place allowed to say payment is confirmed, never
+        // request input. FulfilmentRecovery::canRetry() reads this so the
+        // manual "Retry" button cannot buy from a supplier for an order
+        // that was only ever saved, not actually paid for.
+        if ($order !== null && $order->payment_confirmed_at === null) {
+            $order->forceFill(['payment_confirmed_at' => now()])->save();
+        }
+
+        $this->logToSync('g2g', 'webhook', 'MarketplaceOrder', $orderId, 'success', "G2G order confirmed as paid. Routing it to a supplier...", $startTime);
+
+        Log::info("[STEP 4] Payment confirmed for order {$orderId}. Routing it to a supplier...");
+        $this->processSupplierOrder($orderData, $startTime);
+
+        $notificationData = Helper::g2gNotificationConfig($orderData['order_status'] ?? 'order.confirmed', $orderId, 'order.confirmed', $orderData);
+        $notificationData['relograde_balances'] = $this->recordedBalances();
+        event(new G2GOrderNotificationEvent($notificationData));
     }
 
     protected function processOrderStatusUpdate(array $orderData, $eventLabel, $startTime)

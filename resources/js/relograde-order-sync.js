@@ -34,7 +34,30 @@ $(document).ready(function () {
     });
 
     $('#btnStopImport').on('click', function () {
-        $.post(config.stopUrl, { _token: token });
+        var $stopBtn = $(this);
+        $stopBtn.prop('disabled', true);
+
+        // The server already stops synchronously (stopImport() updates the sync
+        // log row before responding) -- this used to only flip the button back
+        // via a WebSocket event, which left "Syncing Orders..." stuck on screen
+        // whenever that event was slow, missed, or the socket was down, until a
+        // manual page refresh re-read the (already correct) state from the
+        // server. Updating from this response directly removes that dependency.
+        $.post(config.stopUrl, { _token: token }, function (res) {
+            updateOrderImportUI(false);
+
+            if (res && res.message && typeof showSuccess === 'function') {
+                showSuccess('Stopped', res.message);
+            }
+
+            if (orderTableInstance) {
+                orderTableInstance.ajax.reload(null, false);
+            }
+        }).fail(function () {
+            updateOrderImportUI(false);
+        }).always(function () {
+            $stopBtn.prop('disabled', false);
+        });
     });
 
     if (typeof Echo !== 'undefined') {

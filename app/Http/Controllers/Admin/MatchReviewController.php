@@ -174,12 +174,17 @@ class MatchReviewController extends Controller
             'marketplace'      => ['nullable', 'string', 'in:g2g,g2a,eneba'],
             'product_id'       => ['required', 'integer', 'exists:products,id'],
 
-            // Not required. A brand past G2G's listing cap has no candidate to pick,
-            // so an operator may map it by typing the id straight in, or on the
-            // marketplaces that match on text, by giving a search term instead.
-            'g2g_product_id'   => ['nullable', 'string', 'max:191', 'required_without:search_term'],
+            // None of these three are required on their own -- see the
+            // "at least one" check just below instead. A brand past G2G's
+            // listing cap has no candidate to pick, so an operator may map it
+            // by typing the id straight in, or on the marketplaces that match
+            // on text, by giving a search term instead; a manual price alone
+            // (no matching info at all) is also a complete, valid save -- the
+            // client's own ask, so a G2A price can be set without needing to
+            // also pin a G2G match that has nothing to do with it.
+            'g2g_product_id'   => ['nullable', 'string', 'max:191'],
             'g2g_product_name' => ['nullable', 'string', 'max:255'],
-            'search_term'      => ['nullable', 'string', 'max:191', 'required_without:g2g_product_id'],
+            'search_term'      => ['nullable', 'string', 'max:191'],
 
             // Pinned by hand, and each one then beats whatever the match resolves.
             'locked_category'       => ['nullable', 'string', 'max:191'],
@@ -188,8 +193,26 @@ class MatchReviewController extends Controller
             'locked_value'          => ['nullable', 'numeric', 'min:0'],
             'locked_value_currency' => ['nullable', 'string', 'size:3'],
 
+            // A manual retail price, scoped to this one marketplace -- the
+            // client's own ask: a price change made for G2A must never leak
+            // into G2G's price for the same product, or vice versa. Not the
+            // same thing as locked_value above, which is a face value pinned
+            // for matching, not a selling price. See PricingEngine::price().
+            'manual_price'          => ['nullable', 'numeric', 'min:0'],
+            'manual_price_currency' => ['nullable', 'string', 'size:3', 'required_with:manual_price'],
+
             'note'             => ['nullable', 'string', 'max:1000'],
         ]);
+
+        $hasMatchInfo = ! empty($validated['g2g_product_id']) || ! empty($validated['search_term']);
+        $hasPrice     = array_key_exists('manual_price', $validated) && $validated['manual_price'] !== null;
+
+        if (! $hasMatchInfo && ! $hasPrice) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Give a product to map this to, a search term, or a manual price -- at least one.',
+            ], 422);
+        }
 
         $marketplace  = $validated['marketplace'] ?? MarketplaceOrder::MARKETPLACE_G2G;
         $product      = Product::find($validated['product_id']);
@@ -209,30 +232,52 @@ class MatchReviewController extends Controller
             }
         }
 
+        $attributes = [
+            'locked_category'       => $validated['locked_category'] ?? null,
+            'locked_region'         => $validated['locked_region'] ?? null,
+            'locked_platform'       => $validated['locked_platform'] ?? null,
+            'locked_value'          => $validated['locked_value'] ?? null,
+            'locked_value_currency' => isset($validated['locked_value_currency'])
+                ? strtoupper($validated['locked_value_currency'])
+                : null,
+            'manual_price'          => $validated['manual_price'] ?? null,
+            'manual_price_currency' => isset($validated['manual_price_currency'])
+                ? strtoupper($validated['manual_price_currency'])
+                : null,
+            'created_by'            => Auth::user()?->email,
+            'note'                  => $validated['note'] ?? null,
+        ];
+
+        // Matching fields are only touched when matching info was actually
+        // given. A price-only save must never clear an existing match, and
+        // must never claim "matched by search" with no search text at all --
+        // the ternary that used to decide match_method ran unconditionally,
+        // so a price-only submission (both g2gProductId and search_term
+        // genuinely empty) still stamped METHOD_SEARCH on a row with no
+        // search_term to back it.
+        if ($hasMatchInfo) {
+            $attributes['g2g_product_id']   = $g2gProductId;
+            $attributes['g2g_product_name'] = $validated['g2g_product_name'] ?? null;
+            $attributes['search_term']      = $validated['search_term'] ?? null;
+            $attributes['match_method']     = $g2gProductId === null
+                ? MarketplaceProductOverride::METHOD_SEARCH
+                : MarketplaceProductOverride::METHOD_PRODUCT_ID;
+        }
+
         $override = MarketplaceProductOverride::updateOrCreate(
             ['marketplace' => $marketplace, 'product_id' => $validated['product_id']],
-            [
-                'g2g_product_id'        => $g2gProductId,
-                'g2g_product_name'      => $validated['g2g_product_name'] ?? null,
-                'search_term'           => $validated['search_term'] ?? null,
-                'match_method'          => $g2gProductId === null
-                    ? MarketplaceProductOverride::METHOD_SEARCH
-                    : MarketplaceProductOverride::METHOD_PRODUCT_ID,
-                'locked_category'       => $validated['locked_category'] ?? null,
-                'locked_region'         => $validated['locked_region'] ?? null,
-                'locked_platform'       => $validated['locked_platform'] ?? null,
-                'locked_value'          => $validated['locked_value'] ?? null,
-                'locked_value_currency' => isset($validated['locked_value_currency'])
-                    ? strtoupper($validated['locked_value_currency'])
-                    : null,
-                'created_by'            => Auth::user()?->email,
-                'note'                  => $validated['note'] ?? null,
-            ]
+            $attributes
         );
 
-        MarketplaceMatchReview::forMarketplace($marketplace)
-            ->where('product_id', $validated['product_id'])
-            ->update(['status' => MarketplaceMatchReview::STATUS_RESOLVED]);
+        // Resolved only when a real match was actually made. A price-only
+        // save does not mean the product is matched yet -- marking it
+        // resolved regardless would hide it from the review queue while it
+        // genuinely still has no G2G/G2A product behind it.
+        if ($hasMatchInfo) {
+            MarketplaceMatchReview::forMarketplace($marketplace)
+                ->where('product_id', $validated['product_id'])
+                ->update(['status' => MarketplaceMatchReview::STATUS_RESOLVED]);
+        }
 
         // Publish the mapping immediately rather than leaving it for the next
         // scheduled drift check, which could be hours away. Locked briefly per
@@ -255,11 +300,13 @@ class MatchReviewController extends Controller
 
         return response()->json([
             'status'  => true,
-            'message' => sprintf(
-                'Mapped "%s" to %s. Re-run the sync for this product to publish it.',
-                $product->name ?? 'product',
-                $override->g2g_product_name ?: $override->g2g_product_id
-            ),
+            'message' => $hasMatchInfo
+                ? sprintf(
+                    'Mapped "%s" to %s. Re-run the sync for this product to publish it.',
+                    $product->name ?? 'product',
+                    $override->g2g_product_name ?: $override->g2g_product_id
+                )
+                : sprintf('Price saved for "%s". Re-run the sync for this product to publish it.', $product->name ?? 'product'),
         ]);
     }
 

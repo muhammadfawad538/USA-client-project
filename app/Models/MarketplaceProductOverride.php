@@ -40,12 +40,15 @@ class MarketplaceProductOverride extends Model
         'locked_value_currency',
         'match_method',
         'search_term',
+        'manual_price',
+        'manual_price_currency',
         'created_by',
         'note',
     ];
 
     protected $casts = [
         'locked_value' => 'decimal:2',
+        'manual_price' => 'decimal:2',
     ];
 
     protected $attributes = [

@@ -32,10 +32,21 @@ class FulfilmentRecovery
         private readonly DeliveryRecorder $deliveries,
     ) {}
 
-    /** Whether this order is in a state a retry can act on. */
+    /**
+     * Whether this order is in a state a retry can act on.
+     *
+     * payment_confirmed_at must be set -- an order that only ever received
+     * G2G's order.created (or has not reached G2A's own order step yet) was
+     * never actually paid for, and looks identical to a genuinely held order
+     * otherwise: unclaimed, fulfillment_status still null. Without this, the
+     * manual "Retry" button could be used to buy from a supplier for an
+     * order nobody paid for -- the same risk the automatic webhook path was
+     * fixed for, reachable through this button instead.
+     */
     public function canRetry(MarketplaceOrder $order): bool
     {
-        return $order->fulfillment_claimed_at === null
+        return $order->payment_confirmed_at !== null
+            && $order->fulfillment_claimed_at === null
             && ! in_array($order->fulfillment_status, ['purchased', 'unknown'], true);
     }
 
@@ -49,11 +60,13 @@ class FulfilmentRecovery
     public function retry(MarketplaceOrder $order, ?string $by = null): FulfilmentOutcome
     {
         if (! $this->canRetry($order)) {
-            return FulfilmentOutcome::duplicate(
-                $order->fulfillment_status === 'unknown'
-                    ? 'This order is awaiting reconciliation. Resolve it before retrying, or it may be paid for twice.'
-                    : 'This order has already been sent to a supplier.'
-            );
+            return FulfilmentOutcome::duplicate(match (true) {
+                $order->fulfillment_status === 'unknown' =>
+                    'This order is awaiting reconciliation. Resolve it before retrying, or it may be paid for twice.',
+                $order->payment_confirmed_at === null =>
+                    'This order has not been confirmed as paid yet, so it cannot be bought from a supplier.',
+                default => 'This order has already been sent to a supplier.',
+            });
         }
 
         Log::info(sprintf('[FULFILMENT RETRY] %s order %s, by %s.', $order->marketplace, $order->order_id, $by ?? 'system'));

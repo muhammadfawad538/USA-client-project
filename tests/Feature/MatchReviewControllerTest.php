@@ -174,6 +174,117 @@ class MatchReviewControllerTest extends TestCase
         );
     }
 
+    /**
+     * The client's own ask: a manual price for one marketplace, that never
+     * leaks into another marketplace's price for the same product. Covers
+     * G2A here, which (unlike G2G's own offer-edit screen) has no other
+     * place to set one at all.
+     */
+    public function test_a_manual_price_can_be_saved_scoped_to_one_marketplace(): void
+    {
+        $this->actingAs($this->admin)->postJson($this->url('/override'), [
+            'product_id'            => $this->product->id,
+            'marketplace'           => 'g2a',
+            'g2g_product_id'        => 'g2g-amazon-uk',
+            'manual_price'          => 19.99,
+            'manual_price_currency' => 'eur',
+        ])->assertOk();
+
+        $override = MarketplaceProductOverride::forMarketplace('g2a')
+            ->where('product_id', $this->product->id)
+            ->first();
+
+        $this->assertNotNull($override);
+        $this->assertSame(19.99, (float) $override->manual_price);
+        $this->assertSame('EUR', $override->manual_price_currency);
+
+        // Never written against G2G, which this request never named.
+        $this->assertDatabaseMissing('marketplace_product_overrides', [
+            'marketplace' => 'g2g',
+            'product_id'  => $this->product->id,
+            'manual_price' => 19.99,
+        ]);
+    }
+
+    /**
+     * A manual price alone, with no matching info at all, must be a
+     * complete, valid save -- the client's own ask: a G2A price should not
+     * require also pinning a G2G match that has nothing to do with it.
+     */
+    public function test_a_manual_price_alone_is_a_valid_save_with_no_matching_info(): void
+    {
+        $this->actingAs($this->admin)->postJson($this->url('/override'), [
+            'product_id'            => $this->product->id,
+            'marketplace'           => 'g2a',
+            'manual_price'          => 19.99,
+            'manual_price_currency' => 'eur',
+        ])->assertOk();
+
+        $override = MarketplaceProductOverride::forMarketplace('g2a')
+            ->where('product_id', $this->product->id)
+            ->first();
+
+        $this->assertNotNull($override);
+        $this->assertSame(19.99, (float) $override->manual_price);
+        $this->assertNull($override->g2g_product_id);
+        $this->assertNull($override->search_term);
+    }
+
+    /**
+     * A price-only save must not falsely resolve the review -- the product
+     * genuinely still has no G2G/G2A match, and marking it resolved would
+     * hide that from the queue.
+     */
+    public function test_a_price_only_save_does_not_resolve_the_review(): void
+    {
+        $this->actingAs($this->admin)->postJson($this->url('/override'), [
+            'product_id'            => $this->product->id,
+            'marketplace'           => 'g2g',
+            'manual_price'          => 19.99,
+            'manual_price_currency' => 'eur',
+        ])->assertOk();
+
+        $this->assertSame(
+            MarketplaceMatchReview::STATUS_PENDING,
+            MarketplaceMatchReview::where('product_id', $this->product->id)->value('status')
+        );
+    }
+
+    /** Neither a match nor a price is nothing to save at all. */
+    public function test_saving_with_neither_matching_info_nor_a_price_is_refused(): void
+    {
+        $this->actingAs($this->admin)
+            ->postJson($this->url('/override'), ['product_id' => $this->product->id])
+            ->assertStatus(422);
+
+        $this->assertDatabaseMissing('marketplace_product_overrides', ['product_id' => $this->product->id]);
+    }
+
+    /**
+     * A price-only save on a product that was already matched must not
+     * clear that match -- only the fields actually submitted should change.
+     */
+    public function test_a_later_price_only_save_does_not_clear_an_existing_match(): void
+    {
+        $this->actingAs($this->admin)->postJson($this->url('/override'), [
+            'product_id'     => $this->product->id,
+            'g2g_product_id' => 'g2g-amazon-uk',
+        ])->assertOk();
+
+        $this->actingAs($this->admin)->postJson($this->url('/override'), [
+            'product_id'            => $this->product->id,
+            'manual_price'          => 25.00,
+            'manual_price_currency' => 'eur',
+        ])->assertOk();
+
+        $override = MarketplaceProductOverride::forMarketplace('g2g')
+            ->where('product_id', $this->product->id)
+            ->first();
+
+        $this->assertSame('g2g-amazon-uk', $override->g2g_product_id);
+        $this->assertSame(25.00, (float) $override->manual_price);
+    }
+
     /** A saved mapping must not need a separate manual sync step to go live. */
     public function test_saving_an_override_dispatches_the_sync_job(): void
     {

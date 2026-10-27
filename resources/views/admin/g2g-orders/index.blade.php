@@ -44,6 +44,7 @@
                     <tr>
                         <th>#</th>
                         <th>Order ID</th>
+                        <th>Product</th>
                         <th>Marketplace</th>
                         <th>Store Name</th>
                         <th>Buyer ID</th>
@@ -84,6 +85,11 @@
                         data: 'order_id',
                         name: 'order_id',
                         className: 'font-monospace fw-bold text-dark'
+                    },
+                    {
+                        data: 'product',
+                        name: 'product_id',
+                        orderable: false
                     },
                     {
                         data: 'marketplace',

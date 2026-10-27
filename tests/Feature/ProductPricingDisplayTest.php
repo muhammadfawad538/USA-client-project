@@ -43,6 +43,7 @@ class ProductPricingDisplayTest extends TestCase
             'supplier_key'    => 'relograde',
             'supplier_sku'    => 'amazon-de-eur-5',
             'cost_price'      => 5.10,
+            'cost_price_usd'  => 5.10,
             'currency'        => 'EUR',
             'stock_available' => true,
             'is_paused'       => false,
@@ -65,10 +66,31 @@ class ProductPricingDisplayTest extends TestCase
     public function test_the_cheapest_available_offer_wins(): void
     {
         $product = $this->product();
-        $this->offer($product, ['supplier_key' => 'relograde', 'supplier_sku' => 'a', 'cost_price' => 5.10]);
-        $this->offer($product, ['supplier_key' => 'zendit', 'supplier_sku' => 'b', 'cost_price' => 4.50]);
+        $this->offer($product, ['supplier_key' => 'relograde', 'supplier_sku' => 'a', 'cost_price' => 5.10, 'cost_price_usd' => 5.10]);
+        $this->offer($product, ['supplier_key' => 'zendit', 'supplier_sku' => 'b', 'cost_price' => 4.50, 'cost_price_usd' => 4.50]);
 
         $this->assertSame(4.50, $product->fresh()->sourcedCost());
+    }
+
+    /**
+     * Comparing the raw cost_price picks whichever currency happens to have the
+     * smaller number, not the cheaper offer -- the exact bug a client-reported
+     * false "this order would lose money" hold traced back to (PurchasePreflight
+     * reads sourcedCost()/sourcedCurrency(), which read bestOffer()). cost_price_usd
+     * is the one SupplierRoutingEngine's real purchase routing already sorts by;
+     * bestOffer() must agree with it.
+     */
+    public function test_the_cheapest_offer_by_currency_normalised_cost_wins_not_the_smaller_raw_number(): void
+    {
+        $product = $this->product();
+        // Raw number is smaller, but it is USD -- genuinely the pricier offer once
+        // converted.
+        $this->offer($product, ['supplier_key' => 'relograde', 'supplier_sku' => 'a', 'cost_price' => 4.00, 'currency' => 'USD', 'cost_price_usd' => 4.00]);
+        $this->offer($product, ['supplier_key' => 'zendit', 'supplier_sku' => 'b', 'cost_price' => 4.50, 'currency' => 'EUR', 'cost_price_usd' => 3.60]);
+
+        $offer = $product->fresh()->bestOffer();
+
+        $this->assertSame('zendit', $offer->supplier_key, 'The EUR offer is actually cheaper once normalised, despite the larger raw number');
     }
 
     /** A cheaper offer nobody can fulfil is not a price. */

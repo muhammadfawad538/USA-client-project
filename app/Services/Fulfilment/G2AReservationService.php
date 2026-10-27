@@ -256,6 +256,15 @@ class G2AReservationService
                 ]
             );
 
+            // G2A's own POST /order is the confirmed sale (reservation is only
+            // a hold on stock, before that) -- not mass-assignable, same
+            // reasoning as the G2G webhook's own payment_confirmed_at set.
+            // FulfilmentRecovery::canRetry() reads this before a held order
+            // may be retried.
+            if ($order->payment_confirmed_at === null) {
+                $order->forceFill(['payment_confirmed_at' => now()])->save();
+            }
+
             if ($order->fulfillment_status !== 'purchased') {
                 if ($retryHeld && $this->recovery->canRetry($order)) {
                     $this->recovery->retry($order);

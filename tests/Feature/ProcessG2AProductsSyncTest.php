@@ -248,4 +248,81 @@ class ProcessG2AProductsSyncTest extends TestCase
             5
         );
     }
+
+    // ------------------------------------------------------------ sync_logs
+
+    /**
+     * The client's own report: triggering a G2A sync showed nothing on the
+     * Sync Logs screen at all -- confirmed true, this job wrote only to the
+     * server's own log file (Log::info/Log::error), never to sync_logs.
+     */
+    public function test_a_successful_walk_is_recorded_in_sync_logs(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v1/products*' => Http::sequence()
+                ->push(['total' => 2, 'page' => 1, 'docs' => [
+                    $this->doc('10000000000001', 'Game One'),
+                    $this->doc('10000000000002', 'Game Two'),
+                ]])
+                ->push(['total' => 2, 'page' => 2, 'docs' => []]),
+        ]);
+
+        (new ProcessG2AProductsSync())->handle(new G2AMarketplace());
+
+        $log = \App\Models\SyncLog::where('provider', 'g2a')->where('type', 'catalog_sync')->first();
+
+        $this->assertNotNull($log, 'A sync_logs row must exist after a G2A catalogue walk');
+        $this->assertSame('success', $log->status);
+        $this->assertSame(2, $log->total_count);
+        $this->assertNotNull($log->completed_at);
+    }
+
+    /** A malformed response is recorded as a real failure, not silence. */
+    public function test_a_malformed_response_is_recorded_as_failed(): void
+    {
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v1/products*' => Http::response(['unexpected' => 'shape'], 200),
+        ]);
+
+        (new ProcessG2AProductsSync())->handle(new G2AMarketplace());
+
+        $log = \App\Models\SyncLog::where('provider', 'g2a')->where('type', 'catalog_sync')->first();
+
+        $this->assertNotNull($log);
+        $this->assertSame('failed', $log->status);
+        $this->assertNotNull($log->completed_at);
+    }
+
+    /**
+     * A throttle-and-resume must update the one row already showing
+     * "running", not leave it stranded while a second row appears -- the
+     * log id is carried in cache the same way the page cursor already is.
+     */
+    public function test_a_throttled_run_keeps_the_log_running_and_a_resume_reuses_the_same_row(): void
+    {
+        $g2a = $this->mock(G2AMarketplace::class, function ($mock) {
+            $mock->shouldReceive('products')->once()->andThrow(new ApiRateLimitException('g2a', 5));
+        });
+
+        $job = (new ProcessG2AProductsSync())->withFakeQueueInteractions();
+        $job->handle($g2a);
+
+        $this->assertSame(1, \App\Models\SyncLog::where('provider', 'g2a')->where('type', 'catalog_sync')->count());
+        $log = \App\Models\SyncLog::where('provider', 'g2a')->where('type', 'catalog_sync')->first();
+        $this->assertSame('running', $log->status);
+
+        // Simulate the resumed dispatch: same cached page cursor is still
+        // live (the job under test never advanced it), so the resume should
+        // find and reuse the same log row rather than create a second one.
+        Cache::put('g2a-products-sync-page', 1, now()->addHour());
+
+        Http::fake($this->fakeToken() + [
+            self::HOST.'/v1/products*' => Http::response(['total' => 0, 'page' => 1, 'docs' => []]),
+        ]);
+
+        (new ProcessG2AProductsSync())->handle(new G2AMarketplace());
+
+        $this->assertSame(1, \App\Models\SyncLog::where('provider', 'g2a')->where('type', 'catalog_sync')->count());
+        $this->assertSame('success', $log->fresh()->status);
+    }
 }

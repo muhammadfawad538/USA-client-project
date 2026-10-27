@@ -104,8 +104,15 @@ class PurchaseSafeguardTest extends TestCase
 
     private function sendOrder(array $overrides = [])
     {
+        // event_type is the top-level field the switch in G2GWebhookController
+        // routes on, not part of the inner order payload -- pulled out of
+        // $overrides here so a caller can actually change it; left inside
+        // $overrides it silently never reached array_merge below at all.
+        $eventType = $overrides['event_type'] ?? 'order.confirmed';
+        unset($overrides['event_type']);
+
         $payload = [
-            'event_type' => 'order.created',
+            'event_type' => $eventType,
             'payload'    => array_merge([
                 'order_id'          => 'ORDER-1',
                 'seller_id'         => self::SELLER,
@@ -136,6 +143,54 @@ class PurchaseSafeguardTest extends TestCase
     private function lastPurchaseLog(): ?object
     {
         return DB::table('sync_logs')->where('type', 'order_purchase')->orderByDesc('id')->first();
+    }
+
+    // ----------------------------------------------- when a purchase may fire
+
+    /**
+     * order.created means a buyer placed the order, not that they paid --
+     * G2G's own event description. Buying on this event spent money on
+     * orders nobody had actually paid for yet; this is the bug the client
+     * reported directly (a held G2G order with no supplier purchase behind
+     * it at all). order.created must only ever save the order record.
+     */
+    public function test_order_created_alone_never_triggers_a_purchase(): void
+    {
+        $this->twoDenominations();
+        $supplier = $this->supplier();
+
+        $this->sendOrder(['event_type' => 'order.created', 'offer_id' => 'offer-50'])->assertOk();
+
+        $this->assertSame(0, $supplier->orderCalls);
+        $this->assertNotNull($this->order(), 'The order is still saved locally');
+        $this->assertNull($this->order()->fulfillment_status, 'Nothing was ever attempted');
+    }
+
+    /** order.confirmed -- "payment is confirmed" -- is the only correct trigger. */
+    public function test_order_confirmed_is_what_actually_triggers_the_purchase(): void
+    {
+        $this->twoDenominations();
+        $supplier = $this->supplier();
+
+        $this->sendOrder(['event_type' => 'order.confirmed', 'offer_id' => 'offer-50'])->assertOk();
+
+        $this->assertSame(1, $supplier->orderCalls);
+    }
+
+    /**
+     * order.created arrives, is saved and not purchased; order.confirmed
+     * follows and is what actually buys it -- the real sequence G2G sends.
+     */
+    public function test_order_created_then_confirmed_purchases_exactly_once(): void
+    {
+        $this->twoDenominations();
+        $supplier = $this->supplier();
+
+        $this->sendOrder(['event_type' => 'order.created', 'offer_id' => 'offer-50'])->assertOk();
+        $this->assertSame(0, $supplier->orderCalls);
+
+        $this->sendOrder(['event_type' => 'order.confirmed', 'offer_id' => 'offer-50'])->assertOk();
+        $this->assertSame(1, $supplier->orderCalls);
     }
 
     // ------------------------------------------------- buying the right thing
