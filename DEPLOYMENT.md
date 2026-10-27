@@ -90,6 +90,38 @@ Also note `pkill -f "dgstaging/app/artisan queue:work"` will kill the SSH sessio
 running it, because the remote shell's own command line contains the pattern.
 Collect the pids with `pgrep` and kill them individually.
 
+## Normal Deployment Sequence
+
+The day-to-day flow: work happens on `dev/awais`, and only a merge into `main` goes to staging.
+
+1. Push commits to `dev/awais`, open a PR, merge it into `main` on GitHub.
+2. Locally, switch to `main` and pull the merge:
+   ```
+   git checkout main
+   git pull origin main
+   ```
+3. Build frontend assets — there is no build step on the server, so this has to happen locally before deploying:
+   ```
+   npm install
+   npm run build
+   ```
+4. Deploy the code — see "Deploying to staging" below for the exact rsync commands. If `rsync` isn't installed on your machine, see "No rsync on Windows? tar/scp fallback" further down instead.
+5. If this deploy added any migrations, run them (check first with `--pretend` if unsure what will run):
+   ```
+   ssh root@187.127.119.246
+   cd /home/dgstaging/app
+   PHP=/opt/cpanel/ea-php83/root/usr/bin/php
+   sudo -u dgstaging $PHP artisan migrate --force
+   ```
+6. Confirm it actually came back up, don't just assume it from a silent command:
+   ```
+   systemctl is-active dgstaging-queue.service   # expect: active
+   curl -I https://staging.digvault.net/
+   ```
+7. If this deploy added or changed any credentials/settings (API keys, webhook secrets, etc.), re-check they're still saved correctly on staging's own admin Settings screen. Those live in the staging database, not in the deployed files — a local save never ships with the code, and a prior save can look "lost" simply because it was made against the wrong environment.
+
+---
+
 ## Deploying to staging
 
 Deploys are an rsync of the local working copy. There is no CI.
@@ -137,6 +169,66 @@ Notes on that:
   values. This already shipped a developer's `127.0.0.1` websocket address to
   every environment. Broadcast settings are now read from meta tags at page load
   instead, and anything environment specific should be too
+
+## No rsync on Windows? tar/scp fallback
+
+A stock Windows machine (PowerShell or Git Bash, no WSL) has `ssh`, `scp` and
+`tar`, but not `rsync` — confirmed 22 Oct 2026, nothing installs it by
+default and none of winget/choco/MSYS2 had it available either. Installing
+WSL (`wsl --install`, needs a restart) gets you real `rsync` and the exact
+steps above; until then, this is the equivalent deploy using only what's
+already there. **Run this from Git Bash, not PowerShell** — the heredoc and
+`chmod`/`chown` syntax below are bash, and PowerShell will silently run each
+line as a local Windows command instead of sending it to the server, which
+looks like it's working but deploys nothing.
+
+```
+# 1. stop the worker
+ssh root@187.127.119.246 'systemctl stop dgstaging-queue.service'
+
+# 2. package the code locally, same exclusions as .rsyncignore
+tar --exclude-from=.rsyncignore -czf /tmp/deploy.tar.gz .
+
+# 3. upload it
+scp /tmp/deploy.tar.gz root@187.127.119.246:/tmp/
+
+# 4. extract, fix ownership/permissions, rebuild caches, restart the worker
+ssh root@187.127.119.246 'bash -s' <<'EOS'
+cd /home/dgstaging/app
+tar -xzf /tmp/deploy.tar.gz
+rm /tmp/deploy.tar.gz
+chown -R dgstaging:dgstaging .
+find . -type d -exec chmod 755 {} +
+find . -type f -exec chmod 644 {} +
+mkdir -p storage/logs storage/framework/{cache,sessions,views} bootstrap/cache
+chmod -R 775 storage bootstrap/cache
+chmod 640 .env
+chmod 755 artisan
+chown -R dgstaging:dgstaging storage bootstrap/cache
+PHP=/opt/cpanel/ea-php83/root/usr/bin/php
+sudo -u dgstaging $PHP artisan view:clear
+sudo -u dgstaging $PHP artisan config:cache
+sudo -u dgstaging $PHP artisan route:cache
+sudo -u dgstaging $PHP artisan view:cache
+systemctl start dgstaging-queue.service
+EOS
+```
+
+What this does **not** do, unlike real rsync with `--delete`: a file removed
+from the repo stays behind on the server, orphaned rather than cleaned up.
+Harmless (nothing routes to it) but not exact. If a deploy deleted files
+that matter, remove them on the server by hand after extracting.
+
+`.rsyncignore` itself doesn't exclude this repo's own stray `deploy*.tar.gz`
+files or the local `.claude/` directory (an AI tool's own working files,
+not part of the app) — both get swept into the tar harmlessly, but delete
+them after extracting on the server if you want to keep it tidy:
+```
+rm -f deploy-dev-awais-gamekey.tar.gz deploy-latest.tar.gz deploy-sidebar-staging.tar.gz deploy.tar.gz
+rm -rf .claude
+```
+
+---
 
 ## The cPanel shim at the repo root
 

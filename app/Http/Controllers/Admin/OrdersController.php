@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Models\MarketplaceOrder;
 use App\Models\Order;
 use App\Models\SyncLog;
 use Illuminate\Http\Request;
@@ -28,7 +29,7 @@ class OrdersController extends Controller
 
    public function data(Request $request): JsonResponse
     {
-        $query = Order::query()->latest();
+        $query = Order::query()->with('items')->latest();
 
         if ($request->filled('order_status')) {
             $query->where('order_status', $request->order_status);
@@ -39,6 +40,43 @@ class OrdersController extends Controller
         return DataTables::of($query)
             ->editColumn('created_at', function ($row) {
                 return DataTableHelper::formatDateTime($row->created_at);
+            })
+            // Which supplier this purchase belongs to. The client's own point:
+            // this screen gave no label at all. Static today because this
+            // screen is Relograde's own order history only -- not a guess,
+            // the Order model this reads from has no other source.
+            ->addColumn('supplier', function ($row) {
+                return '<span class="badge bg-light-primary text-primary px-2 py-1 rounded">Relograde</span>';
+            })
+            // What was actually bought -- the client's own point: this screen
+            // showed a trx id and nothing about the product behind it, so
+            // confirming the right thing was purchased meant opening the
+            // Relograde dashboard separately.
+            ->addColumn('product', function ($row) {
+                $names = $row->items->pluck('product_name')->filter()->unique();
+
+                if ($names->isEmpty()) {
+                    return '<span class="text-muted" style="font-size:0.78rem;">—</span>';
+                }
+
+                return '<div class="text-dark" style="font-size:0.82rem;max-width:220px;">'
+                    .e($names->implode(', ')).'</div>';
+            })
+            // The G2G/G2A order this purchase actually fulfilled, when it is
+            // traceable -- the reverse of the link now shown on the
+            // Marketplace Orders screen. fulfillment_reference is the one
+            // thing OrderFulfilment stores that can be matched back to this
+            // row's own trx.
+            ->addColumn('fulfils_order', function ($row) {
+                $order = MarketplaceOrder::where('fulfillment_reference', $row->trx)->first();
+
+                if (! $order) {
+                    return '<span class="text-muted" style="font-size:0.78rem;">—</span>';
+                }
+
+                return '<a href="'.route('admin.g2g.orders.view', $order->id).'" '
+                    .'style="font-size:0.78rem;" target="_blank">'
+                    .'<i class="bi bi-box-arrow-up-right"></i> '.e($order->order_id).'</a>';
             })
             ->addColumn('order_status_badge', function ($row) {
                 $badgeConfig = DataTableHelper::relogradeStatusConfig($row->order_status);
@@ -65,7 +103,7 @@ class OrdersController extends Controller
                     </a>
                 </div>';
             })
-            ->rawColumns(['order_status_badge', 'price_amount', 'action', 'created_at','type'])
+            ->rawColumns(['order_status_badge', 'price_amount', 'action', 'created_at', 'type', 'supplier', 'product', 'fulfils_order'])
             ->make(true);
     }
 

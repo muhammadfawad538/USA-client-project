@@ -50,6 +50,13 @@ class SupplierRoutingEngine
     {
         $offers = SupplierProductOffer::routable()
             ->where('product_id', $productId)
+            // The client's own instruction: transferring into Relograde's EUR
+            // wallet costs zero fees, so every Relograde purchase must draw
+            // from it, whatever currency the product itself is quoted in --
+            // Relograde converts automatically on their own side. Scoped to
+            // Relograde only: Keybin already defaults to EUR on its own,
+            // Zendit and Reloadly are USD by design and are unaffected.
+            ->where(fn ($q) => $q->where('supplier_key', '!=', 'relograde')->orWhere('currency', 'EUR'))
             ->orderBy('cost_price_usd')
             ->get();
 

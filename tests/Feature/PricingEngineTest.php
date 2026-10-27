@@ -306,6 +306,82 @@ class PricingEngineTest extends TestCase
         $this->assertNotEmpty($result->notes);
     }
 
+    // ------------------------------------- marketplace-scoped manual price
+
+    /**
+     * The client's own ask: a manual price for this product on G2A must never
+     * change what it sells for on G2G -- the global is_edited/retail_value
+     * override above has no marketplace of its own at all, which is exactly
+     * what MarketplaceProductOverride's own marketplace column fixes.
+     */
+    public function test_a_marketplace_scoped_manual_price_only_applies_to_that_marketplace(): void
+    {
+        $product = Product::create([
+            'slug'              => 'scoped-product',
+            'name'              => 'Scoped Product',
+            'price_incl_vat'    => 95.0,
+            'price_currency'    => 'eur',
+            'face_value_amount' => 100.0,
+        ]);
+
+        \App\Models\MarketplaceProductOverride::create([
+            'marketplace'           => 'g2a',
+            'product_id'            => $product->id,
+            'manual_price'          => 33.00,
+            'manual_price_currency' => 'EUR',
+        ]);
+
+        $g2a = $this->engine->price($product, ['marketplace' => 'g2a']);
+        $g2g = $this->engine->price($product, ['marketplace' => 'g2g']);
+
+        $this->assertSame(33.00, $g2a->listPrice);
+        $this->assertNull($g2a->tier, 'The manual override bypasses markup tiers');
+
+        $this->assertNotSame(33.00, $g2g->listPrice, 'G2G must price normally, unaffected by the G2A-only override');
+        $this->assertSame('Baseline', $g2g->tierLabel());
+    }
+
+    /** The marketplace-scoped override wins even when the global one is also set. */
+    public function test_the_marketplace_scoped_override_beats_the_global_one(): void
+    {
+        $product = Product::create([
+            'slug'              => 'scoped-product-2',
+            'name'              => 'Scoped Product 2',
+            'price_incl_vat'    => 50.0,
+            'price_currency'    => 'eur',
+            'face_value_amount' => 100.0,
+            'is_edited'         => true,
+            'retail_value'      => 999.00,
+        ]);
+
+        \App\Models\MarketplaceProductOverride::create([
+            'marketplace'           => 'g2g',
+            'product_id'            => $product->id,
+            'manual_price'          => 42.00,
+            'manual_price_currency' => 'EUR',
+        ]);
+
+        $result = $this->engine->price($product, ['marketplace' => 'g2g']);
+
+        $this->assertSame(42.00, $result->listPrice);
+    }
+
+    /** No override for this marketplace means normal tiered pricing, as before. */
+    public function test_no_marketplace_override_falls_through_to_normal_pricing(): void
+    {
+        $product = Product::create([
+            'slug'              => 'scoped-product-3',
+            'name'              => 'Scoped Product 3',
+            'price_incl_vat'    => 95.0,
+            'price_currency'    => 'eur',
+            'face_value_amount' => 100.0,
+        ]);
+
+        $result = $this->engine->price($product, ['marketplace' => 'g2a']);
+
+        $this->assertSame('Baseline', $result->tierLabel());
+    }
+
     // ------------------------------------------- cross-currency face values
 
     /** A product whose face value and cost share a currency compares directly. */

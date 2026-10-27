@@ -64,7 +64,7 @@ class OrderFulfilmentRoutingTest extends TestCase
         ]);
     }
 
-    private function offer(string $supplierKey, float $cost): SupplierProductOffer
+    private function offer(string $supplierKey, float $cost, string $currency = 'EUR'): SupplierProductOffer
     {
         return SupplierProductOffer::create([
             'product_id'      => $this->product->id,
@@ -72,7 +72,7 @@ class OrderFulfilmentRoutingTest extends TestCase
             'supplier_sku'    => $supplierKey.'-sku',
             'cost_price'      => $cost,
             'cost_price_usd'  => $cost,
-            'currency'        => 'EUR',
+            'currency'        => $currency,
             'stock_available' => true,
         ]);
     }
@@ -80,7 +80,7 @@ class OrderFulfilmentRoutingTest extends TestCase
     private function sendOrder(string $orderId = 'ORDER-1')
     {
         $payload = [
-            'event_type' => 'order.created',
+            'event_type' => 'order.confirmed',
             'payload'    => [
                 'order_id'          => $orderId,
                 'seller_id'         => self::SELLER,
@@ -242,6 +242,57 @@ class OrderFulfilmentRoutingTest extends TestCase
         $this->assertSame('zendit', $delivery->supplier_key);
         $this->assertSame('ZEN-77', $delivery->supplier_reference);
         $this->assertSame('ZEN-77', $this->order()->fulfillment_reference);
+    }
+
+    // -------------------------------------------- Relograde EUR wallet only
+
+    /**
+     * The client's own instruction: every Relograde purchase must draw from
+     * their EUR wallet (zero transfer fees there), whatever currency the
+     * product is quoted in. A cheaper USD Relograde offer must never win --
+     * it would draw on a wallet the client does not fund.
+     */
+    public function test_a_usd_relograde_offer_is_never_routed_to(): void
+    {
+        $this->offer('relograde', 30.00, 'USD');
+        $this->offer('zendit', 41.00, 'USD');
+
+        $supplier = $this->fakeSupplier('zendit');
+        $this->fakeSupplier('relograde');
+
+        $this->sendOrder()->assertOk();
+
+        $this->assertSame('purchased', $this->order()->fulfillment_status);
+        $this->assertSame('zendit', $this->order()->fulfillment_supplier);
+        $this->assertSame(1, $supplier->orderCalls);
+    }
+
+    /** A EUR Relograde offer is unaffected and still routes normally. */
+    public function test_a_eur_relograde_offer_is_still_routed_to(): void
+    {
+        $this->offer('relograde', 30.00, 'EUR');
+        $this->offer('zendit', 41.00, 'USD');
+
+        $supplier = $this->fakeSupplier('relograde');
+        $this->fakeSupplier('zendit');
+
+        $this->sendOrder()->assertOk();
+
+        $this->assertSame('purchased', $this->order()->fulfillment_status);
+        $this->assertSame('relograde', $this->order()->fulfillment_supplier);
+        $this->assertSame(1, $supplier->orderCalls);
+    }
+
+    /** With only a USD Relograde offer available, the order is held, not bought from the wrong wallet. */
+    public function test_an_order_with_only_a_usd_relograde_offer_is_held(): void
+    {
+        $this->offer('relograde', 30.00, 'USD');
+        $this->fakeSupplier('relograde');
+
+        $this->sendOrder()->assertOk();
+
+        $this->assertSame('held', $this->order()->fulfillment_status);
+        $this->assertStringContainsString('No supplier', $this->order()->fulfillment_error);
     }
 
     /** A product nothing supplies is held, not silently dropped. */

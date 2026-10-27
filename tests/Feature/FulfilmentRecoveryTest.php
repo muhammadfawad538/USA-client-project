@@ -67,11 +67,12 @@ class FulfilmentRecoveryTest extends TestCase
 
     private function order(array $overrides = []): MarketplaceOrder
     {
-        // The fulfilment columns are not mass-assignable, on purpose, so the fixture
-        // sets them the same way the application does.
+        // The fulfilment columns (and payment_confirmed_at) are not
+        // mass-assignable, on purpose, so the fixture sets them the same way
+        // the application does.
         $fulfilment = array_filter(
             $overrides,
-            fn ($key) => str_starts_with($key, 'fulfillment_'),
+            fn ($key) => str_starts_with($key, 'fulfillment_') || $key === 'payment_confirmed_at',
             ARRAY_FILTER_USE_KEY
         );
 
@@ -88,6 +89,11 @@ class FulfilmentRecoveryTest extends TestCase
         ], array_diff_key($overrides, $fulfilment)));
 
         $order->forceFill($fulfilment + [
+            // This file's own concern is the recovery mechanics (retry,
+            // reconcile), not the payment-timing gate -- every order here
+            // represents one that genuinely was paid, same as canRetry()
+            // itself now requires before anything else.
+            'payment_confirmed_at' => now(),
             'fulfillment_status' => 'held',
             'fulfillment_error'  => 'Something needed fixing.',
         ])->save();
@@ -275,6 +281,28 @@ class FulfilmentRecoveryTest extends TestCase
             ->assertJson(['status' => 'success']);
 
         $this->assertSame(1, $supplier->orderCalls);
+    }
+
+    /**
+     * The exact risk this engagement's client reported: a supplier purchase
+     * happening before payment was actually confirmed -- fixed for the
+     * automatic webhook path already (G2GWebhookController only buys on
+     * order.confirmed now), and reachable here too, through the manual
+     * "Retry" button, until canRetry() checked for it as well.
+     */
+    public function test_an_order_never_confirmed_as_paid_cannot_be_retried(): void
+    {
+        $order = $this->order(['payment_confirmed_at' => null]);
+        $supplier = $this->fakeSupplier('relograde');
+
+        $this->assertFalse($this->recovery()->canRetry($order));
+
+        $this->actingAs($this->admin())
+            ->post(route('admin.g2g.orders.retry', $order->id))
+            ->assertStatus(422)
+            ->assertJsonFragment(['message' => 'This order has not been confirmed as paid yet, so it cannot be bought from a supplier.']);
+
+        $this->assertSame(0, $supplier->orderCalls);
     }
 
     public function test_a_failed_retry_reports_why(): void

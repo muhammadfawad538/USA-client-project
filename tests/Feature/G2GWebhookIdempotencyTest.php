@@ -152,7 +152,7 @@ class G2GWebhookIdempotencyTest extends TestCase
     private function orderCreatedPayload(string $orderId): array
     {
         return [
-            'event_type' => 'order.created',
+            'event_type' => 'order.confirmed',
             'payload'    => [
                 'order_id'          => $orderId,
                 'seller_id'         => self::SELLER,

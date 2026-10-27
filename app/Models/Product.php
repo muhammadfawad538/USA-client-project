@@ -161,6 +161,15 @@ class Product extends Model
     /**
      * The offer a purchase would actually use: cheapest of those still available.
      *
+     * Sorted by cost_price_usd, not the raw cost_price -- offers can be quoted in
+     * different currencies, and comparing the bare numbers picks whichever happens
+     * to have the smaller figure regardless of which is actually cheaper. This is
+     * the same normalised column SupplierRoutingEngine::rankedOffers() already
+     * sorts by for the real purchase; sourcedCost()/sourcedCurrency() (and so
+     * PurchasePreflight's cost check, and every other caller here) must agree with
+     * it, or a product can be held as "would lose money" against a cost the actual
+     * purchase would never have paid.
+     *
      * Reads from the loaded relation when there is one, so a list of a thousand
      * products does not run a thousand queries to price itself.
      */
@@ -170,7 +179,7 @@ class Product extends Model
             ? $this->supplierOffers->where('stock_available', true)->where('is_paused', false)
             : $this->liveOffers()->get();
 
-        return $offers->sortBy('cost_price')->first();
+        return $offers->sortBy('cost_price_usd')->first();
     }
 
     /**

@@ -3,7 +3,10 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Models\G2GOffer;
+use App\Models\G2GProductMapping;
 use App\Models\G2GService as G2GServiceModel;
+use App\Models\MarketplaceOrder;
+use App\Models\MarketplaceProductOverride;
 use App\Models\SyncLog;
 use App\Services\G2GService;
 use App\Jobs\DeleteG2GOfferJob;
@@ -207,8 +210,30 @@ class G2GOfferController extends Controller
             } else {
                 $offerAttributes = is_string($offer->offer_attributes) ? json_decode($offer->offer_attributes, true) : ($offer->offer_attributes ?? []);
             }
+
+            // Refused, not guessed. This used to fall back to one hardcoded
+            // attribute_group_id/attribute_id pair for every category --
+            // which G2G's own API happily accepts for some categories and
+            // flatly rejects for others ("mandatory attribute 'PSN Gift Card
+            // (FI)' does not exist", confirmed from a live push). The edit
+            // form has no attribute picker of its own (it only ever passes
+            // through this offer's already-stored attributes, see edit.blade.php),
+            // so attributes empty here means this offer never got real,
+            // category-correct ones from SyncProductToG2GJob's own live
+            // attribute resolution -- the only place that actually knows
+            // what G2G requires for this product. Re-running that sync is
+            // the real fix; inventing a value here is how a GB-region PSN
+            // card ends up tagged as whatever the hardcoded pair happened
+            // to mean.
             if (empty($offerAttributes)) {
-                $offerAttributes = [['attribute_group_id' => '0ae30104-0000-0000-0000-000000000000', 'attribute_id' => '44cb0a4a-0000-0000-0000-000000000000']];
+                return response()->json([
+                    'errors' => ['offer_attributes_json' => [
+                        'This offer has no attributes recorded, so there is nothing real to send -- G2G requires '
+                        .'different mandatory attributes per category and a made-up value gets refused (or silently '
+                        .'wrong) depending on the category. Re-run the product sync for this offer instead of editing '
+                        .'it manually; that is what resolves the correct attributes from G2G directly.',
+                    ]],
+                ], 422);
             }
 
             if ($request->filled('delivery_method_ids_json')) {
@@ -304,6 +329,8 @@ class G2GOfferController extends Controller
                 'delivery_method_ids' => $deliveryMethodIds
             ]);
 
+            $this->persistManualPriceOverride($offer, (float) $request->unit_price, (string) $request->currency);
+
             return response()->json([
                 'status' => true,
                 'message' => 'Offer has been successfully updated and synced live on G2G Market.',
@@ -316,6 +343,38 @@ class G2GOfferController extends Controller
                 'message' => 'G2G Marketplace Connection Refused: ' . $e->getMessage()
             ], 500);
         }
+    }
+
+    /**
+     * Make a manually-set price durable, scoped to G2G only.
+     *
+     * Without this, the price just pushed above would be silently overwritten
+     * by the next ProcessG2GOffersSync/SyncProductToG2GJob run, which always
+     * recalculates from PricingEngine -- the client's own complaint: a manual
+     * price edit "needed" here is not a one-off override if it does not
+     * survive the next automated sync. Scoped to this one marketplace via
+     * MarketplaceProductOverride (see PricingEngine::price(), which checks
+     * this before its own global, non-marketplace-scoped override), so
+     * setting it here can never change what G2A charges for the same
+     * product.
+     */
+    private function persistManualPriceOverride(G2GOffer $offer, float $unitPrice, string $currency): void
+    {
+        $mapping = G2GProductMapping::where('g2g_offer_id', $offer->offer_id)->first();
+
+        if ($mapping === null || $mapping->product_id === null) {
+            Log::warning('[G2G OFFER] Could not persist a manual price override: no product mapping for offer '.$offer->offer_id);
+
+            return;
+        }
+
+        MarketplaceProductOverride::updateOrCreate(
+            ['marketplace' => MarketplaceOrder::MARKETPLACE_G2G, 'product_id' => $mapping->product_id],
+            [
+                'manual_price'          => $unitPrice,
+                'manual_price_currency' => strtoupper($currency),
+            ]
+        );
     }
 
     public function destroy(G2GOffer $offer)
