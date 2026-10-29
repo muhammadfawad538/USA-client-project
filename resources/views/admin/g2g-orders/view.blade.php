@@ -267,6 +267,44 @@
                 </div>
 
             </div>
+
+            {{-- FULFILLMENT DETAILS --}}
+            @if ($holdConfig)
+            <div class="col-lg-8">
+                <div class="lt-card mb-4">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-shield-exclamation"></i>Fulfillment Hold Details</span>
+                    </div>
+                    <div class="lt-card-body">
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <div class="lt-mini-field">
+                                    <span class="lt-eyebrow">Hold Reason</span>
+                                    <span class="lt-mini-val">
+                                        <span class="badge" style="background-color: {{ $holdConfig['color'] === 'red' ? '#fef2f2' : ($holdConfig['color'] === 'amber' ? '#fffbeb' : '#f1f5f9') }}; color: {{ $holdConfig['color'] === 'red' ? '#dc2626' : ($holdConfig['color'] === 'amber' ? '#d97706' : '#64748b') }}; border: 1px solid {{ $holdConfig['color'] === 'red' ? '#fecaca' : ($holdConfig['color'] === 'amber' ? '#fde68a' : '#cbd5e1') }}; font-weight:600;">
+                                            {{ $holdConfig['label'] }}
+                                        </span>
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                @if ($order->fulfillment_held_at)
+                                <div class="lt-mini-field">
+                                    <span class="lt-eyebrow">Held Since</span>
+                                    <span class="lt-mini-val">{{ \App\Helpers\DataTableHelper::formatDateTime($order->fulfillment_held_at) }}</span>
+                                </div>
+                                @endif
+                            </div>
+                        </div>
+                        <div class="mt-3">
+                            <span class="lt-eyebrow">Next Step</span>
+                            <div class="lt-mini-val" style="color:#475569; font-size:0.85rem;">{{ $holdConfig['next_step'] }}</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            @endif
+
         </div>
     </div>
 @endsection

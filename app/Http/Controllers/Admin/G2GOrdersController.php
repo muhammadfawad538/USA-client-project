@@ -176,6 +176,28 @@ class G2GOrdersController extends Controller
                         .e(\Illuminate\Support\Str::limit($row->fulfillment_error, 90)).'</small>';
                 }
 
+                // Hold code, held-since time and next step for held/unknown orders
+                if (in_array($row->fulfillment_status, ['held', 'unknown'], true) && $row->fulfillment_hold_code) {
+                    $holdConfig = \App\Helpers\DataTableHelper::fulfillmentHoldConfig($row->fulfillment_hold_code, $row->fulfillment_status);
+                    $holdColor = match ($holdConfig['color']) {
+                        'red'   => '#dc2626',
+                        'amber' => '#d97706',
+                        'gray'  => '#64748b',
+                        default => '#64748b',
+                    };
+
+                    $html .= '<div class="mt-2" style="font-size:0.72rem;">'
+                        .'<span class="badge" style="background-color: '.$holdColor.'15; color: '.$holdColor.'; border: 1px solid '.$holdColor.'40; font-weight:600;">'
+                        .e($holdConfig['label']).'</span>';
+
+                    if ($row->fulfillment_held_at) {
+                        $html .= '<div class="text-muted mt-1">Held since: '.e(DataTableHelper::formatDateTime($row->fulfillment_held_at)).'</div>';
+                    }
+
+                    $html .= '<div class="mt-1" style="color:#475569;">'.e($holdConfig['next_step']).'</div>'
+                        .'</div>';
+                }
+
                 return $html.'</div>';
             })
             ->addColumn('action', function ($row) {
@@ -230,7 +252,12 @@ class G2GOrdersController extends Controller
     {
         $order = MarketplaceOrder::findOrFail($id);
 
-        return view('admin.g2g-orders.view', compact('order'));
+        $holdConfig = null;
+        if (in_array($order->fulfillment_status, ['held', 'unknown'], true) && $order->fulfillment_hold_code) {
+            $holdConfig = \App\Helpers\DataTableHelper::fulfillmentHoldConfig($order->fulfillment_hold_code, $order->fulfillment_status);
+        }
+
+        return view('admin.g2g-orders.view', compact('order', 'holdConfig'));
     }
 
     /**
