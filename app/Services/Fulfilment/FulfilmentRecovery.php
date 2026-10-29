@@ -111,10 +111,12 @@ class FulfilmentRecovery
         // the model's fillable list so nothing reaches them from request input. A
         // plain update() would silently drop every one of these.
         $order->forceFill([
-            'fulfillment_status'    => 'purchased',
-            'fulfillment_supplier'  => $supplierKey,
-            'fulfillment_reference' => $supplierReference,
-            'fulfillment_error'     => null,
+            'fulfillment_status'     => 'purchased',
+            'fulfillment_supplier'   => $supplierKey,
+            'fulfillment_reference'  => $supplierReference,
+            'fulfillment_error'      => null,
+            'fulfillment_hold_code'  => null,
+            'fulfillment_held_at'    => null,
         ])->save();
 
         $items = array_values(array_filter(array_map(
