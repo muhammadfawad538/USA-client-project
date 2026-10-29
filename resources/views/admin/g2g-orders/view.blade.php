@@ -300,6 +300,12 @@
                             <span class="lt-eyebrow">Next Step</span>
                             <div class="lt-mini-val" style="color:#475569; font-size:0.85rem;">{{ $holdConfig['next_step'] }}</div>
                         </div>
+                        @if (!empty($order->fulfillment_error))
+                        <div class="mt-3">
+                            <span class="lt-eyebrow">Full Error</span>
+                            <pre class="lt-mini-val" style="white-space: pre-wrap; word-break: break-word; background:#f8fafc; padding:0.75rem; border-radius:4px; font-size:0.75rem; line-height:1.5; margin:0;">{{ $order->fulfillment_error }}</pre>
+                        </div>
+                        @endif
                     </div>
                 </div>
             </div>

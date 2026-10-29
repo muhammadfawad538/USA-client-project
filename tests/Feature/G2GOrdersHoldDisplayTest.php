@@ -347,4 +347,46 @@ class G2GOrdersHoldDisplayTest extends TestCase
         $this->assertStringContainsString('Check supplier account first — do not retry. Reconcile instead.', $row['fulfillment']);
         $this->assertStringContainsString('G2A', $row['marketplace']);
     }
+
+    // ------------------------------------------------------------------------
+    // Full error display on detail view
+    // ------------------------------------------------------------------------
+
+    public function test_held_order_with_long_error_shows_full_error_on_detail(): void
+    {
+        $longError = str_repeat('This is a very long error message that exceeds ninety characters so it should not be truncated. ', 2);
+        $this->assertGreaterThan(90, strlen($longError));
+
+        $order = $this->createOrder([
+            'fulfillment_status' => 'held',
+            'fulfillment_error'  => $longError,
+            'fulfillment_hold_code' => 'MAPPING_MISSING',
+            'fulfillment_held_at'    => now()->subMinutes(5),
+        ]);
+
+        $response = $this->actingAs($this->admin())->withoutVite()->get(route('admin.g2g.orders.view', $order->id));
+        $response->assertOk();
+
+        $html = $response->getContent();
+        $this->assertStringContainsString('Full Error', $html);
+        $this->assertStringContainsString($longError, $html);
+        $this->assertStringContainsString('white-space: pre-wrap', $html);
+        $this->assertStringContainsString('word-break: break-word', $html);
+    }
+
+    public function test_held_order_without_error_does_not_show_full_error_block(): void
+    {
+        $order = $this->createOrder([
+            'fulfillment_status' => 'held',
+            'fulfillment_error'  => '',
+            'fulfillment_hold_code' => 'MAPPING_MISSING',
+            'fulfillment_held_at'    => now()->subMinutes(5),
+        ]);
+
+        $response = $this->actingAs($this->admin())->withoutVite()->get(route('admin.g2g.orders.view', $order->id));
+        $response->assertOk();
+
+        $html = $response->getContent();
+        $this->assertStringNotContainsString('Full Error', $html);
+    }
 }
