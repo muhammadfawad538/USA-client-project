@@ -104,7 +104,20 @@ class OverdueServiceTest extends TestCase
         $this->assertSame(1, $result['overdue']);
     }
 
-    // Test 4: warning with api_created_at exactly at limit → overdue
+    // Test 4: held with order_status null → overdue (order_status null is kept by SQL filter)
+    public function test_held_null_order_status(): void
+    {
+        $order = $this->createOrder([
+            'fulfillment_status' => 'held',
+            'order_status' => null,
+            'fulfillment_held_at' => null,
+        ]);
+
+        $result = $this->service->countOverdueAndNeedsChecking();
+        $this->assertSame(1, $result['overdue']);
+    }
+
+    // Test 5: warning with api_created_at exactly at limit → overdue
     public function test_warning_exactly_at_limit(): void
     {
         Carbon::setTestNow(Carbon::now());

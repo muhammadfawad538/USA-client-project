@@ -27,8 +27,8 @@ class OverdueService
         // Query excludes purchased, cancelled, and refunded orders
         // Also handle null fulfillment_status (NOT IN doesn't match NULL in SQL)
         // And exclude finished orders at SQL level:
-        // - Always exclude cancelled/refunded order_status
-        // - When fulfillment_status IS NULL, also exclude completed/delivered order_status
+        // - Always exclude cancelled/refunded order_status (but keep NULL order_status)
+        // - When fulfillment_status IS NULL, also exclude completed/delivered order_status (but keep NULL order_status)
         $orders = DB::table('marketplace_orders')
             ->select([
                 'id',
@@ -44,12 +44,18 @@ class OverdueService
                 $query->whereNotIn('fulfillment_status', ['purchased', 'cancelled', 'refunded'])
                       ->orWhereNull('fulfillment_status');
             })
-            // Always exclude cancelled/refunded at order_status level
-            ->whereNotIn('order_status', ['cancelled', 'order.cancelled', 'refunded', 'order.refunded'])
-            // When fulfillment_status IS NULL, exclude completed/delivered order_status
+            // Always exclude cancelled/refunded at order_status level (but keep NULL order_status)
+            ->where(function ($query) {
+                $query->whereNotIn('order_status', ['cancelled', 'order.cancelled', 'refunded', 'order.refunded'])
+                      ->orWhereNull('order_status');
+            })
+            // When fulfillment_status IS NULL, exclude completed/delivered order_status (but keep NULL order_status)
             ->where(function ($query) {
                 $query->whereNotNull('fulfillment_status')
-                      ->orWhereNotIn('order_status', ['completed', 'order.completed', 'success', 'delivered']);
+                      ->orWhere(function ($q) {
+                          $q->whereNotIn('order_status', ['completed', 'order.completed', 'success', 'delivered'])
+                            ->orWhereNull('order_status');
+                      });
             })
             ->get();
 
