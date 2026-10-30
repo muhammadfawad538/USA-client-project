@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Helpers\DataTableHelper;
 use App\Helpers\Helper;
+use App\Helpers\OrderDisplayLabel;
 use App\Http\Controllers\Controller;
 use App\Jobs\ProcessG2GOrdersSync;
 use App\Models\MarketplaceOrder;
@@ -143,15 +144,28 @@ class G2GOrdersController extends Controller
              * now nothing on this screen said so.
              */
             ->addColumn('fulfillment', function ($row) {
-                [$label, $class] = match ($row->fulfillment_status) {
-                    'purchased' => ['Purchased', 'badge-available'],
-                    'claimed'   => ['In progress', 'badge-pending'],
-                    'held'      => ['Held', 'badge-unavailable'],
-                    'unknown'   => ['Needs reconciling', 'badge-unavailable'],
-                    default     => ['Not started', 'badge-pending'],
+                // Use OrderDisplayLabel for the main status label
+                $labelInfo = OrderDisplayLabel::label(
+                    $row->fulfillment_status,
+                    $row->payment_confirmed_at ? \Carbon\Carbon::parse($row->payment_confirmed_at) : null,
+                    $row->order_status,
+                    $row->marketplace ?? 'g2g'
+                );
+
+                $class = match ($labelInfo['type']) {
+                    'purchased' => 'badge-available',
+                    'in_progress' => 'badge-pending',
+                    'held' => 'badge-unavailable',
+                    'warning' => 'badge-unavailable',
+                    'reconciling' => 'badge-unavailable',
+                    'inconsistent' => 'badge-unavailable',
+                    'awaiting_payment' => 'badge-pending',
+                    'cancelled' => 'badge-unavailable',
+                    'imported' => 'badge-pending',
+                    default => 'badge-pending',
                 };
 
-                $html = '<div class="lh-sm"><span class="custom-badge '.$class.'">'.$label.'</span>';
+                $html = '<div class="lh-sm"><span class="custom-badge '.$class.'">'.e($labelInfo['label']).'</span>';
 
                 if ($row->fulfillment_supplier) {
                     $html .= '<small class="text-muted d-block mt-1">'.e(ucfirst($row->fulfillment_supplier)).'</small>';
@@ -252,12 +266,19 @@ class G2GOrdersController extends Controller
     {
         $order = MarketplaceOrder::findOrFail($id);
 
+        $labelInfo = OrderDisplayLabel::label(
+            $order->fulfillment_status,
+            $order->payment_confirmed_at ? \Carbon\Carbon::parse($order->payment_confirmed_at) : null,
+            $order->order_status,
+            $order->marketplace ?? 'g2g'
+        );
+
         $holdConfig = null;
         if (in_array($order->fulfillment_status, ['held', 'unknown'], true) && $order->fulfillment_hold_code) {
             $holdConfig = \App\Helpers\DataTableHelper::fulfillmentHoldConfig($order->fulfillment_hold_code, $order->fulfillment_status);
         }
 
-        return view('admin.g2g-orders.view', compact('order', 'holdConfig'));
+        return view('admin.g2g-orders.view', compact('order', 'holdConfig', 'labelInfo'));
     }
 
     /**
