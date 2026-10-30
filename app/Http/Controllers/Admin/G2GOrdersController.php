@@ -11,6 +11,7 @@ use App\Models\MarketplaceOrder;
 use App\Models\G2GProductMapping;
 use App\Models\SyncLog;
 use App\Services\Fulfilment\FulfilmentRecovery;
+use App\Services\OverdueService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -188,6 +189,14 @@ class G2GOrdersController extends Controller
                 if ($row->fulfillment_error) {
                     $html .= '<small class="text-danger d-block mt-1" style="font-size:0.7rem;">'
                         .e(\Illuminate\Support\Str::limit($row->fulfillment_error, 90)).'</small>';
+                }
+
+                // Overdue badge
+                $overdueService = new \App\Services\OverdueService();
+                if ($overdueService->isOverduePublic($row)) {
+                    $startTime = $row->fulfillment_held_at ? \Carbon\Carbon::parse($row->fulfillment_held_at) : ($row->api_created_at ? \Carbon\Carbon::parse($row->api_created_at) : null);
+                    $overdueLabel = $startTime ? 'Overdue - waiting ' . $startTime->diffForHumans() . ' ago' : 'Overdue (start time unknown)';
+                    $html .= '<div class="mt-1"><span class="badge bg-danger">' . e($overdueLabel) . '</span></div>';
                 }
 
                 // Hold code, held-since time and next step for held/unknown orders

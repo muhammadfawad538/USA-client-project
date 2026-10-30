@@ -17,6 +17,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
+use App\Services\OverdueService;
 use Throwable;
 
 class DashboardController extends Controller
@@ -28,7 +29,7 @@ class DashboardController extends Controller
         $this->relogradeService = $relogradeService;
     }
 
-    public function index()
+    public function index(OverdueService $overdueService)
     {
         $store = G2GStore::first();
 
@@ -67,6 +68,9 @@ class DashboardController extends Controller
 
         $chartStats = $this->getSyncActivityStats();
 
+        // Overdue and needs checking counts
+        $overdueCounts = $overdueService->countOverdueAndNeedsChecking();
+
         return view('admin.dashboard', compact(
             'store',
             'totalSuppliers',
@@ -77,7 +81,8 @@ class DashboardController extends Controller
             'listingsByMarketplace',
             'unsourcedProducts',
             'openAlerts',
-            'chartStats'
+            'chartStats',
+            'overdueCounts'
         ));
     }
 

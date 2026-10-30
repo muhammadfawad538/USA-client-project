@@ -168,6 +168,61 @@
                 </div>
             </a>
         </div>
+
+        {{-- Overdue and needs checking --}}
+        <div class="col-xl-3 col-sm-6">
+            <div class="card border-0 rounded-4 shadow-sm h-100 kpi-card"
+                style="background: linear-gradient(135deg, rgba(239,68,68,.10), rgba(239,68,68,.02));">
+                <div class="card-body p-4">
+                    <div class="d-flex align-items-center gap-2 mb-3">
+                        <div class="d-flex align-items-center justify-content-center rounded-3 text-white"
+                            style="width:34px;height:34px;background:#ef4444;font-size:1rem;">
+                            <i class="bi bi-clock-history"></i>
+                        </div>
+                        <span class="fw-semibold text-secondary text-sm">Overdue Orders</span>
+                    </div>
+                    <h2 class="fw-black text-dark mb-0" style="letter-spacing:-0.02em;">
+                        {{ number_format($overdueCounts['overdue'] ?? 0) }}
+                    </h2>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-xl-3 col-sm-6">
+            <div class="card border-0 rounded-4 shadow-sm h-100 kpi-card"
+                style="background: linear-gradient(135deg, rgba(245,158,11,.10), rgba(245,158,11,.02));">
+                <div class="card-body p-4">
+                    <div class="d-flex align-items-center gap-2 mb-3">
+                        <div class="d-flex align-items-center justify-content-center rounded-3 text-white"
+                            style="width:34px;height:34px;background:#f59e0b;font-size:1rem;">
+                            <i class="bi bi-question-circle"></i>
+                        </div>
+                        <span class="fw-semibold text-secondary text-sm">Needs Checking</span>
+                    </div>
+                    <h2 class="fw-black text-dark mb-0" style="letter-spacing:-0.02em;">
+                        {{ number_format($overdueCounts['needs_checking'] ?? 0) }}
+                    </h2>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-xl-3 col-sm-6">
+            <div class="card border-0 rounded-4 shadow-sm h-100 kpi-card"
+                style="background: linear-gradient(135deg, rgba(139,92,246,.10), rgba(139,92,246,.02));">
+                <div class="card-body p-4">
+                    <div class="d-flex align-items-center gap-2 mb-3">
+                        <div class="d-flex align-items-center justify-content-center rounded-3 text-white"
+                            style="width:34px;height:34px;background:#8b5cf6;font-size:1rem;">
+                            <i class="bi bi-lightning"></i>
+                        </div>
+                        <span class="fw-semibold text-secondary text-sm">Stuck Claims</span>
+                    </div>
+                    <h2 class="fw-black text-dark mb-0" style="letter-spacing:-0.02em;">
+                        {{ number_format($overdueCounts['stuck_claims'] ?? 0) }}
+                    </h2>
+                </div>
+            </div>
+        </div>
     </div>
 
     <div class="row mt-3 mb-3">
