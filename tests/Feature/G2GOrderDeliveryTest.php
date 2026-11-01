@@ -250,4 +250,209 @@ class G2GOrderDeliveryTest extends TestCase
         $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, 'ORDER-NOT-PURCHASED')->first();
         $this->assertNull($order->g2g_delivery_status);
     }
+
+    /** CURRENT: a supplier who returns fewer codes than ordered delivers silently */
+    public function test_CURRENT_supplier_returns_fewer_codes_than_ordered(): void
+    {
+        // ordered 3, but only 2 recorded
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 3);
+
+        // Set delivered_qty to 0 — reflecting purchase state before any delivery
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->delivered_qty = 0;
+        $order->save();
+
+        // Remove one code to simulate supplier returned fewer than ordered
+        OrderDelivery::where('order_reference', self::ORDER_ID)
+            ->latest('id')
+            ->first()
+            ->delete();
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->withArgs(function (string $orderId, string $deliveryId, array $codes) {
+                    return count($codes) === 2
+                        && $codes[0]['content'] === 'SECRET-CODE-'.self::ORDER_ID.'-1'
+                        && $codes[0]['reference_id'] !== ''
+                        && $codes[1]['content'] === 'SECRET-CODE-'.self::ORDER_ID.'-2'
+                        && $codes[1]['reference_id'] !== '';
+                })
+                ->andReturn(['status' => 'ok']);
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // What is submitted: exactly the 2 recorded
+        $submitted = OrderDelivery::where('order_reference', self::ORDER_ID)->count();
+        $this->assertSame(2, $submitted);
+
+        // CURRENT: delivered_qty is never updated by G2GDeliverySubmitter — it stays at 0
+        // despite 2 codes being delivered. desired value would be 2.
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $this->assertSame(0, $order->delivered_qty);
+    }
+
+    /** CURRENT: 5 codes go out for an order of 3 */
+    public function test_CURRENT_supplier_returns_more_codes_than_ordered(): void
+    {
+        // ordered 3, but 5 recorded
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 3);
+        // Add 2 more codes to simulate supplier returned more than ordered
+        $product = Product::where('slug', 'like', 'delivery-test-product-%')->first();
+        OrderDelivery::create([
+            'marketplace'        => MarketplaceOrder::MARKETPLACE_G2G,
+            'order_reference'    => self::ORDER_ID,
+            'product_id'         => $product->id,
+            'delivery_type'      => 'text_code',
+            'delivery_value'     => 'SECRET-CODE-'.self::ORDER_ID.'-4',
+            'supplier_key'       => 'relograde',
+            'supplier_reference' => 'SUPPLIER-REF-1',
+            'delivered_at'       => now(),
+        ]);
+        OrderDelivery::create([
+            'marketplace'        => MarketplaceOrder::MARKETPLACE_G2G,
+            'order_reference'    => self::ORDER_ID,
+            'product_id'         => $product->id,
+            'delivery_type'      => 'text_code',
+            'delivery_value'     => 'SECRET-CODE-'.self::ORDER_ID.'-5',
+            'supplier_key'       => 'relograde',
+            'supplier_reference' => 'SUPPLIER-REF-1',
+            'delivered_at'       => now(),
+        ]);
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->withArgs(function (string $orderId, string $deliveryId, array $codes) {
+                    return count($codes) === 5
+                        && $codes[0]['content'] === 'SECRET-CODE-'.self::ORDER_ID.'-1'
+                        && $codes[4]['content'] === 'SECRET-CODE-'.self::ORDER_ID.'-5'
+                        && $codes[4]['reference_id'] !== '';
+                })
+                ->andReturn(['status' => 'ok']);
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // What is submitted: all 5 recorded codes, even though order said 3
+        $submitted = OrderDelivery::where('order_reference', self::ORDER_ID)->count();
+        $this->assertSame(5, $submitted);
+    }
+
+    /** CURRENT: delivered_qty is never updated by G2GDeliverySubmitter after delivery. Desired value would be 2. */
+    public function test_CURRENT_delivered_qty_after_successful_submit(): void
+    {
+        // Create order with delivered_qty set to 0 — reflecting purchase state before any delivery
+        $product = Product::create([
+            'slug' => 'delivery-qty-test-product-'.self::ORDER_ID,
+            'name' => 'Delivery Qty Test Product',
+        ]);
+
+        $order = MarketplaceOrder::create([
+            'marketplace'     => MarketplaceOrder::MARKETPLACE_G2G,
+            'order_id'        => self::ORDER_ID,
+            'seller_id'       => self::SELLER,
+            'order_status'    => 'paid',
+            'purchased_qty'   => 2,
+            'delivered_qty'   => 0,
+            'product_id'      => 'g2g-product-delivered-qty-'.self::ORDER_ID,
+        ]);
+
+        $order->forceFill([
+            'fulfillment_status'     => 'purchased',
+            'fulfillment_claimed_at' => now(),
+            'fulfillment_supplier'   => 'relograde',
+            'fulfillment_reference'  => 'SUPPLIER-REF-1',
+        ])->save();
+
+        for ($i = 1; $i <= 2; $i++) {
+            OrderDelivery::create([
+                'marketplace'        => MarketplaceOrder::MARKETPLACE_G2G,
+                'order_reference'    => self::ORDER_ID,
+                'product_id'         => $product->id,
+                'delivery_type'      => 'text_code',
+                'delivery_value'     => "SECRET-CODE-".self::ORDER_ID."-{$i}",
+                'supplier_key'       => 'relograde',
+                'supplier_reference' => 'SUPPLIER-REF-1',
+                'delivered_at'       => now(),
+            ]);
+        }
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->withArgs(function (string $orderId, string $deliveryId, array $codes) {
+                    return count($codes) === 2
+                        && $codes[0]['reference_id'] !== ''
+                        && $codes[1]['reference_id'] !== '';
+                })
+                ->andReturn(['status' => 'ok']);
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+
+        // CURRENT: G2GDeliverySubmitter does not update delivered_qty — it stays at 0
+        // despite 2 codes being delivered. Desired value would be 2.
+        $this->assertSame(0, $order->delivered_qty);
+    }
+
+    /** NOT_COVERED: the retry path cannot be exercised in tests. */
+    public function test_NOT_COVERED_api_delivery_for_held_order(): void
+    {
+        $orderId = 'ORDER-EARLY-DELIVERY';
+
+        // Pre-create order in "held" state (never purchased)
+        $product = Product::create([
+            'slug' => 'early-delivery-product-'.$orderId,
+            'name' => 'Early Delivery Product',
+        ]);
+
+        $order = MarketplaceOrder::create([
+            'marketplace'   => MarketplaceOrder::MARKETPLACE_G2G,
+            'order_id'      => $orderId,
+            'seller_id'     => self::SELLER,
+            'order_status'  => 'paid',
+            'purchased_qty' => 1,
+            'product_id'    => 'g2g-product-early-'.strtolower($orderId),
+        ]);
+
+        // Set the held status manually to ensure canRetry() returns true
+        $order->fulfillment_status = 'held';
+        $order->fulfillment_claimed_at = null;
+        $order->payment_confirmed_at = now();
+        $order->save();
+
+        for ($i = 1; $i <= 1; $i++) {
+            OrderDelivery::create([
+                'marketplace'        => MarketplaceOrder::MARKETPLACE_G2G,
+                'order_reference'    => $orderId,
+                'product_id'         => $product->id,
+                'delivery_type'      => 'text_code',
+                'delivery_value'     => "SECRET-CODE-EARLY-{$i}",
+                'supplier_key'       => 'relograde',
+                'supplier_reference' => 'SUPPLIER-REF-EARLY',
+                'delivered_at'        => now(),
+            ]);
+        }
+
+        // The retry path requires FulfilmentRecovery with OrderFulfilment, both injected through
+        // the Laravel container, which cannot be properly mocked for this scenario in tests.
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload($orderId, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // The webhook returns 200, but no delivery is submitted because the retry path
+        // could not be exercised (NOT_COVERED due to test infrastructure limitation).
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, $orderId)->first();
+        $this->assertNull($order->g2g_delivery_status);
+    }
 }
