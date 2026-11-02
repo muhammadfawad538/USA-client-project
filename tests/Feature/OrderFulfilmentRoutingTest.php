@@ -77,11 +77,11 @@ class OrderFulfilmentRoutingTest extends TestCase
         ]);
     }
 
-    private function sendOrder(string $orderId = 'ORDER-1')
+    private function sendOrder(string $orderId = 'ORDER-1', array $overrides = [])
     {
         $payload = [
             'event_type' => 'order.confirmed',
-            'payload'    => [
+            'payload'    => array_merge([
                 'order_id'          => $orderId,
                 'seller_id'         => self::SELLER,
                 'order_status'      => 'paid',
@@ -90,7 +90,7 @@ class OrderFulfilmentRoutingTest extends TestCase
                 'purchased_qty'     => 1,
                 'product_id'        => self::PRODUCT,
                 'checkout_currency' => 'EUR',
-            ],
+            ], $overrides),
         ];
 
         $timestamp = '1700000000';
@@ -317,5 +317,132 @@ class OrderFulfilmentRoutingTest extends TestCase
 
         $this->assertSame('G2G-ORDER-TRACE', $supplier->orders[0]['key']);
         $this->assertSame('ORDER-TRACE', $supplier->orders[0]['context']['order_id']);
+    }
+
+    // ------------------------------------------------- quantity must match
+
+    /**
+     * Case A: supplier refuses because of insufficient stock for full quantity.
+     * Whole order is held with INSUFFICIENT_STOCK, claim released, retry allowed.
+     */
+    public function test_supplier_refuses_insufficient_stock_holds_whole_order(): void
+    {
+        $this->offer('relograde', 45.00);
+        $this->fakeRefusingSupplier('relograde', 'insufficient stock');
+
+        $this->sendOrder()->assertOk();
+
+        $order = $this->order();
+
+        $this->assertSame('held', $order->fulfillment_status);
+        $this->assertSame('INSUFFICIENT_STOCK', $order->fulfillment_hold_code);
+        $this->assertNull($order->fulfillment_claimed_at, 'Claim released so retry is possible');
+        $this->assertStringContainsString('insufficient stock', $order->fulfillment_error);
+    }
+
+    /**
+     * Case A variant: supplier returns "not enough stock" message.
+     */
+    public function test_supplier_refuses_not_enough_stock_holds_whole_order(): void
+    {
+        $this->offer('relograde', 45.00);
+        $this->fakeRefusingSupplier('relograde', 'not enough stock');
+
+        $this->sendOrder()->assertOk();
+
+        $order = $this->order();
+
+        $this->assertSame('held', $order->fulfillment_status);
+        $this->assertSame('INSUFFICIENT_STOCK', $order->fulfillment_hold_code);
+        $this->assertNull($order->fulfillment_claimed_at);
+    }
+
+    /**
+     * Case B: supplier appeared successful (returned success) but delivered fewer codes than ordered.
+     * Status unknown, QUANTITY_MISMATCH, claim kept, no retry.
+     */
+    public function test_supplier_delivers_fewer_codes_than_ordered_unknown_quantity_mismatch(): void
+    {
+        $this->offer('relograde', 45.00);
+        // Supplier returns success but only 2 codes for a quantity of 5 order
+        $this->fakeSupplier('relograde', fn () => \App\Services\Suppliers\Data\SupplierOrderResult::success('RELO-123', ['CODE-1', 'CODE-2']));
+
+        $this->sendOrder('ORDER-1', ['purchased_qty' => 5])->assertOk();
+
+        $order = $this->order();
+
+        $this->assertSame('unknown', $order->fulfillment_status, 'Must be unknown, not held');
+        $this->assertSame('QUANTITY_MISMATCH', $order->fulfillment_hold_code);
+        $this->assertNotNull($order->fulfillment_claimed_at, 'Claim kept - no retry allowed');
+        $this->assertStringContainsString('Delivered count (2) does not match ordered quantity (5)', $order->fulfillment_error);
+    }
+
+    /**
+     * Case B variant: supplier delivered more codes than ordered.
+     */
+    public function test_supplier_delivers_more_codes_than_ordered_unknown_quantity_mismatch(): void
+    {
+        $this->offer('relograde', 45.00);
+        // Supplier returns 7 codes for a quantity of 5 order
+        $this->fakeSupplier('relograde', fn () => \App\Services\Suppliers\Data\SupplierOrderResult::success('RELO-123', ['CODE-1', 'CODE-2', 'CODE-3', 'CODE-4', 'CODE-5', 'CODE-6', 'CODE-7']));
+
+        $this->sendOrder('ORDER-1', ['purchased_qty' => 5])->assertOk();
+
+        $order = $this->order();
+
+        $this->assertSame('unknown', $order->fulfillment_status);
+        $this->assertSame('QUANTITY_MISMATCH', $order->fulfillment_hold_code);
+        $this->assertNotNull($order->fulfillment_claimed_at, 'Claim kept - no retry allowed');
+        $this->assertStringContainsString('Delivered count (7) does not match ordered quantity (5)', $order->fulfillment_error);
+    }
+
+    /**
+     * Case B exact: supplier delivered exactly the ordered quantity.
+     * Should be purchased normally.
+     */
+    public function test_supplier_delivers_exact_quantity_purchased_normally(): void
+    {
+        $this->offer('relograde', 45.00);
+        $this->fakeSupplier('relograde', fn () => \App\Services\Suppliers\Data\SupplierOrderResult::success('RELO-123', ['CODE-1', 'CODE-2', 'CODE-3', 'CODE-4', 'CODE-5']));
+
+        $this->sendOrder('ORDER-1', ['purchased_qty' => 5])->assertOk();
+
+        $order = $this->order();
+
+        $this->assertSame('purchased', $order->fulfillment_status);
+        $this->assertNull($order->fulfillment_hold_code);
+        $this->assertNull($order->fulfillment_held_at);
+    }
+
+    /**
+     * Throttle/config errors keep UNKNOWN code - do not become INSUFFICIENT_STOCK.
+     */
+    public function test_throttle_error_keeps_unknown_code(): void
+    {
+        $this->offer('relograde', 45.00);
+        $this->fakeSilentSupplier('relograde', 'rate limited by supplier');
+
+        $this->sendOrder()->assertOk();
+
+        $order = $this->order();
+
+        $this->assertSame('unknown', $order->fulfillment_status);
+        $this->assertSame('SUPPLIER_SILENCE', $order->fulfillment_hold_code, 'Throttle/silence must stay SUPPLIER_SILENCE, not INSUFFICIENT_STOCK');
+    }
+
+    /**
+     * Config error (no offers) keeps NO_SUPPLIER_SLUG code.
+     */
+    public function test_no_offers_keeps_no_supplier_slug_code(): void
+    {
+        // No offers registered at all
+        $this->fakeSupplier('relograde');
+
+        $this->sendOrder()->assertOk();
+
+        $order = $this->order();
+
+        $this->assertSame('held', $order->fulfillment_status);
+        $this->assertSame('NO_SUPPLIER_SLUG', $order->fulfillment_hold_code);
     }
 }

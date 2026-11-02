@@ -142,4 +142,28 @@ class DataTableHelperTest extends TestCase
         $config = DataTableHelper::fulfillmentHoldConfig('MAPPING_MISSING', 'purchased');
         $this->assertStringNotContainsString('retry', strtolower($config['next_step']));
     }
+
+    // INSUFFICIENT_STOCK - held status (retry allowed once stock returns)
+    public function test_insufficient_stock_held(): void
+    {
+        $this->assertHoldConfig('INSUFFICIENT_STOCK', 'held', 'Insufficient Stock', 'amber', 'Retry once stock returns.');
+    }
+
+    // INSUFFICIENT_STOCK - unknown status (never retry)
+    public function test_insufficient_stock_unknown_never_retry(): void
+    {
+        $this->assertHoldConfig('INSUFFICIENT_STOCK', 'unknown', 'Insufficient Stock', 'amber', 'Order needs reconciliation. Check the supplier account before doing anything. Do not retry until you know whether the supplier charged.');
+    }
+
+    // QUANTITY_MISMATCH - held status
+    public function test_quantity_mismatch_held(): void
+    {
+        $this->assertHoldConfig('QUANTITY_MISMATCH', 'held', 'Quantity Mismatch', 'amber', 'Reconcile with supplier — verify they delivered the exact quantity ordered. Do not retry until resolved.');
+    }
+
+    // QUANTITY_MISMATCH - unknown status (never retry)
+    public function test_quantity_mismatch_unknown_never_retry(): void
+    {
+        $this->assertHoldConfig('QUANTITY_MISMATCH', 'unknown', 'Quantity Mismatch', 'amber', 'Order needs reconciliation. Check the supplier account before doing anything. Do not retry until you know whether the supplier charged.');
+    }
 }

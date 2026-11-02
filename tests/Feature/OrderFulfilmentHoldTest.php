@@ -249,7 +249,57 @@ class OrderFulfilmentHoldTest extends TestCase
     public function test_all_suppliers_refused_returns_all_suppliers_refused_code(): void
     {
         $this->listing(['slug' => 'amazon-50-eur', 'name' => 'Amazon 50 EUR', 'face_value' => 50.00, 'cost' => 45.00, 'offer_id' => 'offer-50']);
+        $this->fakeRefusingSupplier('relograde', 'supplier declined');
+
+        $this->sendOrder()->assertOk();
+
+        $order = $this->order();
+        $this->assertSame('ALL_SUPPLIERS_REFUSED', $order->fulfillment_hold_code);
+        $this->assertSame('held', $order->fulfillment_status);
+    }
+
+    public function test_insufficient_stock_returns_insufficient_stock_code(): void
+    {
+        $this->listing(['slug' => 'amazon-50-eur', 'name' => 'Amazon 50 EUR', 'face_value' => 50.00, 'cost' => 45.00, 'offer_id' => 'offer-50']);
+        $this->fakeRefusingSupplier('relograde', 'insufficient stock');
+
+        $this->sendOrder()->assertOk();
+
+        $order = $this->order();
+        $this->assertSame('INSUFFICIENT_STOCK', $order->fulfillment_hold_code);
+        $this->assertSame('held', $order->fulfillment_status);
+        $this->assertNull($order->fulfillment_claimed_at, 'Claim released so retry is possible');
+    }
+
+    public function test_insufficient_stock_not_enough_returns_insufficient_stock_code(): void
+    {
+        $this->listing(['slug' => 'amazon-50-eur', 'name' => 'Amazon 50 EUR', 'face_value' => 50.00, 'cost' => 45.00, 'offer_id' => 'offer-50']);
+        $this->fakeRefusingSupplier('relograde', 'not enough stock');
+
+        $this->sendOrder()->assertOk();
+
+        $order = $this->order();
+        $this->assertSame('INSUFFICIENT_STOCK', $order->fulfillment_hold_code);
+        $this->assertSame('held', $order->fulfillment_status);
+    }
+
+    public function test_insufficient_stock_out_of_stock_returns_insufficient_stock_code(): void
+    {
+        $this->listing(['slug' => 'amazon-50-eur', 'name' => 'Amazon 50 EUR', 'face_value' => 50.00, 'cost' => 45.00, 'offer_id' => 'offer-50']);
         $this->fakeRefusingSupplier('relograde', 'out of stock');
+
+        $this->sendOrder()->assertOk();
+
+        $order = $this->order();
+        $this->assertSame('INSUFFICIENT_STOCK', $order->fulfillment_hold_code);
+        $this->assertSame('held', $order->fulfillment_status);
+    }
+
+    public function test_wallet_shortfall_keeps_existing_code_not_insufficient_stock(): void
+    {
+        $this->listing(['slug' => 'amazon-50-eur', 'name' => 'Amazon 50 EUR', 'face_value' => 50.00, 'cost' => 45.00, 'offer_id' => 'offer-50']);
+        // Wallet shortfall message (from routing engine's walletShortfall) - does not contain stock keywords
+        $this->fakeRefusingSupplier('relograde', 'EUR wallet balance too low for this order');
 
         $this->sendOrder()->assertOk();
 

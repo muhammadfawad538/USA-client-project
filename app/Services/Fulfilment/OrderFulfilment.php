@@ -102,6 +102,38 @@ class OrderFulfilment
         ]);
 
         if ($routing->successful()) {
+            $deliveredCount = count($routing->order?->deliveries ?? []);
+            if ($deliveredCount !== (int)($quantity ?? 0)) {
+                // Case B: supplier appeared successful but delivered wrong quantity
+                // Treat exactly like SUPPLIER_SILENCE: status unknown, claim kept, no retry
+                $holdCode = 'QUANTITY_MISMATCH';
+
+                // Preserve existing held_at if already set (same pattern as hold())
+                $order = MarketplaceOrder::reference($marketplace, $orderId)->first();
+                $heldAt = ($order && $order->fulfillment_held_at)
+                    ? $order->fulfillment_held_at
+                    : now();
+
+                MarketplaceOrder::reference($marketplace, $orderId)->update([
+                    'fulfillment_status'     => 'unknown',
+                    'fulfillment_supplier'   => $routing->supplierKey,
+                    'fulfillment_reference'  => $routing->order?->reference ?? $idempotencyKey,
+                    'fulfillment_error'      => 'Delivered count ('.$deliveredCount.') does not match ordered quantity ('.$quantity.')',
+                    'fulfillment_hold_code'  => $holdCode,
+                    'fulfillment_held_at'    => $heldAt,
+                ]);
+
+                Log::critical('[QUANTITY MISMATCH] Delivered count does not match ordered quantity.');
+
+                return FulfilmentOutcome::unknown(
+                    $routing->supplierKey,
+                    'Delivered count ('.$deliveredCount.') does not match ordered quantity ('.$quantity.')',
+                    $product,
+                    $routing->attempts,
+                    $holdCode
+                );
+            }
+
             $reference = $routing->order?->reference;
 
             MarketplaceOrder::reference($marketplace, $orderId)->update([
@@ -152,6 +184,16 @@ class OrderFulfilment
             Log::critical('[ROUTING INDETERMINATE] '.$routing->message);
 
             return FulfilmentOutcome::unknown($routing->supplierKey, $routing->message, $product, $routing->attempts, $holdCode);
+        }
+
+        // If all suppliers failed and we need to detect INSUFFICIENT_STOCK from attempts
+        if ($routing->attempts && $routing->message && str_contains($routing->message, 'All') && str_contains($routing->message, 'supplier') && str_contains($routing->message, 'failed')) {
+            foreach ($routing->attempts as $attempt) {
+                $err = $attempt['error'] ?? '';
+                if (is_string($err) && (str_contains($err, 'insufficient stock') || str_contains($err, 'not enough stock') || str_contains($err, 'out of stock'))) {
+                    return $this->hold($marketplace, $orderId, $err, $product, $routing->attempts);
+                }
+            }
         }
 
         return $this->hold($marketplace, $orderId, $routing->message, $product, $routing->attempts);
@@ -219,6 +261,10 @@ class OrderFulfilment
             str_contains($reason, 'above the') && str_contains($reason, 'that are purchased automatically') => 'QUANTITY_OVER_CAP',
             str_contains($reason, 'loses money') || str_contains($reason, 'but costs') && str_contains($reason, 'to buy') => 'BELOW_COST',
             str_contains($reason, 'did not state which currency') => 'CURRENCY_UNRESOLVED',
+            // Explicit stock refusal (connector returned a stock shortage message)
+            // Must come before ALL_SUPPLIERS_REFUSED because the exhausted message "All X supplier(s) failed..."
+            // does not contain the individual supplier's error text
+            (str_contains($reason, 'insufficient stock') || str_contains($reason, 'not enough stock') || str_contains($reason, 'out of stock')) => 'INSUFFICIENT_STOCK',
             str_contains($reason, 'All') && str_contains($reason, 'supplier') && str_contains($reason, 'failed') => 'ALL_SUPPLIERS_REFUSED',
             // Supplier silence paths - from RoutingResult::needsManualReconciliation message
             str_contains($reason, 'No confirmed response') && str_contains($reason, 'may already exist') => 'SUPPLIER_SILENCE',

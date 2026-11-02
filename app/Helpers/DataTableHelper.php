@@ -142,6 +142,8 @@ class DataTableHelper
             'ALL_SUPPLIERS_REFUSED' => ['label' => 'All Suppliers Refused', 'color' => 'red'],
             'SUPPLIER_SILENCE'      => ['label' => 'Supplier Silent',   'color' => 'red'],
             'UNKNOWN'               => ['label' => 'Unknown',           'color' => 'gray'],
+            'INSUFFICIENT_STOCK'    => ['label' => 'Insufficient Stock', 'color' => 'amber'],
+            'QUANTITY_MISMATCH'     => ['label' => 'Quantity Mismatch', 'color' => 'amber'],
             default                 => ['label' => 'Unknown',           'color' => 'gray'],
         };
 
@@ -168,6 +170,8 @@ class DataTableHelper
                 'ALL_SUPPLIERS_REFUSED' => 'Check supplier stock/offers, then retry.',
                 'SUPPLIER_SILENCE'      => 'Check supplier account first — do not retry. Reconcile instead.',
                 'UNKNOWN'               => 'Reason not recognised. Check the full error and the supplier account before doing anything. Do not retry until you know whether the supplier charged.',
+                'INSUFFICIENT_STOCK'    => 'Retry once stock returns.',
+                'QUANTITY_MISMATCH'     => 'Reconcile with supplier — verify they delivered the exact quantity ordered. Do not retry until resolved.',
                 default                 => 'Investigate the error, then retry.',
             };
         } else {
