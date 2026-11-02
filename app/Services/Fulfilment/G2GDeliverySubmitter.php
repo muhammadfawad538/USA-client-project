@@ -2,6 +2,7 @@
 
 namespace App\Services\Fulfilment;
 
+use App\Jobs\RecordConsumerSaleJob;
 use App\Models\MarketplaceOrder;
 use App\Models\OrderDelivery;
 use App\Services\G2GService;
@@ -62,6 +63,7 @@ class G2GDeliverySubmitter
         }
 
         // Backstop: ensure recorded delivery count matches ordered quantity
+        // After quantity PR merge: this is the check the quantity PR sets
         $purchasedQuantity = (int) ($order->purchased_qty ?? 0);
         $recordedCount = $deliveries->count();
 
@@ -135,6 +137,17 @@ class G2GDeliverySubmitter
             'order_id'    => $order->order_id,
             'delivery_id' => $deliveryId,
         ]);
+
+        // Dispatch consumer sale recording job after delivery state is saved
+        // Rule 1: Runs after delivery state saved, wrapped so exception only logged
+        try {
+            RecordConsumerSaleJob::dispatchAfterCommit($order->order_id, $order->marketplace);
+        } catch (Throwable $e) {
+            Log::error('[G2G DELIVERY] Consumer sale job dispatch failed (delivery unaffected).', [
+                'order_id' => $order->order_id,
+                'error'    => $e->getMessage(),
+            ]);
+        }
 
         return DeliverySubmissionOutcome::submitted(sprintf('Submitted %d code(s) to G2G.', count($codes)));
     }

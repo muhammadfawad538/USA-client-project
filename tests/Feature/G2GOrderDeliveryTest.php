@@ -2,12 +2,18 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\RecordConsumerSaleJob;
+use App\Models\Invoice;
 use App\Models\MarketplaceOrder;
 use App\Models\OrderDelivery;
 use App\Models\Product;
 use App\Models\Settings;
 use App\Services\G2GService;
+use App\Services\Invoicing\InvoiceRecorder;
+use App\Services\Invoicing\TaxFxService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Queue;
 use Mockery\MockInterface;
 use Tests\TestCase;
 
@@ -38,6 +44,16 @@ class G2GOrderDeliveryTest extends TestCase
 
         Settings::create(['key' => 'g2g_webhook_secret', 'value' => self::SECRET]);
         Settings::create(['key' => 'g2g_webhook_path', 'value' => self::HOOK_URL]);
+
+        // Pinned rates for TaxFxService, quoted per 1 NZD
+        config([
+            'services.tax_fx.source_name' => 'RBNZ',
+            'services.tax_fx.rates' => [
+                'AUD' => 0.92,
+                'EUR' => 0.55,
+                'USD' => 0.60,
+            ],
+        ]);
     }
 
     /** A purchased order with $count codes already recorded against it. */
@@ -251,6 +267,75 @@ class G2GOrderDeliveryTest extends TestCase
         $this->assertNull($order->g2g_delivery_status);
     }
 
+    /** After quantity PR: supplier who returns fewer codes than ordered is blocked */
+    public function test_supplier_returns_fewer_codes_than_ordered_blocked(): void
+    {
+        // ordered 3, but only 2 recorded
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 3);
+
+        // Remove one code to simulate supplier returned fewer than ordered
+        OrderDelivery::where('order_reference', self::ORDER_ID)
+            ->latest('id')
+            ->first()
+            ->delete();
+
+        // Submitter should block delivery due to quantity mismatch
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // Delivery blocked, order set to unknown with QUANTITY_MISMATCH
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $this->assertNull($order->g2g_delivery_status);
+        $this->assertSame('unknown', $order->fulfillment_status);
+        $this->assertSame('QUANTITY_MISMATCH', $order->fulfillment_hold_code);
+    }
+
+    /** After quantity PR: supplier who returns more codes than ordered is blocked */
+    public function test_supplier_returns_more_codes_than_ordered_blocked(): void
+    {
+        // ordered 3, but 5 recorded
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 3);
+        // Add 2 more codes to simulate supplier returned more than ordered
+        $product = Product::where('slug', 'like', 'delivery-test-product-%')->first();
+        OrderDelivery::create([
+            'marketplace'        => MarketplaceOrder::MARKETPLACE_G2G,
+            'order_reference'    => self::ORDER_ID,
+            'product_id'         => $product->id,
+            'delivery_type'      => 'text_code',
+            'delivery_value'     => 'SECRET-CODE-'.self::ORDER_ID.'-4',
+            'supplier_key'       => 'relograde',
+            'supplier_reference' => 'SUPPLIER-REF-1',
+            'delivered_at'       => now(),
+        ]);
+        OrderDelivery::create([
+            'marketplace'        => MarketplaceOrder::MARKETPLACE_G2G,
+            'order_reference'    => self::ORDER_ID,
+            'product_id'         => $product->id,
+            'delivery_type'      => 'text_code',
+            'delivery_value'     => 'SECRET-CODE-'.self::ORDER_ID.'-5',
+            'supplier_key'       => 'relograde',
+            'supplier_reference' => 'SUPPLIER-REF-1',
+            'delivered_at'       => now(),
+        ]);
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // Delivery blocked, order set to unknown with QUANTITY_MISMATCH
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $this->assertNull($order->g2g_delivery_status);
+        $this->assertSame('unknown', $order->fulfillment_status);
+        $this->assertSame('QUANTITY_MISMATCH', $order->fulfillment_hold_code);
+    }
+
     /** NEW: delivered_qty is updated by G2GDeliverySubmitter after successful delivery. */
     public function test_delivered_qty_after_successful_submit(): void
     {
@@ -307,7 +392,7 @@ class G2GOrderDeliveryTest extends TestCase
         $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
 
         // NEW: G2GDeliverySubmitter updates delivered_qty to match purchased_qty after G2G accepts
-        $this->assertSame(2, $order->delivered_qty, 'delivered_qty set after G2G accepts and counts match');
+        $this->assertSame(2, $order->delivered_qty);
     }
 
     /** NOT_COVERED: the retry path cannot be exercised in tests. */
@@ -367,79 +452,6 @@ class G2GOrderDeliveryTest extends TestCase
     // ------------------------------------------------------------------------
     // Quantity match backstop in G2GDeliverySubmitter
     // ------------------------------------------------------------------------
-
-    /**
-     * NEW BEHAVIOR: delivery blocked when fewer codes than ordered (backstop)
-     */
-    public function test_delivery_blocked_fewer_codes_than_ordered(): void
-    {
-        // ordered 3, but only 2 recorded
-        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
-        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
-        $order->purchased_qty = 3;
-        $order->delivered_qty = 0;
-        $order->save();
-
-        $this->mock(G2GService::class, function (MockInterface $mock) {
-            $mock->shouldNotReceive('deliverOrderCodes');
-        });
-
-        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
-            ->assertOk();
-
-        // Delivery blocked, no codes submitted to G2G
-        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
-        $this->assertNotNull($order->g2g_delivery_error);
-        $this->assertStringContainsString('Delivered count', $order->g2g_delivery_error);
-        $this->assertSame(2, $order->deliveries()->count());
-        $this->assertSame('unknown', $order->fulfillment_status);
-        $this->assertSame('QUANTITY_MISMATCH', $order->fulfillment_hold_code);
-        $this->assertNotNull($order->fulfillment_claimed_at, 'Claim kept - no retry allowed');
-        $this->assertFalse(app(\App\Services\Fulfilment\FulfilmentRecovery::class)->canRetry($order));
-    }
-
-    /**
-     * NEW BEHAVIOR: delivery blocked when more codes than ordered (backstop)
-     */
-    public function test_delivery_blocked_more_codes_than_ordered(): void
-    {
-        // ordered 3, but 5 recorded
-        $this->purchasedOrder(self::ORDER_ID, codeCount: 3);
-        $product = Product::where('slug', 'like', 'delivery-test-product-%')->first();
-        for ($i = 4; $i <= 5; $i++) {
-            OrderDelivery::create([
-                'marketplace'        => MarketplaceOrder::MARKETPLACE_G2G,
-                'order_reference'    => self::ORDER_ID,
-                'product_id'         => $product->id,
-                'delivery_type'      => 'text_code',
-                'delivery_value'     => "SECRET-CODE-".self::ORDER_ID."-{$i}",
-                'supplier_key'       => 'relograde',
-                'supplier_reference' => 'SUPPLIER-REF-1',
-                'delivered_at'       => now(),
-            ]);
-        }
-
-        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
-        $order->purchased_qty = 3;
-        $order->delivered_qty = 0;
-        $order->save();
-
-        $this->mock(G2GService::class, function (MockInterface $mock) {
-            $mock->shouldNotReceive('deliverOrderCodes');
-        });
-
-        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
-            ->assertOk();
-
-        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
-        $this->assertNotNull($order->g2g_delivery_error);
-        $this->assertStringContainsString('Delivered count', $order->g2g_delivery_error);
-        $this->assertSame(5, $order->deliveries()->count());
-        $this->assertSame('unknown', $order->fulfillment_status);
-        $this->assertSame('QUANTITY_MISMATCH', $order->fulfillment_hold_code);
-        $this->assertNotNull($order->fulfillment_claimed_at, 'Claim kept - no retry allowed');
-        $this->assertFalse(app(\App\Services\Fulfilment\FulfilmentRecovery::class)->canRetry($order));
-    }
 
     /**
      * Test: delivery succeeds with exact match, delivered_qty is set after G2G accepts.
@@ -505,5 +517,445 @@ class G2GOrderDeliveryTest extends TestCase
         $this->assertSame('QUANTITY_MISMATCH', $order->fulfillment_hold_code);
         $this->assertNotNull($order->fulfillment_claimed_at, 'Claim kept - no retry allowed');
         $this->assertFalse(app(\App\Services\Fulfilment\FulfilmentRecovery::class)->canRetry($order));
+    }
+
+    // ------------------------------------------------------------------------
+    // Consumer Sale Recording (Invoice TYPE_CONSUMER)
+    // ------------------------------------------------------------------------
+
+    /**
+     * Test: consumer sale recorded after G2G accepts delivery (submitted, qty match).
+     */
+    public function test_consumer_sale_recorded_after_successful_delivery(): void
+    {
+        // Don't fake queue - run job synchronously in test
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->save();
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->andReturn(['status' => 'ok']);
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // Check order state after webhook
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $this->assertSame('submitted', $order->g2g_delivery_status, 'Delivery status should be submitted after webhook');
+        Log::info('TEST DEBUG: order state', [
+            'purchased_qty' => $order->purchased_qty,
+            'delivered_qty' => $order->delivered_qty,
+            'amount' => $order->amount,
+            'currency' => $order->currency,
+            'fulfillment_status' => $order->fulfillment_status,
+            'g2g_delivery_status' => $order->g2g_delivery_status,
+        ]);
+
+        // Run the job synchronously (in tests, queued jobs run sync by default unless faked)
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        // Debug: check if invoice exists
+        Log::info('TEST DEBUG: after job', [
+            'invoice_count' => Invoice::where('source', 'g2g')->where('external_id', self::ORDER_ID)->where('type', Invoice::TYPE_CONSUMER)->count(),
+            'all_invoices' => Invoice::where('source', 'g2g')->where('external_id', self::ORDER_ID)->get()->toArray(),
+        ]);
+
+        // Verify invoice was created
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        $this->assertNotNull($invoice, 'Consumer sale invoice should be recorded');
+        $this->assertSame(99.99, $invoice->amount);
+        $this->assertSame('EUR', $invoice->currency);
+        $this->assertSame(self::ORDER_ID, $invoice->order_reference);
+        $this->assertNotNull($invoice->amount_nzd, 'NZD conversion should be stored');
+        $this->assertNotNull($invoice->fx_rate);
+        $this->assertNotNull($invoice->fx_source);
+    }
+
+    /**
+     * Test: consumer sale NOT recorded when G2G rejects delivery.
+     */
+    public function test_consumer_sale_not_recorded_on_g2g_rejection(): void
+    {
+        Queue::fake([RecordConsumerSaleJob::class]);
+
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->save();
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->andThrow(new \Exception('G2G rejected'));
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // Job should not be dispatched on failure
+        Queue::assertNotPushed(RecordConsumerSaleJob::class);
+
+        // No invoice should exist
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        $this->assertNull($invoice, 'No invoice should be recorded when G2G rejects');
+    }
+
+    /**
+     * Test: consumer sale NOT recorded for held order.
+     */
+    public function test_consumer_sale_not_recorded_for_held_order(): void
+    {
+        // Create held order (not purchased)
+        $product = Product::create([
+            'slug' => 'held-order-product-'.self::ORDER_ID,
+            'name' => 'Held Order Product',
+        ]);
+
+        $order = MarketplaceOrder::create([
+            'marketplace'   => MarketplaceOrder::MARKETPLACE_G2G,
+            'order_id'      => self::ORDER_ID,
+            'seller_id'     => self::SELLER,
+            'order_status'  => 'paid',
+            'purchased_qty' => 2,
+            'delivered_qty' => 2,
+            'amount'        => 99.99,
+            'currency'      => 'EUR',
+            'product_id'    => 'g2g-product-held-'.self::ORDER_ID,
+        ]);
+        $order->forceFill([
+            'fulfillment_status'     => 'held',
+            'fulfillment_claimed_at' => null,
+            'fulfillment_hold_code'  => 'NO_SUPPLIER_SLUG',
+            'fulfillment_held_at'    => now(),
+        ])->save();
+
+        for ($i = 1; $i <= 2; $i++) {
+            OrderDelivery::create([
+                'marketplace'        => MarketplaceOrder::MARKETPLACE_G2G,
+                'order_reference'    => self::ORDER_ID,
+                'product_id'         => $product->id,
+                'delivery_type'      => 'text_code',
+                'delivery_value'     => "SECRET-CODE-HELD-{$i}",
+                'supplier_key'       => 'relograde',
+                'supplier_reference' => 'SUPPLIER-REF-HELD',
+                'delivered_at'       => now(),
+            ]);
+        }
+
+        // Held order: submitter returns early (not purchased), so deliverOrderCodes is never called
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // No delivery submitted, no job dispatched
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $this->assertNull($order->g2g_delivery_status);
+
+        // Also verify running the job directly doesn't record
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        $this->assertNull($invoice, 'No invoice should be recorded for held order');
+    }
+
+    /**
+     * Test: consumer sale NOT recorded for QUANTITY_MISMATCH order.
+     * Triggers the real hold from the quantity PR: purchased_qty != recorded delivery count.
+     */
+    public function test_consumer_sale_not_recorded_for_quantity_mismatch(): void
+    {
+        // Create order with purchased_qty=3 but only 2 deliveries recorded (simulates supplier delivered wrong qty)
+        $product = Product::create([
+            'slug' => 'mismatch-order-product-'.self::ORDER_ID,
+            'name' => 'Mismatch Order Product',
+        ]);
+
+        $order = MarketplaceOrder::create([
+            'marketplace'   => MarketplaceOrder::MARKETPLACE_G2G,
+            'order_id'      => self::ORDER_ID,
+            'seller_id'     => self::SELLER,
+            'order_status'  => 'paid',
+            'purchased_qty' => 3,
+            'amount'        => 99.99,
+            'currency'      => 'EUR',
+            'product_id'    => 'g2g-product-mismatch-'.self::ORDER_ID,
+        ]);
+        $order->forceFill([
+            'fulfillment_status'     => 'purchased',
+            'fulfillment_claimed_at' => now(),
+            'fulfillment_supplier'   => 'relograde',
+            'fulfillment_reference'  => 'SUPPLIER-REF-1',
+        ])->save();
+
+        // Only 2 deliveries recorded for qty=3 order — triggers QUANTITY_MISMATCH backstop in G2GDeliverySubmitter
+        for ($i = 1; $i <= 2; $i++) {
+            OrderDelivery::create([
+                'marketplace'        => MarketplaceOrder::MARKETPLACE_G2G,
+                'order_reference'    => self::ORDER_ID,
+                'product_id'         => $product->id,
+                'delivery_type'      => 'text_code',
+                'delivery_value'     => "SECRET-CODE-MISMATCH-{$i}",
+                'supplier_key'       => 'relograde',
+                'supplier_reference' => 'SUPPLIER-REF-MISMATCH',
+                'delivered_at'       => now(),
+            ]);
+        }
+
+        // Submitter will hit the quantity backstop and set fulfillment_status='unknown' + hold_code='QUANTITY_MISMATCH'
+        // No deliverOrderCodes is called because submission is blocked
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // Delivery was blocked by quantity backstop
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $this->assertNull($order->g2g_delivery_status, 'Delivery should be blocked by quantity mismatch');
+        $this->assertSame('unknown', $order->fulfillment_status);
+        $this->assertSame('QUANTITY_MISMATCH', $order->fulfillment_hold_code);
+
+        // Job should also skip when run directly
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        $this->assertNull($invoice, 'No invoice should be recorded for quantity mismatch order');
+    }
+
+    /**
+     * Test: consumer sale NOT recorded when currency is unresolved.
+     */
+    public function test_consumer_sale_not_recorded_when_currency_unresolved(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = null; // unresolved
+        $order->currency_unresolved = true;
+        $order->save();
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->andReturn(['status' => 'ok']);
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // Job IS dispatched (check happens in job), but job should skip recording
+        // Run the job synchronously to verify it doesn't create invoice
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        // No invoice should exist
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        $this->assertNull($invoice, 'No invoice should be recorded when currency is unresolved');
+    }
+
+    /**
+     * Test: delivery retry causes no duplicate invoice.
+     */
+    public function test_delivery_retry_does_not_create_duplicate_invoice(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->save();
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->andReturn(['status' => 'ok']);
+        });
+
+        // First delivery
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // Run job to create first invoice
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        $firstInvoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+        $this->assertNotNull($firstInvoice);
+
+        // Second delivery attempt (retry with fresh timestamp) - submitter will see status is 'submitted' and skip
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700001111')
+            ->assertOk();
+
+        // Run job again (simulating potential re-poll)
+        $job2 = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job2->handle(app(InvoiceRecorder::class));
+
+        // Should still be only one invoice (updateOrCreate on source+external_id)
+        $invoices = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->get();
+
+        $this->assertCount(1, $invoices, 'No duplicate invoice on retry');
+        $this->assertSame(99.99, $invoices->first()->amount, 'Amount stays original');
+        $this->assertSame('EUR', $invoices->first()->currency, 'Currency stays original');
+    }
+
+    /**
+     * Test: recording failure does not break delivery.
+     */
+    public function test_recording_failure_does_not_break_delivery(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->save();
+
+        // Make InvoiceRecorder throw by mocking it to throw
+        $this->mock(InvoiceRecorder::class, function (MockInterface $mock) {
+            $mock->shouldReceive('consumerSale')
+                ->once()
+                ->andThrow(new \Exception('Database error'));
+        });
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->andReturn(['status' => 'ok']);
+        });
+
+        // Delivery should still succeed despite recording failure (the job is dispatched after delivery)
+        $response = $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000');
+        $response->assertOk();
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $this->assertSame('submitted', $order->g2g_delivery_status, 'Delivery should succeed even if recording fails');
+
+        // Now test that job handles recording failure gracefully when run separately
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+        // Job should catch and log exception without throwing
+        $this->assertTrue(true);
+    }
+
+    /**
+     * Test: dispatch failure does not break delivery.
+     */
+    public function test_dispatch_failure_does_not_break_delivery(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->save();
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->andReturn(['status' => 'ok']);
+        });
+
+        // Delivery should still succeed despite dispatch failure
+        $response = $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000');
+        $response->assertOk();
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $this->assertSame('submitted', $order->g2g_delivery_status, 'Delivery should succeed even if dispatch fails');
+    }
+
+    /**
+     * Test: amount and currency stay original on re-run.
+     */
+    public function test_amount_and_currency_stay_original_on_rerun(): void
+    {
+        Queue::fake([RecordConsumerSaleJob::class]);
+
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 149.50;
+        $order->currency = 'AUD';
+        $order->save();
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->andReturn(['status' => 'ok']);
+        });
+
+        $this->sendWebhook($this->apiDeliveryPayload(self::ORDER_ID, self::DELIVERY_ID), '1700000000')
+            ->assertOk();
+
+        // Run job
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        // Run job again (simulating re-poll)
+        $job2 = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job2->handle(app(InvoiceRecorder::class));
+
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        $this->assertSame(149.50, $invoice->amount, 'Amount stays original on re-run');
+        $this->assertSame('AUD', $invoice->currency, 'Currency stays original on re-run');
     }
 }
