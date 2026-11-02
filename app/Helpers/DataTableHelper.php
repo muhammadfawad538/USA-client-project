@@ -120,4 +120,69 @@ class DataTableHelper
             default => $currency . ' '
         };
     }
+
+    /**
+     * Get display config for a fulfillment hold code.
+     *
+     * @return array{label: string, color: string, next_step: string}
+     */
+    public static function fulfillmentHoldConfig(string $code, string $fulfillmentStatus): array
+    {
+        $isUnknown = $fulfillmentStatus === 'unknown';
+
+        $config = match ($code) {
+            'MAPPING_MISSING'       => ['label' => 'No Mapping',       'color' => 'amber'],
+            'MAPPING_AMBIGUOUS'     => ['label' => 'Ambiguous Mapping', 'color' => 'amber'],
+            'PRODUCT_DELETED'       => ['label' => 'Product Deleted',   'color' => 'red'],
+            'NO_SUPPLIER_SLUG'      => ['label' => 'No Supplier SKU',   'color' => 'red'],
+            'DENOMINATION_MISMATCH' => ['label' => 'Denomination Mismatch', 'color' => 'amber'],
+            'QUANTITY_OVER_CAP'     => ['label' => 'Qty Over Auto Cap', 'color' => 'amber'],
+            'BELOW_COST'            => ['label' => 'Below Cost',        'color' => 'red'],
+            'CURRENCY_UNRESOLVED'   => ['label' => 'Currency Unknown',  'color' => 'amber'],
+            'ALL_SUPPLIERS_REFUSED' => ['label' => 'All Suppliers Refused', 'color' => 'red'],
+            'SUPPLIER_SILENCE'      => ['label' => 'Supplier Silent',   'color' => 'red'],
+            'UNKNOWN'               => ['label' => 'Unknown',           'color' => 'gray'],
+            default                 => ['label' => 'Unknown',           'color' => 'gray'],
+        };
+
+        // Next-step text: never suggest retry for 'unknown' status orders, or for non-held statuses
+        $isHeld = $fulfillmentStatus === 'held';
+        $isUnknownStatus = $fulfillmentStatus === 'unknown';
+
+        if ($isUnknownStatus) {
+            $nextStep = match ($code) {
+                'SUPPLIER_SILENCE' => 'Check supplier account first — do not retry. Reconcile instead.',
+                'UNKNOWN'          => 'Reason not recognised. Check the full error and the supplier account before doing anything. Do not retry until you know whether the supplier charged.',
+                default            => 'Order needs reconciliation. Check the supplier account before doing anything. Do not retry until you know whether the supplier charged.',
+            };
+        } elseif ($isHeld) {
+            $nextStep = match ($code) {
+                'MAPPING_MISSING'       => 'Fix the product mapping, then retry.',
+                'MAPPING_AMBIGUOUS'     => 'Disambiguate the offer, then retry.',
+                'PRODUCT_DELETED'       => 'Restore or remap the product, then retry.',
+                'NO_SUPPLIER_SLUG'      => 'Add a supplier offer, then retry.',
+                'DENOMINATION_MISMATCH' => 'Update listing or product to match, then retry.',
+                'QUANTITY_OVER_CAP'     => 'Check the quantity is genuine. If it is, buy manually or ask Awais about the cap.',
+                'BELOW_COST'            => 'Check the price and supplier cost. Only retry if you accept this margin.',
+                'CURRENCY_UNRESOLVED'   => 'The marketplace did not state a currency. Check the order on the marketplace and ask Awais before retrying.',
+                'ALL_SUPPLIERS_REFUSED' => 'Check supplier stock/offers, then retry.',
+                'SUPPLIER_SILENCE'      => 'Check supplier account first — do not retry. Reconcile instead.',
+                'UNKNOWN'               => 'Reason not recognised. Check the full error and the supplier account before doing anything. Do not retry until you know whether the supplier charged.',
+                default                 => 'Investigate the error, then retry.',
+            };
+        } else {
+            // Not held/unknown - no retry advice (e.g., purchased, claimed, not started)
+            $nextStep = match ($code) {
+                'SUPPLIER_SILENCE' => 'Check supplier account first — do not retry. Reconcile instead.',
+                'UNKNOWN'          => 'Reason not recognised. Check the full error and the supplier account before doing anything. Do not retry until you know whether the supplier charged.',
+                default            => 'Order is not held. No action needed.',
+            };
+        }
+
+        return [
+            'label'     => $config['label'],
+            'color'     => $config['color'],
+            'next_step' => $nextStep,
+        ];
+    }
 }

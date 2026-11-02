@@ -49,14 +49,15 @@ class MarketplaceOrder extends Model
     ];
 
     protected $casts = [
-        'currency_unresolved'   => 'boolean',
-        'api_created_at'        => 'datetime',
-        'api_updated_at'        => 'datetime',
+        'currency_unresolved'    => 'boolean',
+        'api_created_at'         => 'datetime',
+        'api_updated_at'         => 'datetime',
         // Not fillable, same as the fulfillment_* columns -- set only from
         // forceFill() in the two places that have actually confirmed payment
         // (G2GWebhookController::processOrderConfirmed(),
         // G2AReservationService's order step), never from request input.
-        'payment_confirmed_at'  => 'datetime',
+        'payment_confirmed_at'   => 'datetime',
+        'fulfillment_held_at'    => 'datetime',
         'commission_fee'      => 'decimal:2',
         'commission_fee_rate' => 'decimal:2',
         'amount'              => 'decimal:2',

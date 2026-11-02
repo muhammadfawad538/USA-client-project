@@ -230,6 +230,20 @@ return [
          * a pricing problem to fix rather than an order to quietly complete.
          */
         'refuse_below_cost' => env('FULFILMENT_REFUSE_BELOW_COST', true),
+
+        /*
+         * How long an order that has been paid but not fulfilled may sit before the
+         * seller dashboard calls it overdue. Every paid order is our responsibility,
+         * so this is a nudge for the operator, not an action for the order.
+         */
+        'overdue_after_minutes' => (int) env('FULFILMENT_OVERDUE_AFTER_MINUTES', 30),
+
+        /*
+         * How long a purchase that was started but never finished may sit before the
+         * seller dashboard calls it stuck. A claim with no result means the supplier
+         * may already have charged, so the text never says retry alone.
+         */
+        'stuck_claim_after_minutes' => (int) env('FULFILMENT_STUCK_CLAIM_AFTER_MINUTES', 30),
     ],
 
     /*
