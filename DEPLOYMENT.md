@@ -228,6 +228,68 @@ rm -f deploy-dev-awais-gamekey.tar.gz deploy-latest.tar.gz deploy-sidebar-stagin
 rm -rf .claude
 ```
 
+## PowerShell version (no Git Bash)
+
+If you're deploying straight from a plain PowerShell terminal (e.g. the VS Code
+terminal on Windows) instead of Git Bash, the bash syntax above won't work as-is.
+Run this instead — confirmed working end to end on 3 Nov 2026.
+
+```powershell
+# 1. stop the worker
+ssh root@187.127.119.246 'systemctl stop dgstaging-queue.service'
+
+# 2. package the code locally — use a Windows temp path, not /tmp
+tar --exclude-from=.rsyncignore -czf "$env:TEMP\deploy.tar.gz" .
+
+# 3. upload it
+scp "$env:TEMP\deploy.tar.gz" root@187.127.119.246:/tmp/
+
+# 4. extract, fix ownership/permissions, rebuild caches, restart the worker
+ssh root@187.127.119.246 'cd /home/dgstaging/app; tar -xzf /tmp/deploy.tar.gz; rm /tmp/deploy.tar.gz; chown -R dgstaging:dgstaging .; find . -type d -exec chmod 755 {} +; find . -type f -exec chmod 644 {} +; mkdir -p storage/logs storage/framework/{cache,sessions,views} bootstrap/cache; chmod -R 775 storage bootstrap/cache; chmod 640 .env; chmod 755 artisan; chown -R dgstaging:dgstaging storage bootstrap/cache; PHP=/opt/cpanel/ea-php83/root/usr/bin/php; sudo -u dgstaging $PHP artisan view:clear; sudo -u dgstaging $PHP artisan config:cache; sudo -u dgstaging $PHP artisan route:cache; sudo -u dgstaging $PHP artisan view:cache; systemctl start dgstaging-queue.service'
+
+# 5. run any new migrations
+ssh root@187.127.119.246 'cd /home/dgstaging/app; PHP=/opt/cpanel/ea-php83/root/usr/bin/php; sudo -u dgstaging $PHP artisan migrate --force'
+
+# 6. confirm it's back up
+ssh root@187.127.119.246 'systemctl is-active dgstaging-queue.service'
+ssh root@187.127.119.246 "curl -sS -o /dev/null -w 'Staging HTTP: %{http_code}\n' https://staging.digvault.net"
+```
+
+Why it's written this way, and the exact mistakes that cost time the first time:
+
+- **Use `/tmp` only on the remote side, never locally.** PowerShell's `tar.exe`
+  has no `/tmp` on Windows — it fails with `tar.exe: Failed to open
+  '/tmp/deploy.tar.gz'`. Build the archive to `$env:TEMP` locally; `/tmp` is
+  fine once it's inside an `ssh '...'` string, because that part runs on the
+  Linux server.
+- **No heredocs (`<<'EOS' ... EOS`) in PowerShell** — it doesn't understand
+  that syntax at all, and will try to run each following line as a local
+  Windows command instead of sending it to the server. This silently "looks
+  like it's working" while deploying nothing. Instead, put the whole remote
+  script on one line as a single **single-quoted** string with `;` between
+  commands — single quotes stop PowerShell from touching `$PHP` etc. inside
+  it, so it reaches the server literally and bash expands it there.
+- **`curl` in PowerShell is secretly `Invoke-WebRequest`**, which doesn't take
+  `-I`/`-sS`/`-w` the same way. Either call `curl.exe` explicitly, or (safer)
+  just run `curl` *through* `ssh` so it executes on the Linux box, where it's
+  the real curl.
+- **Don't test `https://staging.digvault.net` from your own machine** if DNS
+  doesn't resolve it there — `curl: (6) Could not resolve host` from a local
+  terminal is a local DNS problem, not a failed deploy. Check from the server
+  itself instead (see step 6 above).
+- **`Select-String` doesn't exist once you're `ssh`'d into the Linux server**
+  — that's a PowerShell-only cmdlet. Once a command is piped on the remote
+  side, use `grep` instead, e.g.:
+  ```powershell
+  ssh root@187.127.119.246 "cd /home/dgstaging/app && php artisan migrate:status | grep -E 'your_migration_name'"
+  ```
+- **`tar: Ignoring unknown extended header keyword 'SCHILY.fflags'`** on
+  extraction is harmless noise from Windows `tar.exe`'s archive format — not
+  an error, ignore it.
+- You'll be asked for the server's root password on every single `ssh`/`scp`
+  call above — that's expected on a machine that hasn't had its SSH key
+  added yet, not a sign something's broken.
+
 ---
 
 ## The cPanel shim at the repo root
