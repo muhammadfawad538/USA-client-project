@@ -43,6 +43,15 @@
                             style="--pill-bg: {{ $statusConfig['badge_bg'] }}; --pill-fg: {{ $statusConfig['status_color'] }};">
                             <i class="bi bi-record-fill"></i>{{ $statusConfig['display_name'] }}
                         </span>
+                        @if ($labelInfo)
+                        <span class="badge ms-2"
+                            style="font-size: 0.7rem; font-weight: 600;
+                                background-color: {{ $labelInfo['type'] === 'warning' ? '#fef3c7' : ($labelInfo['type'] === 'cancelled' ? '#fecaca' : ($labelInfo['type'] === 'awaiting_payment' ? '#dbeafe' : '#f1f5f9')) }};
+                                color: {{ $labelInfo['type'] === 'warning' ? '#b45309' : ($labelInfo['type'] === 'cancelled' ? '#991b1b' : ($labelInfo['type'] === 'awaiting_payment' ? '#1e40af' : '#64748b')) }};
+                                border: 1px solid {{ $labelInfo['type'] === 'warning' ? '#fde68a' : ($labelInfo['type'] === 'cancelled' ? '#fca5a5' : ($labelInfo['type'] === 'awaiting_payment' ? '#bfdbfe' : '#cbd5e1')) }};">
+                            {{ $labelInfo['label'] }}
+                        </span>
+                        @endif
                     </div>
                 </div>
                 <div class="lt-hero-amount text-md-end">
@@ -267,6 +276,64 @@
                 </div>
 
             </div>
+
+            {{-- FULFILLMENT DETAILS --}}
+            @if ($holdConfig || $labelInfo)
+            <div class="col-lg-8">
+                <div class="lt-card mb-4">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-shield-exclamation"></i>Fulfillment Details</span>
+                    </div>
+                    <div class="lt-card-body">
+                        @if ($labelInfo)
+                        <div class="mb-3">
+                            <span class="lt-eyebrow">Fulfillment Status</span>
+                            <span class="badge ms-2"
+                                style="font-size: 0.7rem; font-weight: 600;
+                                    background-color: {{ $labelInfo['type'] === 'warning' ? '#fef3c7' : ($labelInfo['type'] === 'cancelled' ? '#fecaca' : ($labelInfo['type'] === 'awaiting_payment' ? '#dbeafe' : '#f1f5f9')) }};
+                                    color: {{ $labelInfo['type'] === 'warning' ? '#b45309' : ($labelInfo['type'] === 'cancelled' ? '#991b1b' : ($labelInfo['type'] === 'awaiting_payment' ? '#1e40af' : '#64748b')) }};
+                                    border: 1px solid {{ $labelInfo['type'] === 'warning' ? '#fde68a' : ($labelInfo['type'] === 'cancelled' ? '#fca5a5' : ($labelInfo['type'] === 'awaiting_payment' ? '#bfdbfe' : '#cbd5e1')) }};">
+                                {{ $labelInfo['label'] }}
+                            </span>
+                        </div>
+                        @endif
+                        @if ($holdConfig)
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <div class="lt-mini-field">
+                                    <span class="lt-eyebrow">Hold Reason</span>
+                                    <span class="lt-mini-val">
+                                        <span class="badge" style="background-color: {{ $holdConfig['color'] === 'red' ? '#fef2f2' : ($holdConfig['color'] === 'amber' ? '#fffbeb' : '#f1f5f9') }}; color: {{ $holdConfig['color'] === 'red' ? '#dc2626' : ($holdConfig['color'] === 'amber' ? '#d97706' : '#64748b') }}; border: 1px solid {{ $holdConfig['color'] === 'red' ? '#fecaca' : ($holdConfig['color'] === 'amber' ? '#fde68a' : '#cbd5e1') }}; font-weight:600;">
+                                            {{ $holdConfig['label'] }}
+                                        </span>
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                @if ($order->fulfillment_held_at)
+                                <div class="lt-mini-field">
+                                    <span class="lt-eyebrow">Held Since</span>
+                                    <span class="lt-mini-val">{{ \App\Helpers\DataTableHelper::formatDateTime($order->fulfillment_held_at) }}</span>
+                                </div>
+                                @endif
+                            </div>
+                        </div>
+                        <div class="mt-3">
+                            <span class="lt-eyebrow">Next Step</span>
+                            <div class="lt-mini-val" style="color:#475569; font-size:0.85rem;">{{ $holdConfig['next_step'] }}</div>
+                        </div>
+                        @if (!empty($order->fulfillment_error))
+                        <div class="mt-3">
+                            <span class="lt-eyebrow">Full Error</span>
+                            <pre class="lt-mini-val" style="white-space: pre-wrap; word-break: break-word; background:#f8fafc; padding:0.75rem; border-radius:4px; font-size:0.75rem; line-height:1.5; margin:0;">{{ $order->fulfillment_error }}</pre>
+                        </div>
+                        @endif
+                        @endif
+                    </div>
+                </div>
+            </div>
+            @endif
+
         </div>
     </div>
 @endsection

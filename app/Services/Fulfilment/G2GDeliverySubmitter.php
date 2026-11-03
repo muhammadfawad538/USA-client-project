@@ -2,6 +2,7 @@
 
 namespace App\Services\Fulfilment;
 
+use App\Jobs\RecordConsumerSaleJob;
 use App\Models\MarketplaceOrder;
 use App\Models\OrderDelivery;
 use App\Services\G2GService;
@@ -61,6 +62,35 @@ class G2GDeliverySubmitter
             return DeliverySubmissionOutcome::notReady('Order is purchased but no delivered codes are recorded yet.');
         }
 
+        // Backstop: ensure recorded delivery count matches ordered quantity
+        // After quantity PR merge: this is the check the quantity PR sets
+        $purchasedQuantity = (int) ($order->purchased_qty ?? 0);
+        $recordedCount = $deliveries->count();
+
+        if ($recordedCount !== $purchasedQuantity) {
+            // Case B backstop: supplier charged but delivered wrong quantity
+            // Set status to unknown with QUANTITY_MISMATCH, preserve existing held_at
+            // Keep the claim (fulfillment_claimed_at) so no retry path exists
+            $heldAt = $order->fulfillment_held_at ?? now();
+
+            MarketplaceOrder::reference($order->marketplace, $order->order_id)->update([
+                'fulfillment_status'     => 'unknown',
+                'fulfillment_error'      => 'Delivered count ('.$recordedCount.') does not match ordered quantity ('.$purchasedQuantity.')',
+                'fulfillment_hold_code'  => 'QUANTITY_MISMATCH',
+                'fulfillment_held_at'    => $heldAt,
+                'g2g_delivery_error'     => 'Delivered count ('.$recordedCount.') does not match ordered quantity ('.$purchasedQuantity.')',
+            ]);
+
+            Log::critical('[G2G DELIVERY BACKSTOP] Quantity mismatch - delivery blocked.', [
+                'order_id'         => $order->order_id,
+                'purchased_qty'    => $purchasedQuantity,
+                'recorded_count'   => $recordedCount,
+            ]);
+
+            // Use notReady to indicate this needs human reconciliation, not a retry
+            return DeliverySubmissionOutcome::notReady('Delivered count ('.$recordedCount.') does not match ordered quantity ('.$purchasedQuantity.'). Order set to unknown for reconciliation.');
+        }
+
         $codes = $deliveries->map(fn (OrderDelivery $delivery) => [
             'content'      => $delivery->delivery_value,
             'content_type' => 'text/plain',
@@ -100,12 +130,24 @@ class G2GDeliverySubmitter
         MarketplaceOrder::reference($order->marketplace, $order->order_id)->update([
             'g2g_delivery_status' => 'submitted',
             'g2g_delivery_error'  => null,
+            'delivered_qty'       => $purchasedQuantity,
         ]);
 
         Log::info('[G2G DELIVERY] Submitted '.count($codes).' code(s) to G2G.', [
             'order_id'    => $order->order_id,
             'delivery_id' => $deliveryId,
         ]);
+
+        // Dispatch consumer sale recording job after delivery state is saved
+        // Rule 1: Runs after delivery state saved, wrapped so exception only logged
+        try {
+            RecordConsumerSaleJob::dispatchAfterCommit($order->order_id, $order->marketplace);
+        } catch (Throwable $e) {
+            Log::error('[G2G DELIVERY] Consumer sale job dispatch failed (delivery unaffected).', [
+                'order_id' => $order->order_id,
+                'error'    => $e->getMessage(),
+            ]);
+        }
 
         return DeliverySubmissionOutcome::submitted(sprintf('Submitted %d code(s) to G2G.', count($codes)));
     }

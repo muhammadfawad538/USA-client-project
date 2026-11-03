@@ -34,6 +34,7 @@ final class FulfilmentOutcome
         public readonly ?Product $product = null,
         /** @var array<int, array{supplier: string, status: string, error: ?string}> */
         public readonly array $attempts = [],
+        public readonly ?string $holdCode = null,
     ) {}
 
     public static function purchased(string $supplierKey, ?string $reference, ?Product $product, array $attempts): self
@@ -48,14 +49,14 @@ final class FulfilmentOutcome
         );
     }
 
-    public static function held(string $message, ?Product $product = null, array $attempts = []): self
+    public static function held(string $message, ?Product $product = null, array $attempts = [], ?string $holdCode = null): self
     {
-        return new self(self::HELD, null, null, $message, $product, $attempts);
+        return new self(self::HELD, null, null, $message, $product, $attempts, $holdCode);
     }
 
-    public static function unknown(?string $supplierKey, string $message, ?Product $product = null, array $attempts = []): self
+    public static function unknown(?string $supplierKey, string $message, ?Product $product = null, array $attempts = [], ?string $holdCode = null): self
     {
-        return new self(self::UNKNOWN, $supplierKey, null, $message, $product, $attempts);
+        return new self(self::UNKNOWN, $supplierKey, null, $message, $product, $attempts, $holdCode);
     }
 
     public static function duplicate(string $message, ?Product $product = null): self
