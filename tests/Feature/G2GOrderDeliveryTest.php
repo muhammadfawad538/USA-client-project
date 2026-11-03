@@ -958,4 +958,341 @@ class G2GOrderDeliveryTest extends TestCase
         $this->assertSame(149.50, $invoice->amount, 'Amount stays original on re-run');
         $this->assertSame('AUD', $invoice->currency, 'Currency stays original on re-run');
     }
+
+    // ------------------------------------------------------------------------
+    // Consumer Sale Flags (Items 1-3)
+    // ------------------------------------------------------------------------
+
+    /**
+     * Test: cancelled order flags existing Consumer Sale invoice as needs_review.
+     */
+    public function test_cancelled_order_flags_invoice_for_review(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        // Need g2g_delivery_status = 'submitted' for RecordConsumerSaleJob to record
+        $order->g2g_delivery_status = 'submitted';
+        $order->g2g_delivery_submitted_at = now();
+        $order->save();
+
+        // First create a consumer sale invoice
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+        $this->assertNotNull($invoice);
+        $this->assertFalse($invoice->needs_review);
+        $this->assertNull($invoice->review_reason);
+
+        // Now simulate order status update to 'cancelled' via webhook
+        // The controller's default case handles non-standard events and reads order_status from payload
+        $cancelledPayload = [
+            'event_type' => 'order.status',
+            'payload'    => [
+                'order_id'     => self::ORDER_ID,
+                'order_status' => 'cancelled',
+                'seller_id'    => self::SELLER,
+            ],
+        ];
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        $this->sendWebhook($cancelledPayload, '1700000000')->assertOk();
+
+        $invoice->refresh();
+        $this->assertTrue($invoice->needs_review, 'Cancelled order should flag invoice for review');
+        $this->assertSame('cancelled', $invoice->review_reason, 'Reason should be cancelled');
+        // Amount should stay the same
+        $this->assertSame(99.99, $invoice->amount);
+    }
+
+    /**
+     * Test: refunded order flags existing Consumer Sale invoice as needs_review.
+     */
+    public function test_refunded_order_flags_invoice_for_review(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->g2g_delivery_status = 'submitted';
+        $order->g2g_delivery_submitted_at = now();
+        $order->save();
+
+        // First create a consumer sale invoice
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+        $this->assertNotNull($invoice);
+        $this->assertFalse($invoice->needs_review);
+
+        // Simulate refunded status
+        $refundedPayload = [
+            'event_type' => 'order.status',
+            'payload'    => [
+                'order_id'     => self::ORDER_ID,
+                'order_status' => 'refunded',
+                'seller_id'    => self::SELLER,
+            ],
+        ];
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        $this->sendWebhook($refundedPayload, '1700000000')->assertOk();
+
+        $invoice->refresh();
+        $this->assertTrue($invoice->needs_review, 'Refunded order should flag invoice for review');
+        $this->assertSame('refunded', $invoice->review_reason);
+    }
+
+    /**
+     * Test: cancelled order with NO existing invoice does nothing (no error).
+     */
+    public function test_cancelled_order_with_no_invoice_does_nothing(): void
+    {
+        // Create order but NO invoice yet
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->save();
+
+        // Simulate cancelled status - no invoice exists yet
+        $cancelledPayload = [
+            'event_type' => 'order.status',
+            'payload'    => [
+                'order_id'     => self::ORDER_ID,
+                'order_status' => 'cancelled',
+                'seller_id'    => self::SELLER,
+            ],
+        ];
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        // Should not throw, just return success
+        $this->sendWebhook($cancelledPayload, '1700000000')->assertOk();
+
+        // No invoice should be created
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        $this->assertNull($invoice, 'No invoice should be created for cancelled order without existing invoice');
+    }
+
+    /**
+     * Test: flag failure does not break webhook processing.
+     */
+    public function test_flag_failure_does_not_break_webhook(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->save();
+
+        // Create invoice first
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        // Make InvoiceRecorder.flagNeedsReview throw by mocking
+        $this->mock(\App\Services\Invoicing\InvoiceRecorder::class, function (MockInterface $mock) {
+            $mock->shouldReceive('flagNeedsReview')
+                ->once()
+                ->andThrow(new \Exception('Database error'));
+        });
+
+        $cancelledPayload = [
+            'event_type' => 'order.status',
+            'payload'    => [
+                'order_id'     => self::ORDER_ID,
+                'order_status' => 'cancelled',
+                'seller_id'    => self::SELLER,
+            ],
+        ];
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        // Webhook should still return 200 despite flag failure
+        $this->sendWebhook($cancelledPayload, '1700000000')->assertOk();
+
+        // Order status should still be updated
+        $order->refresh();
+        $this->assertSame('cancelled', $order->order_status);
+    }
+
+    /**
+     * Test: amount difference between marketplace and existing invoice flags for review, keeps original amount.
+     */
+    public function test_amount_difference_flags_for_review_keeps_original_amount(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->g2g_delivery_status = 'submitted';
+        $order->g2g_delivery_submitted_at = now();
+        $order->save();
+
+        // First create a consumer sale invoice with amount 99.99
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+        $this->assertNotNull($invoice);
+        $this->assertSame(99.99, $invoice->amount);
+        $this->assertFalse($invoice->needs_review);
+
+        // Now change order amount to something different (simulating marketplace correction)
+        $order->amount = 129.99;
+        $order->save();
+
+        // Run job again - should detect amount difference and flag
+        $job2 = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job2->handle(app(InvoiceRecorder::class));
+
+        $invoice->refresh();
+        $this->assertTrue($invoice->needs_review, 'Amount difference should flag invoice for review');
+        $this->assertSame('amount_diff', $invoice->review_reason);
+        $this->assertSame(99.99, $invoice->amount, 'Original amount should be kept, not overwritten');
+        $this->assertSame('EUR', $invoice->currency);
+    }
+
+    /**
+     * Test: marketplace_fee and fee_rate saved when present on order, null when absent.
+     */
+    public function test_marketplace_fee_and_fee_rate_saved_when_present(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->g2g_delivery_status = 'submitted';
+        $order->g2g_delivery_submitted_at = now();
+        // Set commission_fee and commission_fee_rate (these are the order's marketplace fee fields)
+        // Note: commission_fee_rate is cast to decimal:2, so 0.105 becomes 0.11
+        $order->commission_fee = 10.50;
+        $order->commission_fee_rate = 0.105; // 10.5% -> stored as 0.11 due to decimal:2 cast
+        $order->save();
+
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        $this->assertNotNull($invoice);
+        $this->assertSame(10.50, $invoice->marketplace_fee, 'Marketplace fee should be saved when present');
+        $this->assertSame(0.11, $invoice->fee_rate, 'Fee rate should be saved when present (rounded to 2dp by order cast)');
+        $this->assertSame(99.99, $invoice->amount, 'Amount should not change');
+    }
+
+    /**
+     * Test: marketplace_fee and fee_rate are null when not present on order.
+     */
+    public function test_marketplace_fee_and_fee_rate_null_when_absent(): void
+    {
+        $this->purchasedOrder(self::ORDER_ID, codeCount: 2);
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $order->purchased_qty = 2;
+        $order->delivered_qty = 2;
+        $order->amount = 99.99;
+        $order->currency = 'EUR';
+        $order->g2g_delivery_status = 'submitted';
+        $order->g2g_delivery_submitted_at = now();
+        // Leave commission_fee and commission_fee_rate at their defaults (0.00)
+        // The job treats 0.00 as "not present" and saves null
+        $order->save();
+
+        $job = new RecordConsumerSaleJob(self::ORDER_ID, MarketplaceOrder::MARKETPLACE_G2G);
+        $job->handle(app(InvoiceRecorder::class));
+
+        $invoice = Invoice::where('source', 'g2g')
+            ->where('external_id', self::ORDER_ID)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        $this->assertNotNull($invoice);
+        $this->assertNull($invoice->marketplace_fee, 'Marketplace fee should be null when not present (0.00 treated as absent)');
+        $this->assertNull($invoice->fee_rate, 'Fee rate should be null when not present (0.00 treated as absent)');
+        $this->assertSame(99.99, $invoice->amount, 'Amount should not change');
+    }
+
+    /**
+     * Test: webhook with no order_id does not throw.
+     * Verifies the early return in maybeFlagInvoiceReview when $orderId is null.
+     */
+    public function test_webhook_with_no_order_id_does_not_throw(): void
+    {
+        // Payload with no order_id in payload
+        $payloadNoOrderId = [
+            'event_type' => 'order.status',
+            'payload'    => [
+                'order_status' => 'cancelled',
+                'seller_id'    => self::SELLER,
+                // order_id deliberately omitted
+            ],
+        ];
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldNotReceive('deliverOrderCodes');
+        });
+
+        // Should return 200 without throwing
+        $this->sendWebhook($payloadNoOrderId, '1700000000')->assertOk();
+
+        // Also test with order_id explicitly null
+        $payloadNullOrderId = [
+            'event_type' => 'order.status',
+            'payload'    => [
+                'order_id'     => null,
+                'order_status' => 'refunded',
+                'seller_id'    => self::SELLER,
+            ],
+        ];
+
+        $this->sendWebhook($payloadNullOrderId, '1700001111')->assertOk();
+    }
 }

@@ -92,13 +92,29 @@ class RecordConsumerSaleJob implements ShouldQueue
             ->first();
 
         if ($existing) {
-            Log::info('[CONSUMER SALE] Skipped: invoice already exists for this order.', [
-                'order_id'     => $this->orderId,
-                'invoice_id'   => $existing->id,
-                'amount'       => $existing->amount,
-                'currency'     => $existing->currency,
-                'issued_at'    => $existing->issued_at?->toIso8601String(),
-            ]);
+            // Item 2: If amount differs from marketplace, flag for review but keep original amount
+            $marketplaceAmount = (float) $order->amount;
+            if ((float) $existing->amount !== $marketplaceAmount) {
+                Log::warning('[CONSUMER SALE] Existing invoice amount differs from marketplace amount; flagged for review.', [
+                    'order_id'           => $this->orderId,
+                    'invoice_id'         => $existing->id,
+                    'existing_amount'    => $existing->amount,
+                    'marketplace_amount' => $marketplaceAmount,
+                    'currency'           => $existing->currency,
+                ]);
+                $existing->update([
+                    'needs_review'  => true,
+                    'review_reason' => 'amount_diff',
+                ]);
+            } else {
+                Log::info('[CONSUMER SALE] Skipped: invoice already exists for this order.', [
+                    'order_id'     => $this->orderId,
+                    'invoice_id'   => $existing->id,
+                    'amount'       => $existing->amount,
+                    'currency'     => $existing->currency,
+                    'issued_at'    => $existing->issued_at?->toIso8601String(),
+                ]);
+            }
             return;
         }
 
@@ -107,6 +123,12 @@ class RecordConsumerSaleJob implements ShouldQueue
             $currency = strtoupper(trim((string) $order->currency));
             $issuedAt = $order->g2g_delivery_submitted_at ? \Illuminate\Support\Carbon::parse($order->g2g_delivery_submitted_at) : now();
 
+            // Item 3: Save marketplace_fee and fee_rate only when present (nullable, never 0)
+            // MarketplaceOrder has commission_fee and commission_fee_rate (decimal:2 casts, default 0.00)
+            // Treat 0.00 as "not present" and save null
+            $marketplaceFee = ($order->commission_fee !== null && $order->commission_fee != 0.00) ? (float) $order->commission_fee : null;
+            $feeRate = ($order->commission_fee_rate !== null && $order->commission_fee_rate != 0.00) ? (float) $order->commission_fee_rate : null;
+
             $recorder->consumerSale(
                 marketplace: $this->marketplace,
                 externalId: (string) $this->orderId,
@@ -114,6 +136,8 @@ class RecordConsumerSaleJob implements ShouldQueue
                 currency: $currency,
                 issuedAt: $issuedAt,
                 orderReference: (string) $this->orderId,
+                marketplaceFee: $marketplaceFee,
+                feeRate: $feeRate,
                 meta: ['recorded_by' => 'RecordConsumerSaleJob', 'marketplace' => $this->marketplace]
             );
 

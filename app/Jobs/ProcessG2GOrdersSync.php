@@ -4,9 +4,11 @@ namespace App\Jobs;
 
 use App\Events\G2GOfferSyncEvent;
 use App\Models\MarketplaceOrder;
+use App\Models\Invoice;
 use App\Services\Marketplaces\MarketplaceCurrency;
 use App\Models\SyncLog;
 use App\Services\G2GService;
+use App\Services\Invoicing\InvoiceRecorder;
 use Exception;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -141,6 +143,27 @@ class ProcessG2GOrdersSync implements ShouldQueue
                             'api_created_at', 'api_updated_at', 'updated_at',
                         ]);
                         $totalSynced += count($upsertData);
+
+                        // Item 2: Flag Consumer Sale invoices for cancelled/refunded orders from this batch
+                        try {
+                            $cancelledOrRefunded = collect($upsertData)
+                                ->filter(fn ($o) => in_array(strtolower($o['order_status'] ?? ''), ['cancelled', 'refunded']))
+                                ->pluck('order_id')
+                                ->all();
+
+                            foreach ($cancelledOrRefunded as $orderId) {
+                                app(InvoiceRecorder::class)->flagNeedsReview(
+                                    MarketplaceOrder::MARKETPLACE_G2G,
+                                    $orderId,
+                                    strtolower($upsertData[array_search($orderId, array_column($upsertData, 'order_id'))]['order_status'] ?? 'unknown')
+                                );
+                            }
+                        } catch (\Throwable $e) {
+                            Log::warning('[CONSUMER SALE FLAG] Failed to flag invoice for review during order sync.', [
+                                'order_ids' => $cancelledOrRefunded ?? [],
+                                'error'    => $e->getMessage(),
+                            ]);
+                        }
                     }
 
                     if (count($ordersList) < $pageSize) {

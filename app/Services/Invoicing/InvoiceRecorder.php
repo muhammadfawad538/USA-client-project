@@ -113,6 +113,8 @@ class InvoiceRecorder
         ?string $currency,
         Carbon $issuedAt,
         ?string $orderReference = null,
+        ?float $marketplaceFee = null,
+        ?float $feeRate = null,
         array $meta = []
     ): Invoice {
         return $this->record(
@@ -123,8 +125,41 @@ class InvoiceRecorder
             $currency,
             $issuedAt,
             $orderReference,
-            $meta
+            $meta,
+            null,
+            $marketplaceFee,
+            $feeRate
         );
+    }
+
+    /**
+     * Flag an existing Consumer Sale invoice as needing review when its order
+     * becomes cancelled or refunded.
+     *
+     * Item 1: one shared method called from both the G2G webhook status update
+     * and the order sync. Never changes or deletes the record -- only sets
+     * needs_review and review_reason. Wrapped by the caller in try/catch that
+     * only logs, so this can never break order processing.
+     *
+     * If no invoice exists for this order, does nothing.
+     */
+    public function flagNeedsReview(string $marketplace, string $orderId, string $reason): bool
+    {
+        $invoice = Invoice::where('source', $marketplace)
+            ->where('external_id', (string) $orderId)
+            ->where('type', Invoice::TYPE_CONSUMER)
+            ->first();
+
+        if (! $invoice) {
+            return false;
+        }
+
+        $invoice->update([
+            'needs_review'   => true,
+            'review_reason'  => $reason,
+        ]);
+
+        return true;
     }
 
     /**
@@ -164,7 +199,9 @@ class InvoiceRecorder
         Carbon $issuedAt,
         ?string $orderReference,
         array $meta,
-        ?string $downloadUrl = null
+        ?string $downloadUrl = null,
+        ?float $marketplaceFee = null,
+        ?float $feeRate = null
     ): Invoice {
         // A currency the supplier did not state stays unknown. The invoice is still
         // recorded — losing the row entirely would hide money that moved — but it
@@ -207,6 +244,8 @@ class InvoiceRecorder
                 // updateOrCreate() already leaves an existing one untouched.
                 'download_url'    => $downloadUrl,
                 'meta'            => $meta,
+                'marketplace_fee' => $marketplaceFee,
+                'fee_rate'        => $feeRate,
             ]
         );
     }
