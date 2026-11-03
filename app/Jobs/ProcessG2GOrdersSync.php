@@ -145,24 +145,28 @@ class ProcessG2GOrdersSync implements ShouldQueue
                         $totalSynced += count($upsertData);
 
                         // Item 2: Flag Consumer Sale invoices for cancelled/refunded orders from this batch
-                        try {
-                            $cancelledOrRefunded = collect($upsertData)
-                                ->filter(fn ($o) => in_array(strtolower($o['order_status'] ?? ''), ['cancelled', 'refunded']))
-                                ->pluck('order_id')
-                                ->all();
-
-                            foreach ($cancelledOrRefunded as $orderId) {
-                                app(InvoiceRecorder::class)->flagNeedsReview(
+                        $recorder = app(InvoiceRecorder::class);
+                        foreach ($upsertData as $orderData) {
+                            $orderStatus = strtolower($orderData['order_status'] ?? '');
+                            if (! in_array($orderStatus, ['cancelled', 'refunded'], true)) {
+                                continue;
+                            }
+                            $orderId = $orderData['order_id'] ?? null;
+                            if ($orderId === null) {
+                                continue;
+                            }
+                            try {
+                                $recorder->flagNeedsReview(
                                     MarketplaceOrder::MARKETPLACE_G2G,
                                     $orderId,
-                                    strtolower($upsertData[array_search($orderId, array_column($upsertData, 'order_id'))]['order_status'] ?? 'unknown')
+                                    $orderStatus
                                 );
+                            } catch (\Throwable $e) {
+                                Log::warning('[CONSUMER SALE FLAG] Failed to flag invoice for review during order sync.', [
+                                    'order_id' => $orderId,
+                                    'error'    => $e->getMessage(),
+                                ]);
                             }
-                        } catch (\Throwable $e) {
-                            Log::warning('[CONSUMER SALE FLAG] Failed to flag invoice for review during order sync.', [
-                                'order_ids' => $cancelledOrRefunded ?? [],
-                                'error'    => $e->getMessage(),
-                            ]);
                         }
                     }
 
