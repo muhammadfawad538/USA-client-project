@@ -4,9 +4,11 @@ namespace App\Jobs;
 
 use App\Events\G2GOfferSyncEvent;
 use App\Models\MarketplaceOrder;
+use App\Models\Invoice;
 use App\Services\Marketplaces\MarketplaceCurrency;
 use App\Models\SyncLog;
 use App\Services\G2GService;
+use App\Services\Invoicing\InvoiceRecorder;
 use Exception;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -141,6 +143,31 @@ class ProcessG2GOrdersSync implements ShouldQueue
                             'api_created_at', 'api_updated_at', 'updated_at',
                         ]);
                         $totalSynced += count($upsertData);
+
+                        // Item 2: Flag Consumer Sale invoices for cancelled/refunded orders from this batch
+                        $recorder = app(InvoiceRecorder::class);
+                        foreach ($upsertData as $orderData) {
+                            $orderStatus = strtolower($orderData['order_status'] ?? '');
+                            if (! in_array($orderStatus, ['cancelled', 'refunded'], true)) {
+                                continue;
+                            }
+                            $orderId = $orderData['order_id'] ?? null;
+                            if ($orderId === null) {
+                                continue;
+                            }
+                            try {
+                                $recorder->flagNeedsReview(
+                                    MarketplaceOrder::MARKETPLACE_G2G,
+                                    $orderId,
+                                    $orderStatus
+                                );
+                            } catch (\Throwable $e) {
+                                Log::warning('[CONSUMER SALE FLAG] Failed to flag invoice for review during order sync.', [
+                                    'order_id' => $orderId,
+                                    'error'    => $e->getMessage(),
+                                ]);
+                            }
+                        }
                     }
 
                     if (count($ordersList) < $pageSize) {

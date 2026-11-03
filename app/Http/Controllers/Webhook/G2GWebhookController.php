@@ -15,6 +15,7 @@ use App\Services\Fulfilment\OrderFulfilment;
 use App\Services\Marketplaces\MarketplaceCurrency;
 use App\Services\G2GService;
 use App\Services\WebhookEventGuard;
+use App\Services\Invoicing\InvoiceRecorder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use App\Events\G2GOrderNotificationEvent;
@@ -39,6 +40,7 @@ class G2GWebhookController extends Controller
     protected DeliveryRecorder $deliveries;
     protected OrderFulfilment $fulfilment;
     protected G2GDeliverySubmitter $deliverySubmitter;
+    protected InvoiceRecorder $invoiceRecorder;
 
     public function __construct(
         G2GService $g2gService,
@@ -46,7 +48,8 @@ class G2GWebhookController extends Controller
         AdminAlertService $alerts,
         DeliveryRecorder $deliveries,
         OrderFulfilment $fulfilment,
-        G2GDeliverySubmitter $deliverySubmitter
+        G2GDeliverySubmitter $deliverySubmitter,
+        InvoiceRecorder $invoiceRecorder
     ) {
         $this->g2gService = $g2gService;
         $this->webhookGuard = $webhookGuard;
@@ -54,6 +57,7 @@ class G2GWebhookController extends Controller
         $this->deliveries = $deliveries;
         $this->fulfilment = $fulfilment;
         $this->deliverySubmitter = $deliverySubmitter;
+        $this->invoiceRecorder = $invoiceRecorder;
     }
 
     public function handleWebhook(Request $request)
@@ -124,6 +128,16 @@ class G2GWebhookController extends Controller
                 default:
                     Log::info("[INFO] Event is {$eventType}. Updating DB only.");
                     $this->processOrderStatusUpdate($payload['payload'] ?? [], $eventType, $startTime);
+                    // Pass the actual order status from payload for cancelled/refunded check
+                    $actualOrderStatus = $payload['payload']['order_status'] ?? $eventType;
+                    try {
+                        $this->maybeFlagInvoiceReview($incomingOrderId, $actualOrderStatus);
+                    } catch (\Throwable $e) {
+                        Log::warning('[CONSUMER SALE FLAG] Failed to flag invoice for review (wrapped).', [
+                            'order_id' => $incomingOrderId,
+                            'error'    => $e->getMessage(),
+                        ]);
+                    }
                     break;
             }
 
@@ -260,6 +274,11 @@ class G2GWebhookController extends Controller
     {
         if (empty($orderData)) return;
         $orderId = $orderData['order_id'] ?? null;
+
+        // No order_id means there's no order to update or create
+        if ($orderId === null) {
+            return;
+        }
 
         try {
             $order = MarketplaceOrder::reference(self::MARKETPLACE, $orderId)->first();
@@ -422,9 +441,47 @@ class G2GWebhookController extends Controller
 
 
     /**
+     * Flag a Consumer Sale invoice as needs_review when its order becomes
+     * cancelled or refunded. Called from processOrderStatusUpdate and
+     * ProcessG2GOrdersSync. Wrapped in try/catch so it never breaks
+     * order processing.
+     *
+     * @param ?string $orderId The order ID, or null to no-op
+     * @param string  $orderStatus The order status from the webhook (e.g., 'order.cancelled', 'order.refunded', 'cancelled', 'refunded')
+     */
+    private function maybeFlagInvoiceReview(?string $orderId, string $orderStatus): void
+    {
+        if ($orderId === null) {
+            return;
+        }
+
+        $status = strtolower($orderStatus);
+        // Match both 'order.cancelled'/'order.refunded' (full event-style) and 'cancelled'/'refunded' (bare status)
+        if (! in_array($status, ['order.cancelled', 'order.refunded', 'cancelled', 'refunded'], true)) {
+            return;
+        }
+
+        // Normalize reason to bare status for storage
+        $reason = str_replace('order.', '', $status);
+
+        try {
+            $this->invoiceRecorder->flagNeedsReview(
+                self::MARKETPLACE,
+                $orderId,
+                $reason
+            );
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('[CONSUMER SALE FLAG] Failed to flag invoice for review.', [
+                'order_id' => $orderId,
+                'error'    => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
      * Helper method to insert standard logs into SyncLog table.
      */
-    private function logToSync($provider, $type, $entity, $entityId, $status, $message, $startedAt, $payload = null, $total = 0, $created = 0, $failed = 0, $refSlug = null) 
+    private function logToSync($provider, $type, $entity, $entityId, $status, $message, $startedAt, $payload = null, $total = 0, $created = 0, $failed = 0, $refSlug = null)
     {
         SyncLog::create([
             'provider'       => $provider,

@@ -56,18 +56,27 @@ class Invoice extends Model
         'fx_source',
         'fx_rate_at',
         'status',
+        'needs_review',
+        'review_reason',
+        'marketplace_fee',
+        'fee_rate',
+        'net_payout',
         'file_path',
         'download_url',
         'meta',
     ];
 
     protected $casts = [
-        'issued_at'  => 'datetime',
-        'fx_rate_at' => 'datetime',
-        'amount'     => 'float',
-        'amount_nzd' => 'float',
-        'fx_rate'    => 'float',
-        'meta'       => 'array',
+        'issued_at'      => 'datetime',
+        'fx_rate_at'     => 'datetime',
+        'amount'         => 'float',
+        'amount_nzd'     => 'float',
+        'fx_rate'        => 'float',
+        'marketplace_fee'=> 'float',
+        'fee_rate'       => 'float',
+        'net_payout'     => 'float',
+        'needs_review'   => 'boolean',
+        'meta'           => 'array',
     ];
 
     public function scopeOfType(Builder $query, string $type): Builder
