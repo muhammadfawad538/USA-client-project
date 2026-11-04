@@ -211,21 +211,18 @@ class G2GOfferController extends Controller
                 $offerAttributes = is_string($offer->offer_attributes) ? json_decode($offer->offer_attributes, true) : ($offer->offer_attributes ?? []);
             }
 
-            // Refused, not guessed. This used to fall back to one hardcoded
-            // attribute_group_id/attribute_id pair for every category --
-            // which G2G's own API happily accepts for some categories and
-            // flatly rejects for others ("mandatory attribute 'PSN Gift Card
-            // (FI)' does not exist", confirmed from a live push). The edit
-            // form has no attribute picker of its own (it only ever passes
-            // through this offer's already-stored attributes, see edit.blade.php),
-            // so attributes empty here means this offer never got real,
-            // category-correct ones from SyncProductToG2GJob's own live
-            // attribute resolution -- the only place that actually knows
-            // what G2G requires for this product. Re-running that sync is
-            // the real fix; inventing a value here is how a GB-region PSN
-            // card ends up tagged as whatever the hardcoded pair happened
-            // to mean.
-            if (empty($offerAttributes)) {
+            if ($request->filled('delivery_method_ids_json')) {
+                $deliveryMethodIds = json_decode($request->delivery_method_ids_json, true) ?? [];
+            } else {
+                $deliveryMethodIds = is_string($offer->delivery_method_ids) ? json_decode($offer->delivery_method_ids, true) : ($offer->delivery_method_ids ?? []);
+            }
+
+            // Determine if this is a local-only save (no attributes, only local fields changing)
+            $hasAttributes = !empty($offerAttributes);
+            $changingOnlyLocalFields = $this->isLocalOnlyChange($request, $offer);
+
+            // If no attributes and not a local-only change, refuse to guess
+            if (!$hasAttributes && !$changingOnlyLocalFields) {
                 return response()->json([
                     'errors' => ['offer_attributes_json' => [
                         'This offer has no attributes recorded, so there is nothing real to send -- G2G requires '
@@ -236,106 +233,13 @@ class G2GOfferController extends Controller
                 ], 422);
             }
 
-            if ($request->filled('delivery_method_ids_json')) {
-                $deliveryMethodIds = json_decode($request->delivery_method_ids_json, true) ?? [];
-            } else {
-                $deliveryMethodIds = is_string($offer->delivery_method_ids) ? json_decode($offer->delivery_method_ids, true) : ($offer->delivery_method_ids ?? []);
+            // If we have attributes, push to G2G as before
+            if ($hasAttributes) {
+                return $this->updateAndPushToG2G($request, $offer, $g2gService, $offerAttributes, $deliveryMethodIds, $salesTerritory, $wholesaleDetails, $otherPricing, $otherWholesaleDetails);
             }
 
-            $payload = [
-                'product_id' => (string) $offer->product_id,
-                'offer_title' => $request->offer_title,
-                'description' => $request->description,
-                'unit_price' => (float) $request->unit_price,
-                'api_qty' => (int) $request->api_qty,
-                'min_qty' => (int) $request->min_qty,
-                'low_stock_alert_qty' => (int) $request->low_stock_alert_qty,
-                'offer_attributes' => $offerAttributes,
-                'sales_territory_settings' => $salesTerritory,
-                'delivery_method_ids' => $deliveryMethodIds,
-            ];
-
-            if (!empty($wholesaleDetails)) {
-                $payload['wholesale_details'] = $wholesaleDetails;
-            }
-            if (!empty($otherPricing)) {
-                $payload['other_pricing'] = $otherPricing;
-            }
-            if (!empty($otherWholesaleDetails)) {
-                $payload['other_wholesale_details'] = $otherWholesaleDetails;
-            }
-
-            $isNewOffer = empty($offer->offer_id);
-            if ($isNewOffer) {
-                $payload['currency'] = strtoupper($request->currency);
-            }
-
-            $targetOfferId = $offer->offer_id;
-
-            try {
-                $response = $g2gService->upsertOffer($payload, $targetOfferId);
-                $returnedOfferId = $response['payload']['offer_id'] ?? $targetOfferId;
-            } catch (\Throwable $apiException) {
-                $errorMessage = $apiException->getMessage();
-
-                if (str_contains($errorMessage, 'description field may not be null')) {
-                    return response()->json([
-                        'errors' => ['description' => ['G2G API Validation: Description field is required and cannot be empty.']]
-                    ], 422);
-                }
-
-                if (str_contains($errorMessage, 'invalid wholesale_details') || str_contains($errorMessage, 'must be lesser than previous')) {
-                    return response()->json([
-                        'errors' => ['wholesale_price.1' => ['G2G API Validation: Tier 2 unit_price must be lesser than Tier 1 unit_price.']]
-                    ], 422);
-                }
-
-                if ($isNewOffer && str_contains($errorMessage, 'already exist. Offer ID:')) {
-                    preg_match('/Offer ID:\s*(G[A-Z0-9]+)/i', $errorMessage, $matches);
-                    if (!empty($matches[1])) {
-                        $foundLiveOfferId = trim($matches[1]);
-                        if (isset($payload['currency'])) {
-                            unset($payload['currency']);
-                        }
-                        $response = $g2gService->upsertOffer($payload, $foundLiveOfferId);
-                        $returnedOfferId = $response['payload']['offer_id'] ?? $foundLiveOfferId;
-                    } else {
-                        throw $apiException;
-                    }
-                } else {
-                    throw $apiException;
-                }
-            }
-
-            if (!$returnedOfferId) {
-                throw new \Exception("Failed to retrieve a valid Offer ID from G2G API response.");
-            }
-
-            $offer->update([
-                'offer_id' => $returnedOfferId,
-                'offer_title' => $request->offer_title,
-                'description' => $request->description,
-                'currency' => $request->currency,
-                'unit_price' => $request->unit_price,
-                'available_qty' => $request->api_qty,
-                'api_qty' => $request->api_qty,
-                'min_qty' => $request->min_qty,
-                'low_stock_alert_qty' => $request->low_stock_alert_qty,
-                'sales_territory_settings' => $salesTerritory,
-                'wholesale_details' => $wholesaleDetails,
-                'other_pricing' => $otherPricing,
-                'other_wholesale_details' => $otherWholesaleDetails,
-                'offer_attributes' => $offerAttributes,
-                'delivery_method_ids' => $deliveryMethodIds
-            ]);
-
-            $this->persistManualPriceOverride($offer, (float) $request->unit_price, (string) $request->currency);
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Offer has been successfully updated and synced live on G2G Market.',
-                'redirect' => route('admin.g2g.offers.index')
-            ]);
+            // Local-only save: update local record, persist price override, skip G2G call
+            return $this->updateLocalOnly($request, $offer, $salesTerritory, $wholesaleDetails, $otherPricing, $otherWholesaleDetails);
 
         } catch (\Throwable $e) {
             Log::error("Manual G2G Offer Update Error: " . $e->getMessage());
@@ -343,6 +247,266 @@ class G2GOfferController extends Controller
                 'message' => 'G2G Marketplace Connection Refused: ' . $e->getMessage()
             ], 500);
         }
+    }
+
+    /**
+     * Check if the request is changing only fields that can be saved locally
+     * without a G2G push (price, qty, territory, wholesale, etc.).
+     */
+    private function isLocalOnlyChange(Request $request, G2GOffer $offer): bool
+    {
+        // Compare the incoming request with the current offer for fields that
+        // require G2G push vs fields that are purely local
+        $pushRequiredFields = [
+            'offer_title' => 'offer_title',
+            'description' => 'description',
+            'currency' => 'currency',
+            'delivery_method_ids_json' => 'delivery_method_ids',
+            'offer_attributes_json' => 'offer_attributes',
+        ];
+
+        // Fields that contain JSON and need decoding for comparison
+        $jsonFields = [
+            'delivery_method_ids_json',
+            'offer_attributes_json',
+        ];
+
+        foreach ($pushRequiredFields as $requestField => $modelField) {
+            $incoming = $request->input($requestField);
+            if ($incoming === null) {
+                continue;
+            }
+
+            $current = $offer->getAttribute($modelField);
+
+            if (in_array($requestField, $jsonFields, true)) {
+                if (is_string($incoming)) {
+                    $incoming = json_decode($incoming, true) ?? [];
+                    $incoming = $this->normalizeArrayValues($incoming);
+                }
+                if (is_string($current)) {
+                    $current = json_decode($current, true) ?? [];
+                    $current = $this->normalizeArrayValues($current);
+                }
+            } else {
+                // For string fields, normalize whitespace before comparing
+                if (is_string($incoming)) {
+                    $incoming = $this->normalizeString($incoming);
+                }
+                if (is_string($current)) {
+                    $current = $this->normalizeString($current);
+                }
+            }
+
+            if ($incoming !== $current) {
+                return false;
+            }
+        }
+
+        // If the territory, wholesale, or other pricing settings changed, those
+        // are pushed to G2G and not purely local changes.
+        $localOnlyFields = [
+            'sales_territory_settings',
+            'wholesale_details',
+            'other_pricing',
+            'other_wholesale_details',
+        ];
+
+        foreach ($localOnlyFields as $field) {
+            $incoming = $request->input($field);
+            if ($incoming === null) {
+                continue;
+            }
+
+            $current = $offer->getAttribute($field);
+            if (!empty($incoming) && !empty($current) && $incoming !== $current) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** Normalize string for comparison: trim and convert \r\n to \n. */
+    private function normalizeString(string $value): string
+    {
+        return trim(str_replace("\r\n", "\n", $value));
+    }
+
+    /** Normalize array values for comparison: trim strings, convert \r\n to \n. */
+    private function normalizeArrayValues(array $values): array
+    {
+        $normalized = [];
+        foreach ($values as $item) {
+            if (is_string($item)) {
+                $normalized[] = $this->normalizeString($item);
+            } else {
+                $normalized[] = $item;
+            }
+        }
+        return $normalized;
+    }
+
+    /**
+     * Push the offer to G2G and update local record.
+     */
+    private function updateAndPushToG2G(
+        Request $request,
+        G2GOffer $offer,
+        G2GService $g2gService,
+        array $offerAttributes,
+        array $deliveryMethodIds,
+        array $salesTerritory,
+        array $wholesaleDetails,
+        array $otherPricing,
+        array $otherWholesaleDetails
+    ) {
+        $payload = [
+            'product_id' => (string) $offer->product_id,
+            'offer_title' => $request->offer_title,
+            'description' => $request->description,
+            'unit_price' => (float) $request->unit_price,
+            'api_qty' => (int) $request->api_qty,
+            'min_qty' => (int) $request->min_qty,
+            'low_stock_alert_qty' => (int) $request->low_stock_alert_qty,
+            'offer_attributes' => $offerAttributes,
+            'sales_territory_settings' => $salesTerritory,
+            'delivery_method_ids' => $deliveryMethodIds,
+        ];
+
+        if (!empty($wholesaleDetails)) {
+            $payload['wholesale_details'] = $wholesaleDetails;
+        }
+        if (!empty($otherPricing)) {
+            $payload['other_pricing'] = $otherPricing;
+        }
+        if (!empty($otherWholesaleDetails)) {
+            $payload['other_wholesale_details'] = $otherWholesaleDetails;
+        }
+
+        $isNewOffer = empty($offer->offer_id);
+        if ($isNewOffer) {
+            $payload['currency'] = strtoupper($request->currency);
+        }
+
+        $targetOfferId = $offer->offer_id;
+
+        try {
+            $response = $g2gService->upsertOffer($payload, $targetOfferId);
+            $returnedOfferId = $response['payload']['offer_id'] ?? $targetOfferId;
+        } catch (\Throwable $apiException) {
+            $errorMessage = $apiException->getMessage();
+
+            if (str_contains($errorMessage, 'description field may not be null')) {
+                return response()->json([
+                    'errors' => ['description' => ['G2G API Validation: Description field is required and cannot be empty.']]
+                ], 422);
+            }
+
+            if (str_contains($errorMessage, 'invalid wholesale_details') || str_contains($errorMessage, 'must be lesser than previous')) {
+                return response()->json([
+                    'errors' => ['wholesale_price.1' => ['G2G API Validation: Tier 2 unit_price must be lesser than Tier 1 unit_price.']]
+                ], 422);
+            }
+
+            if ($isNewOffer && str_contains($errorMessage, 'already exist. Offer ID:')) {
+                preg_match('/Offer ID:\s*(G[A-Z0-9]+)/i', $errorMessage, $matches);
+                if (!empty($matches[1])) {
+                    $foundLiveOfferId = trim($matches[1]);
+                    if (isset($payload['currency'])) {
+                        unset($payload['currency']);
+                    }
+                    $response = $g2gService->upsertOffer($payload, $foundLiveOfferId);
+                    $returnedOfferId = $response['payload']['offer_id'] ?? $foundLiveOfferId;
+                } else {
+                    throw $apiException;
+                }
+            } else {
+                throw $apiException;
+            }
+        }
+
+        if (!$returnedOfferId) {
+            throw new \Exception("Failed to retrieve a valid Offer ID from G2G API response.");
+        }
+
+        $offer->update([
+            'offer_id' => $returnedOfferId,
+            'offer_title' => $request->offer_title,
+            'description' => $request->description,
+            'currency' => $request->currency,
+            'unit_price' => $request->unit_price,
+            'available_qty' => $request->api_qty,
+            'api_qty' => $request->api_qty,
+            'min_qty' => $request->min_qty,
+            'low_stock_alert_qty' => $request->low_stock_alert_qty,
+            'sales_territory_settings' => $salesTerritory,
+            'wholesale_details' => $wholesaleDetails,
+            'other_pricing' => $otherPricing,
+            'other_wholesale_details' => $otherWholesaleDetails,
+            'offer_attributes' => $offerAttributes,
+            'delivery_method_ids' => $deliveryMethodIds
+        ]);
+
+        $this->persistManualPriceOverride($offer, (float) $request->unit_price, (string) $request->currency);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Offer has been successfully updated and synced live on G2G Market.',
+            'redirect' => route('admin.g2g.offers.index')
+        ]);
+    }
+
+    /**
+     * Update local offer record and persist price override, without calling G2G.
+     */
+    private function updateLocalOnly(
+        Request $request,
+        G2GOffer $offer,
+        array $salesTerritory,
+        array $wholesaleDetails,
+        array $otherPricing,
+        array $otherWholesaleDetails
+    ) {
+        // Refuse if offer_id is empty - can't persist override or identify the offer
+        if (empty($offer->offer_id)) {
+            \Log::debug('[updateLocalOnly] Empty offer_id detected');
+            return response()->json([
+                'errors' => ['base' => ['Cannot save locally: offer_id is empty. Re-run the product sync to establish the G2G offer ID.']]
+            ], 422);
+        }
+
+        // Resolve product mapping to persist manual price override
+        $mapping = \App\Models\G2GProductMapping::where('g2g_offer_id', $offer->offer_id)->first();
+
+        if ($mapping === null || $mapping->product_id === null) {
+            return response()->json([
+                'errors' => ['base' => ['Cannot save locally: no product mapping found for this offer. Re-run the product sync to establish the mapping.']]
+            ], 422);
+        }
+
+        $offer->update([
+            'offer_title' => $request->offer_title,
+            'description' => $request->description,
+            'unit_price' => $request->unit_price,
+            'available_qty' => $request->api_qty,
+            'api_qty' => $request->api_qty,
+            'min_qty' => $request->min_qty,
+            'low_stock_alert_qty' => $request->low_stock_alert_qty,
+            'sales_territory_settings' => $salesTerritory,
+            'wholesale_details' => $wholesaleDetails,
+            'other_pricing' => $otherPricing,
+            'other_wholesale_details' => $otherWholesaleDetails,
+            // Keep existing offer_attributes (empty) and delivery_method_ids
+        ]);
+
+        $this->persistManualPriceOverride($offer, (float) $request->unit_price, (string) $request->currency);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Saved locally. Attributes are missing, so this change is not live on G2G yet.',
+            'local_only' => true,
+        ]);
     }
 
     /**
