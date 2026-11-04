@@ -419,6 +419,15 @@
                                             </div>
                                         </div>
 
+                                        <div class="mb-3">
+                                            <button type="button" id="fetchAttributesBtn" class="btn w-100 btn-outline-primary"
+                                                data-url="{{ route('admin.g2g.offers.fetch-attributes', $offer->id) }}"
+                                                data-force="{{ $offer->offer_attributes ? 'true' : 'false' }}"
+                                                title="Fetch missing attributes from G2G (saves locally, does not push)">
+                                                <i class="ti ti-download me-2"></i> Fetch Attributes from G2G
+                                            </button>
+                                        </div>
+
                                         <button type="submit" data-loading class="btn w-100 g2g-cyber-btn mt-1">
                                             <span class="btn-text d-flex align-items-center justify-content-center gap-2">
                                                 <i class="ti ti-bolt" style="font-size: 1rem;"></i> Push Live to G2G
@@ -443,4 +452,70 @@
 
 @push('scripts')
     <script src="{{ asset('js/edit-offer.js') }}"></script>
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const btn = document.getElementById('fetchAttributesBtn');
+            if (!btn) return;
+
+            btn.addEventListener('click', function () {
+                const url = btn.dataset.url;
+                const force = btn.dataset.force === 'true';
+                const originalText = btn.innerHTML;
+
+                btn.disabled = true;
+                btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span> Fetching...';
+
+                const formData = new FormData();
+                if (force) {
+                    formData.append('force', 'true');
+                }
+
+                fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                        'Accept': 'application/json',
+                    },
+                    body: formData,
+                })
+                .then(response => response.json())
+                .then(data => {
+                    if (data.status) {
+                        // Update hidden field with new attributes
+                        const hiddenField = document.querySelector('input[name="offer_attributes_json"]');
+                        if (hiddenField) {
+                            hiddenField.value = JSON.stringify(data.attributes);
+                        }
+                        // Update force flag for subsequent clicks
+                        btn.dataset.force = 'true';
+                        // Show success toast/message
+                        if (window.toastr) {
+                            toastr.success(data.message || 'Attributes fetched. Not yet pushed to G2G.');
+                        } else {
+                            alert(data.message || 'Attributes fetched. Not yet pushed to G2G.');
+                        }
+                    } else {
+                        // Show error toast/message
+                        if (window.toastr) {
+                            toastr.error(data.message || 'Failed to fetch attributes.');
+                        } else {
+                            alert(data.message || 'Failed to fetch attributes.');
+                        }
+                    }
+                })
+                .catch(err => {
+                    console.error('Fetch attributes error:', err);
+                    if (window.toastr) {
+                        toastr.error('Network error while fetching attributes.');
+                    } else {
+                        alert('Network error while fetching attributes.');
+                    }
+                })
+                .finally(() => {
+                    btn.disabled = false;
+                    btn.innerHTML = originalText;
+                });
+            });
+        });
+    </script>
 @endpush

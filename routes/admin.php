@@ -245,6 +245,7 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
                 Route::get('{offer}/edit', 'edit')->name('g2g.offers.edit');
                 Route::patch('{offer}', 'update')->name('g2g.offers.update');
                 Route::delete('{offer}', 'destroy')->name('g2g.offers.delete');
+                Route::post('{offer}/fetch-attributes', 'fetchAttributes')->name('g2g.offers.fetch-attributes');
             });
         });
 
