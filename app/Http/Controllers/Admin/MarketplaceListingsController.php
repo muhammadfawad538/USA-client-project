@@ -131,7 +131,7 @@ class MarketplaceListingsController extends Controller
         $enablement  = $this->enablementState($request);
 
         $products = $this->filteredProductsQuery($request)
-            ->with('marketplaceListings')
+            ->with(['marketplaceListings', 'supplierOffers'])
             ->orderBy('name')
             ->paginate(25)
             ->withQueryString();

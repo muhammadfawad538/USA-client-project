@@ -215,6 +215,7 @@
                                         </label>
                                     </div>
                                 </th>
+                                <th class="py-3 pe-4" style="width:180px;">Supplier(s)</th>
                                 <th class="py-3 pe-4" style="width:220px;">Status</th>
                             </tr>
                         </thead>
@@ -246,6 +247,21 @@
                                         </td>
                                     @endforeach
                                     <td class="py-3 pe-4">
+                                        @php
+                                            $supplierKeys = $product->supplierOffers
+                                                ->pluck('supplier_key')
+                                                ->filter()
+                                                ->unique()
+                                                ->values();
+                                            if (isset($supplier) && $supplier !== '') {
+                                                $supplierKeys = $supplierKeys->sortByDesc(fn($key) => $key === $supplier)->values();
+                                            }
+                                        @endphp
+                                        @foreach ($supplierKeys as $key)
+                                            <span class="badge bg-light text-dark border me-1" style="font-size:0.7rem;">{{ ucfirst($key) }}</span>
+                                        @endforeach
+                                    </td>
+                                    <td class="py-3 pe-4">
                                         @foreach ($byMarket as $marketplace => $listing)
                                             @if ($listing->status !== \App\Models\MarketplaceListing::STATUS_NOT_LISTED)
                                                 <div style="font-size:0.72rem;color:#64748b;">
@@ -261,7 +277,7 @@
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="4" class="text-center py-5">
+                                    <td colspan="5" class="text-center py-5">
                                         <div class="fw-bold text-dark">No products match</div>
                                         <div class="text-muted" style="font-size:0.82rem;">Try a different search or
                                             filter.</div>
