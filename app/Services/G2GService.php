@@ -639,10 +639,17 @@ class G2GService
             ->delete($this->baseUrl . $endpoint);
 
         if ($response->failed()) {
+            $statusCode = $response->status();
             Log::error("Failed to delete G2G Offer ID: {$offerId}", [
-                'status' => $response->status(),
+                'status' => $statusCode,
                 'body'   => $response->body()
             ]);
+
+            // HTTP 404 means the offer is already gone on G2G's side
+            if ($statusCode === 404) {
+                throw new G2GOfferNotFoundException($offerId);
+            }
+
             throw new Exception("G2G Marketplace Connection Refused: " . $response->body());
         }
 
