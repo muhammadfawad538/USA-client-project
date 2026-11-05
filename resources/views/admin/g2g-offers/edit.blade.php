@@ -19,6 +19,23 @@
                 </div>
             @endif
 
+            {{-- Banner when offer has no attributes --}}
+            @if (empty($offer->offer_attributes))
+                <div class="alert alert-warning border-0 shadow-sm rounded-3 mb-4 d-flex align-items-center justify-content-between">
+                    <div class="d-flex align-items-center gap-3">
+                        <i class="ti ti-alert-hexagon fs-4 text-warning"></i>
+                        <div>
+                            <h6 class="fw-bold mb-1">Attributes missing</h6>
+                            <p class="mb-0 text-muted small">
+                                This offer has no G2G attributes recorded. You can still save price, stock, and other local changes — they will be stored locally and the price override will persist for future syncs.
+                                Changes <strong>will not be pushed live to G2G</strong> until attributes are resolved (re-run the product sync for this offer).
+                            </p>
+                        </div>
+                    </div>
+                    <span class="badge bg-warning-subtle text-warning fw-semibold px-3 py-2 fs-6">Local-only mode</span>
+                </div>
+            @endif
+
             <form id="offerForm" action="{{ route('admin.g2g.offers.update', $offer->id) }}" method="POST"
                 isReload="{{ route('admin.g2g.offers.index') }}">
                 @csrf
