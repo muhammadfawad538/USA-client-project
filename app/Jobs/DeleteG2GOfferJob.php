@@ -6,6 +6,7 @@ use App\Events\G2GOfferSyncStatus;
 use App\Models\G2GOffer;
 use App\Models\SyncLog;
 use App\Models\G2GProductMapping;
+use App\Services\Exceptions\G2GOfferNotFoundException;
 use App\Services\G2GService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -61,7 +62,7 @@ class DeleteG2GOfferJob implements ShouldQueue
             $deletedRows = G2GProductMapping::where('g2g_offer_id', $this->g2gOfferId)->delete();
 
             \Log::info('Number of rows deleted: ' . $deletedRows);
-            
+
             $syncLog->update([
                 'status' => 'success',
                 'completed_at' => Carbon::now(),
@@ -70,6 +71,33 @@ class DeleteG2GOfferJob implements ShouldQueue
             event(new G2GOfferSyncStatus([
                 'status' => 'success',
                 'message' => 'Offer has been successfully removed from the store.',
+            ]));
+
+        } catch (G2GOfferNotFoundException $e) {
+            // Offer already gone on G2G side - treat as success and clean up locally
+            \Log::info('G2G offer already deleted, cleaning up local row', [
+                'g2g_offer_id' => $this->g2gOfferId,
+                'local_offer_id' => $this->offerId,
+            ]);
+
+            if ($offer) {
+                $offer->delete();
+            }
+
+            \Log::info('Attempting to delete Mapping with G2G Offer ID: ' . $this->g2gOfferId);
+
+            $deletedRows = G2GProductMapping::where('g2g_offer_id', $this->g2gOfferId)->delete();
+
+            \Log::info('Number of rows deleted: ' . $deletedRows);
+
+            $syncLog->update([
+                'status' => 'success',
+                'completed_at' => Carbon::now(),
+            ]);
+
+            event(new G2GOfferSyncStatus([
+                'status' => 'success',
+                'message' => 'Offer was already removed from G2G; local row cleaned up.',
             ]));
 
         } catch (\Throwable $e) {
