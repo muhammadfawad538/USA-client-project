@@ -10,6 +10,8 @@ use App\Models\MarketplaceProductOverride;
 use App\Models\SyncLog;
 use App\Services\G2GService;
 use App\Jobs\DeleteG2GOfferJob;
+use App\Jobs\SyncProductToG2GJob;
+use App\Services\Exceptions\AttributeUnresolvedException;
 
 use Illuminate\Http\Request;
 use App\Http\Controllers\Controller;
@@ -17,6 +19,7 @@ use Yajra\DataTables\Facades\DataTables;
 use App\Helpers\DataTableHelper;
 use App\Jobs\ProcessG2GOffersSync;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Cache;
 
 class G2GOfferController extends Controller
 {
@@ -618,5 +621,105 @@ class G2GOfferController extends Controller
         ]);
 
         return response()->json(['status' => true, 'message' => 'Offers sync stop command sent successfully.']);
+    }
+
+    /**
+     * Fetch missing G2G attributes for this offer and store them locally.
+     *
+     * Does NOT push to G2G. The normal Save button does the push.
+     * Respects locked attributes (MarketplaceProductOverride).
+     * Rate-limited to one fetch per minute per offer.
+     * Does not overwrite existing attributes unless force=true is sent.
+     */
+    public function fetchAttributes(Request $request, G2GOffer $offer, G2GService $g2gService): \Illuminate\Http\JsonResponse
+    {
+        // Per-offer cooldown: one fetch per minute (check FIRST)
+        $cooldownKey = 'g2g:offer:fetch-attributes:' . $offer->id;
+        if (Cache::has($cooldownKey)) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Please wait a minute before fetching attributes for this offer again.',
+            ], 429);
+        }
+
+        // Check existing attributes - treat JSON string and array the same way update() does
+        $existingAttributes = is_string($offer->offer_attributes)
+            ? json_decode($offer->offer_attributes, true)
+            : ($offer->offer_attributes ?? []);
+
+        $force = $request->boolean('force');
+        if (! empty($existingAttributes) && ! $force) {
+            return response()->json([
+                'status' => false,
+                'message' => 'This offer already has attributes. Resend with force=true to overwrite them.',
+            ], 422);
+        }
+
+        // Find mapping: prefer by g2g_offer_id (offer_id on G2G), fallback by G2G product_id
+        $mapping = G2GProductMapping::where('g2g_offer_id', $offer->offer_id)->first();
+        if (! $mapping) {
+            $mapping = G2GProductMapping::where('g2g_product_id', $offer->product_id)->first();
+        }
+
+        if (! $mapping || ! $mapping->g2g_product_id) {
+            return response()->json([
+                'status' => false,
+                'message' => 'No G2G product mapping found for this offer. Run product sync first.',
+            ], 422);
+        }
+
+        // Get the local Product from mapping
+        $product = $mapping->product;
+
+        if (! $product) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Mapping has no associated local product.',
+            ], 422);
+        }
+
+        // Set cooldown key BEFORE calling G2G (released on validation refusals above)
+        Cache::put($cooldownKey, true, now()->addMinute());
+
+        try {
+            // Fetch attributes from G2G (priority: true for user-initiated fetch)
+            $liveAttributesResponse = $g2gService->productAttributes($mapping->g2g_product_id, priority: true);
+
+            // Load override for locked attributes
+            $override = MarketplaceProductOverride::forMarketplace(MarketplaceOrder::MARKETPLACE_G2G)
+                ->where('product_id', $product->id)
+                ->first();
+
+            // Resolve attributes WITHOUT updating G2GProductMapping (updateMapping = false)
+            $job = new SyncProductToG2GJob($product);
+            $offerAttributes = $job->resolveAttributesForFetch(
+                $liveAttributesResponse,
+                $mapping->g2g_product_id,
+                $product,
+                $override
+            );
+
+            // Save to offer locally (no push)
+            $offer->update(['offer_attributes' => $offerAttributes]);
+
+            return response()->json([
+                'status' => true,
+                'attributes' => $offerAttributes,
+                'message' => 'Attributes fetched. Not yet pushed to G2G.',
+            ]);
+
+        } catch (AttributeUnresolvedException $e) {
+            $reviewUrl = route('admin.match.reviews.index');
+            return response()->json([
+                'status' => false,
+                'message' => $e->getMessage() . ' Resolve it on the <a href="' . $reviewUrl . '" target="_blank">Match Reviews</a> screen.',
+            ], 422);
+        } catch (\Throwable $e) {
+            Log::error("Fetch attributes error for offer {$offer->id}: " . $e->getMessage());
+            return response()->json([
+                'status' => false,
+                'message' => 'G2G Marketplace Connection Refused: ' . $e->getMessage()
+            ], 500);
+        }
     }
 }

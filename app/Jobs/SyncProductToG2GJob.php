@@ -2723,7 +2723,8 @@ class SyncProductToG2GJob implements ShouldQueue
         $apiResponse,
         string $g2gProductId,
         Product $product,
-        ?MarketplaceProductOverride $override = null
+        ?MarketplaceProductOverride $override = null,
+        bool $updateMapping = true
     ): array {
         $offerAttributes = [];
 
@@ -2859,7 +2860,7 @@ class SyncProductToG2GJob implements ShouldQueue
             }
         }
 
-        if (! empty($offerAttributes)) {
+        if (! empty($offerAttributes) && $updateMapping) {
             $firstAttr = $offerAttributes[0];
             G2GProductMapping::where('product_id', $product->id)->update([
                 'attribute_group_id' => $firstAttr['attribute_group_id'],
@@ -2868,6 +2869,27 @@ class SyncProductToG2GJob implements ShouldQueue
         }
 
         return $offerAttributes;
+    }
+
+    /**
+     * Resolve offer attributes for a manual fetch (no mapping update).
+     *
+     * Thin wrapper around buildAndStoreOfferAttributes() with updateMapping = false.
+     * Used by G2GOfferController@fetchAttributes to avoid mutating G2GProductMapping.
+     */
+    public function resolveAttributesForFetch(
+        $apiResponse,
+        string $g2gProductId,
+        Product $product,
+        ?MarketplaceProductOverride $override = null
+    ): array {
+        return $this->buildAndStoreOfferAttributes(
+            $apiResponse,
+            $g2gProductId,
+            $product,
+            $override,
+            false // do not write to G2GProductMapping
+        );
     }
 
     /**
