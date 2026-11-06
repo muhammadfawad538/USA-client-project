@@ -30,13 +30,13 @@ use Throwable;
 class ManualFulfilment
 {
     /** Live statuses in which G2G is still waiting for our delivery. */
-    private const DELIVERABLE = ['to_deliver', 'delivering', 'order.api_delivery', 'processing'];
+    private const DELIVERABLE = ['to_deliver', 'paid', 'start_delivering', 'delivering', 'order.api_delivery', 'processing'];
 
     private const CANCELLED = ['cancelled', 'order.cancelled', 'refunded', 'order.refunded'];
 
     private const TIMED_OUT = ['expired', 'order.expired', 'delivery_timeout', 'timeout', 'timed_out', 'failed'];
 
-    private const DONE = ['completed', 'order.completed', 'delivered', 'success'];
+    private const DONE = ['completed', 'order.completed', 'delivered', 'partial_delivered', 'awaiting_buyer_confirmation', 'success'];
 
     public function __construct(
         private readonly G2GService $g2g,

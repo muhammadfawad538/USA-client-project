@@ -99,6 +99,28 @@ class ManualFulfilmentTest extends TestCase
         $this->assertFalse($service->check($this->order())['ok']);
     }
 
+    public function test_paid_and_start_delivering_are_deliverable(): void
+    {
+        foreach (['paid', 'start_delivering'] as $status) {
+            $service = $this->service(['payload' => ['order_status' => $status]]);
+
+            $this->assertTrue($service->check($this->order())['ok'], $status);
+
+            MarketplaceOrder::query()->delete();
+        }
+    }
+
+    public function test_already_delivered_statuses_are_locked(): void
+    {
+        foreach (['delivered', 'partial_delivered', 'awaiting_buyer_confirmation'] as $status) {
+            $service = $this->service(['payload' => ['order_status' => $status]]);
+
+            $this->assertFalse($service->check($this->order())['ok'], $status);
+
+            MarketplaceOrder::query()->delete();
+        }
+    }
+
     public function test_refuses_wrong_number_of_codes(): void
     {
         $service = $this->service(['payload' => ['order_status' => 'to_deliver']]);
