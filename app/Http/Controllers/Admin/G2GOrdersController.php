@@ -11,6 +11,7 @@ use App\Models\MarketplaceOrder;
 use App\Models\G2GProductMapping;
 use App\Models\SyncLog;
 use App\Services\Fulfilment\FulfilmentRecovery;
+use App\Services\Fulfilment\ManualFulfilment;
 use App\Services\OverdueService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -91,7 +92,7 @@ class G2GOrdersController extends Controller
                 $purchasedQty = (int) ($row->purchased_qty ?? 1);
                 $totalRetail = $row->amount;
 
-                $productMapping = G2GProductMapping::where('g2g_product_id', $row->product_id)->first();
+                $productMapping = $this->resolveOrderMapping($row);
 
                 $supplierCost = 0.00;
                 $markup = '0';
@@ -268,7 +269,32 @@ class G2GOrdersController extends Controller
                 ->first()?->product;
         }
 
-        return G2GProductMapping::where('g2g_product_id', $row->product_id)->first()?->product;
+        return $this->resolveOrderMapping($row)?->product;
+    }
+
+    /**
+     * The G2G mapping for an order. The offer id names the exact listing that was
+     * bought; the G2G product id covers every denomination of a brand, so it is only
+     * trusted when it points at a single mapping. Otherwise nothing is shown rather
+     * than a guess that could name the wrong product.
+     */
+    private function resolveOrderMapping(MarketplaceOrder $row): ?G2GProductMapping
+    {
+        if (! empty($row->offer_id)) {
+            $byOffer = G2GProductMapping::where('g2g_offer_id', $row->offer_id)->first();
+
+            if ($byOffer) {
+                return $byOffer;
+            }
+        }
+
+        if (empty($row->product_id)) {
+            return null;
+        }
+
+        $byProduct = G2GProductMapping::where('g2g_product_id', $row->product_id)->limit(2)->get();
+
+        return $byProduct->count() === 1 ? $byProduct->first() : null;
     }
 
     public function view($id)
@@ -287,7 +313,56 @@ class G2GOrdersController extends Controller
             $holdConfig = \App\Helpers\DataTableHelper::fulfillmentHoldConfig($order->fulfillment_hold_code, $order->fulfillment_status);
         }
 
-        return view('admin.g2g-orders.view', compact('order', 'holdConfig', 'labelInfo'));
+        // Manual delivery card: only for G2G orders that have not been delivered.
+        // Shows which product and supplier this order was meant to be bought from,
+        // so the operator knows where to buy the code by hand.
+        $manual = null;
+        if ($order->marketplace === MarketplaceOrder::MARKETPLACE_G2G
+            && $order->fulfillment_status !== 'purchased'
+            && $order->g2g_delivery_status !== 'submitted') {
+            $product = $this->resolveOrderMapping($order)?->product;
+            $offer   = $product?->bestOffer();
+
+            $manual = [
+                'product_name'  => $product?->name,
+                'supplier'      => $offer?->supplier_key,
+                'supplier_sku'  => $offer?->supplier_sku,
+                'cost'          => $offer ? number_format((float) $offer->cost_price, 2).' '.strtoupper((string) $offer->currency) : null,
+                'has_delivery_id' => ! empty($order->g2g_delivery_id),
+            ];
+        }
+
+        return view('admin.g2g-orders.view', compact('order', 'holdConfig', 'labelInfo', 'manual'));
+    }
+
+    /** Ask G2G whether a code can still be delivered for this order. */
+    public function manualCheck(ManualFulfilment $manual, $id): JsonResponse
+    {
+        $gate = $manual->check(MarketplaceOrder::findOrFail($id));
+
+        return response()->json([
+            'status'  => $gate['ok'] ? 'success' : 'locked',
+            'message' => $gate['ok'] ? 'G2G confirms this order is waiting for delivery.' : $gate['reason'],
+        ]);
+    }
+
+    /** Deliver a code the operator bought by hand. */
+    public function manualPush(Request $request, ManualFulfilment $manual, $id): JsonResponse
+    {
+        $order = MarketplaceOrder::findOrFail($id);
+
+        $validated = $request->validate(['codes' => 'required|string|max:5000']);
+
+        $result = $manual->push(
+            $order,
+            preg_split('/\r\n|\r|\n/', $validated['codes']),
+            (string) ($request->user()?->email ?? 'unknown')
+        );
+
+        return response()->json(
+            ['status' => $result['ok'] ? 'success' : 'error', 'message' => $result['message']],
+            $result['ok'] ? 200 : 422
+        );
     }
 
     /**
