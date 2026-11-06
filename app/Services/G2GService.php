@@ -699,6 +699,39 @@ class G2GService
         return $response->json();
     }
 
+    /**
+     * One order as G2G currently sees it. Read-only.
+     *
+     * Used to re-check an order's live status right before a manually entered code is
+     * pushed, so a code is never handed over for an order the buyer has cancelled or
+     * that has timed out. Returns null on any failure: callers treat "could not
+     * confirm" as "do not deliver".
+     */
+    public function orderDetails(string $orderId): ?array
+    {
+        $this->throttle(priority: true);
+
+        $endpoint = '/v2/orders/'.trim($orderId);
+
+        try {
+            $response = Http::withHeaders($this->authHeaders($endpoint))
+                ->timeout(20)
+                ->get($this->baseUrl.$endpoint);
+        } catch (\Throwable $e) {
+            Log::warning('G2G order lookup failed', ['order_id' => $orderId, 'error' => $e->getMessage()]);
+
+            return null;
+        }
+
+        if (! $response->successful()) {
+            Log::warning('G2G order lookup rejected', ['order_id' => $orderId, 'status' => $response->status()]);
+
+            return null;
+        }
+
+        return $response->json();
+    }
+
     public function offer(string $offerId)
     {
         $this->throttle();

@@ -339,6 +339,14 @@ class G2GWebhookController extends Controller
             $order->update(['order_status' => $orderData['order_status'], 'api_updated_at' => now()]);
         }
 
+        // Keep G2G's delivery id even if the order was never bought. It is the only
+        // handle G2G accepts codes against, so an operator delivering a held order
+        // by hand needs it. Only recorded once submission has not already started.
+        if (! empty($deliveryId) && $order->g2g_delivery_status !== 'submitted') {
+            MarketplaceOrder::reference(self::MARKETPLACE, $orderId)->update(['g2g_delivery_id' => $deliveryId]);
+            $order->refresh();
+        }
+
         try {
             $outcome = $this->deliverySubmitter->submit($order, $deliveryId);
         } catch (\Throwable $e) {

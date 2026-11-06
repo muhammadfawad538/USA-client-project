@@ -334,6 +334,104 @@
             </div>
             @endif
 
+            {{-- MANUAL DELIVERY --}}
+            @if ($manual)
+            <div class="col-lg-8">
+                <div class="lt-card mb-4">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-key"></i>Manual Delivery</span>
+                    </div>
+                    <div class="lt-card-body">
+                        <p style="font-size:0.85rem; color:#475569;">
+                            If automatic fulfilment failed, buy the item yourself from the supplier below, paste the code here
+                            and push it to G2G. G2G is asked for the order's live status first; if it was cancelled or timed
+                            out, nothing is sent.
+                        </p>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-4">
+                                <span class="lt-eyebrow">Product</span>
+                                <div class="lt-mini-val">{{ $manual['product_name'] ?? 'Not matched - check the order on G2G' }}</div>
+                            </div>
+                            <div class="col-md-4">
+                                <span class="lt-eyebrow">Intended Supplier</span>
+                                <div class="lt-mini-val">{{ $manual['supplier'] ? ucfirst($manual['supplier']) : 'None in stock' }}
+                                    @if ($manual['supplier_sku'])<small class="text-muted d-block">SKU: {{ $manual['supplier_sku'] }}</small>@endif
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <span class="lt-eyebrow">Expected Cost</span>
+                                <div class="lt-mini-val">{{ $manual['cost'] ?? '-' }}</div>
+                            </div>
+                        </div>
+
+                        @unless ($manual['has_delivery_id'])
+                            <div class="alert alert-warning py-2" style="font-size:0.82rem;">
+                                G2G has not asked for delivery of this order yet, so a code cannot be pushed. Try again once the order shows "To Deliver".
+                            </div>
+                        @endunless
+
+                        <label class="lt-eyebrow" for="manual-codes">Code(s) - one per line, {{ max(1, (int) $order->purchased_qty) }} needed</label>
+                        <textarea id="manual-codes" class="form-control font-monospace mb-2" rows="{{ min(6, max(2, (int) $order->purchased_qty)) }}" autocomplete="off"></textarea>
+
+                        <div id="manual-msg" class="mb-2" style="font-size:0.85rem;"></div>
+
+                        <button type="button" id="manual-check-btn" class="btn btn-outline-secondary btn-sm">Check order status</button>
+                        <button type="button" id="manual-push-btn" class="btn btn-primary btn-sm">Push Key</button>
+                    </div>
+                </div>
+            </div>
+            @endif
+
         </div>
     </div>
 @endsection
+
+@if ($manual)
+@push('scripts')
+<script>
+(function () {
+    const msg = document.getElementById('manual-msg');
+    const pushBtn = document.getElementById('manual-push-btn');
+    const checkBtn = document.getElementById('manual-check-btn');
+    const csrf = "{{ csrf_token() }}";
+
+    function show(text, ok) {
+        msg.textContent = text;
+        msg.style.color = ok ? '#15803d' : '#b91c1c';
+    }
+
+    function post(url, body) {
+        return fetch(url, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf},
+            body: JSON.stringify(body || {})
+        }).then(r => r.json().then(j => ({ok: r.ok, json: j})));
+    }
+
+    checkBtn.addEventListener('click', function () {
+        checkBtn.disabled = true;
+        post("{{ route('admin.g2g.orders.manual.check', $order->id) }}")
+            .then(r => show(r.json.message, r.json.status === 'success'))
+            .catch(() => show('Could not reach the server.', false))
+            .finally(() => checkBtn.disabled = false);
+    });
+
+    pushBtn.addEventListener('click', function () {
+        const codes = document.getElementById('manual-codes').value;
+        if (!codes.trim()) { show('Enter the code first.', false); return; }
+        if (!confirm('Send this code to G2G now? This delivers the order and cannot be undone.')) return;
+
+        pushBtn.disabled = true;
+        post("{{ route('admin.g2g.orders.manual.push', $order->id) }}", {codes: codes})
+            .then(r => {
+                show(r.json.message || 'Request failed.', r.ok);
+                if (r.ok) { document.getElementById('manual-codes').value = ''; setTimeout(() => location.reload(), 1500); }
+                else { pushBtn.disabled = false; }
+            })
+            .catch(() => { show('Could not reach the server.', false); pushBtn.disabled = false; });
+    });
+})();
+</script>
+@endpush
+@endif
