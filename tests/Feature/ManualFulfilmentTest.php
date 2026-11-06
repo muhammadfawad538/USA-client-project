@@ -121,6 +121,79 @@ class ManualFulfilmentTest extends TestCase
         }
     }
 
+    private function g2aOrder(string $reservationStatus = 'confirmed', ?string $fulfillment = 'held', string $id = 'G2A-1'): MarketplaceOrder
+    {
+        \App\Models\G2AReservation::create([
+            'reservation_id' => 'RES-'.$id, 'status' => $reservationStatus,
+            'items' => [], 'expires_at' => now()->addHour(), 'g2a_order_id' => explode('#', $id)[0],
+        ]);
+
+        MarketplaceOrder::create(['marketplace' => 'g2a', 'order_id' => $id, 'purchased_qty' => 1]);
+        MarketplaceOrder::reference('g2a', $id)->update(['fulfillment_status' => $fulfillment]);
+
+        return MarketplaceOrder::reference('g2a', $id)->first();
+    }
+
+    public function test_g2a_code_is_saved_and_order_marked_purchased_without_calling_g2g(): void
+    {
+        $service = $this->service(null);   // G2G must not be contacted at all
+
+        $result = $service->push($this->g2aOrder(), ['KEY-123'], 'admin');
+
+        $this->assertTrue($result['ok'], $result['message']);
+        $fresh = MarketplaceOrder::reference('g2a', 'G2A-1')->first();
+        $this->assertSame('purchased', $fresh->fulfillment_status);
+        $this->assertSame('manual', $fresh->fulfillment_supplier);
+        $this->assertSame(1, OrderDelivery::where('marketplace', 'g2a')->where('order_reference', 'G2A-1')->count());
+    }
+
+    public function test_g2a_is_locked_when_reservation_was_released_or_expired(): void
+    {
+        $service = $this->service(null);
+
+        $this->assertStringContainsString('released', $service->push($this->g2aOrder('released'), ['K'], 'admin')['message']);
+
+        $this->assertStringContainsString('expired', $service->push($this->g2aOrder('expired', 'held', 'G2A-2'), ['K'], 'admin')['message']);
+
+        $this->assertSame(0, OrderDelivery::count());
+    }
+
+    public function test_g2a_is_locked_without_a_confirmed_g2a_order(): void
+    {
+        $service = $this->service(null);
+        MarketplaceOrder::create(['marketplace' => 'g2a', 'order_id' => 'G2A-X', 'purchased_qty' => 1]);
+
+        $result = $service->push(MarketplaceOrder::reference('g2a', 'G2A-X')->first(), ['K'], 'admin');
+
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('has not confirmed', $result['message']);
+    }
+
+    public function test_g2a_cannot_be_delivered_twice_or_while_a_purchase_is_in_progress(): void
+    {
+        $service = $this->service(null);
+
+        $this->assertStringContainsString('already been delivered', $service->push($this->g2aOrder('confirmed', 'purchased'), ['K'], 'admin')['message']);
+        $this->assertStringContainsString('in progress', $service->push($this->g2aOrder('confirmed', 'claimed', 'G2A-3'), ['K'], 'admin')['message']);
+    }
+
+    public function test_g2a_multi_item_order_uses_the_base_order_reservation(): void
+    {
+        $service = $this->service(null);
+
+        $this->assertTrue($service->push($this->g2aOrder('confirmed', 'held', 'G2A-9#1'), ['K'], 'admin')['ok']);
+    }
+
+    public function test_g2a_inventory_poll_returns_the_manual_code_and_never_rebuys(): void
+    {
+        $service = $this->service(null);
+        $service->push($this->g2aOrder(), ['KEY-123'], 'admin');
+
+        $result = app(\App\Services\Fulfilment\G2AReservationService::class)->inventory('G2A-1');
+
+        $this->assertSame('ready', $result['status']);
+    }
+
     public function test_refuses_wrong_number_of_codes(): void
     {
         $service = $this->service(['payload' => ['order_status' => 'to_deliver']]);

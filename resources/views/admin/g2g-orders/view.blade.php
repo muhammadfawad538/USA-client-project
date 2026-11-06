@@ -344,8 +344,13 @@
                     <div class="lt-card-body">
                         <p style="font-size:0.85rem; color:#475569;">
                             If automatic fulfilment failed, buy the item yourself from the supplier below, paste the code here
-                            and push it to G2G. G2G is asked for the order's live status first; if it was cancelled or timed
-                            out, nothing is sent.
+                            and push it.
+                            @if ($manual['marketplace'] === 'G2A')
+                                G2A collects keys from us itself, so the code is saved against this order and G2A receives it the
+                                next time it checks. Nothing is saved if G2A released the order or its reservation expired.
+                            @else
+                                G2G is asked for the order's live status first; if it was cancelled or timed out, nothing is sent.
+                            @endif
                         </p>
 
                         <div class="row g-3 mb-3">
@@ -420,7 +425,7 @@
     pushBtn.addEventListener('click', function () {
         const codes = document.getElementById('manual-codes').value;
         if (!codes.trim()) { show('Enter the code first.', false); return; }
-        if (!confirm('Send this code to G2G now? This delivers the order and cannot be undone.')) return;
+        if (!confirm('Send this code to {{ $manual['marketplace'] }} now? This delivers the order and cannot be undone.')) return;
 
         pushBtn.disabled = true;
         post("{{ route('admin.g2g.orders.manual.push', $order->id) }}", {codes: codes})

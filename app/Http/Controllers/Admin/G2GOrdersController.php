@@ -317,10 +317,11 @@ class G2GOrdersController extends Controller
         // Shows which product and supplier this order was meant to be bought from,
         // so the operator knows where to buy the code by hand.
         $manual = null;
-        if ($order->marketplace === MarketplaceOrder::MARKETPLACE_G2G
+        $isG2A  = $order->marketplace === MarketplaceOrder::MARKETPLACE_G2A;
+        if (in_array($order->marketplace, [MarketplaceOrder::MARKETPLACE_G2G, MarketplaceOrder::MARKETPLACE_G2A], true)
             && $order->fulfillment_status !== 'purchased'
             && $order->g2g_delivery_status !== 'submitted') {
-            $product = $this->resolveOrderMapping($order)?->product;
+            $product = $this->resolveOrderProduct($order);
             $offer   = $product?->bestOffer();
 
             $manual = [
@@ -328,7 +329,9 @@ class G2GOrdersController extends Controller
                 'supplier'      => $offer?->supplier_key,
                 'supplier_sku'  => $offer?->supplier_sku,
                 'cost'          => $offer ? number_format((float) $offer->cost_price, 2).' '.strtoupper((string) $offer->currency) : null,
-                'has_delivery_id' => ! empty($order->g2g_delivery_id),
+                // G2A pulls keys from us and has no delivery id to wait for.
+                'has_delivery_id' => $isG2A || ! empty($order->g2g_delivery_id),
+                'marketplace'     => $isG2A ? 'G2A' : 'G2G',
             ];
         }
 

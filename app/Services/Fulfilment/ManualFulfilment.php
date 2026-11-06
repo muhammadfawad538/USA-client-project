@@ -53,8 +53,12 @@ class ManualFulfilment
      */
     public function check(MarketplaceOrder $order): array
     {
+        if ($order->marketplace === MarketplaceOrder::MARKETPLACE_G2A) {
+            return $this->checkG2A($order);
+        }
+
         if ($order->marketplace !== MarketplaceOrder::MARKETPLACE_G2G) {
-            return $this->locked('Manual delivery is only available for G2G orders at the moment.');
+            return $this->locked('Manual delivery is only available for G2G and G2A orders at the moment.');
         }
 
         if ($order->fulfillment_status === 'purchased' || $order->g2g_delivery_status === 'submitted') {
@@ -114,6 +118,10 @@ class ManualFulfilment
 
         if (! $gate['ok']) {
             return ['ok' => false, 'message' => $gate['reason']];
+        }
+
+        if ($order->marketplace === MarketplaceOrder::MARKETPLACE_G2A) {
+            return $this->pushG2A($order, $codes, $by, $expected);
         }
 
         // Atomic, so a double click cannot send the codes twice.
@@ -189,6 +197,105 @@ class ManualFulfilment
         }
 
         return ['ok' => true, 'message' => 'Delivered. The code was sent to G2G and the order is marked delivered.'];
+    }
+
+    /**
+     * G2A is pull-based: G2A asks us for an order's keys (GET /order/{id}/inventory)
+     * and we never send anything to it. So there is no live G2A status to re-check;
+     * the equivalent lock is our own record of G2A's reservation for the order.
+     */
+    private function checkG2A(MarketplaceOrder $order): array
+    {
+        if ($order->fulfillment_status === 'purchased') {
+            return $this->locked('Cannot fulfill: this order has already been delivered.');
+        }
+
+        if ($order->fulfillment_status === 'claimed') {
+            return $this->locked('Cannot fulfill: a purchase for this order is already in progress.');
+        }
+
+        // Multi-item G2A orders are stored one row per item as "<g2a id>#<index>".
+        $g2aOrderId  = preg_replace('/#\d+$/', '', (string) $order->order_id);
+        $reservation = \App\Models\G2AReservation::where('g2a_order_id', $g2aOrderId)->first();
+
+        if ($reservation === null) {
+            return $this->locked('Cannot fulfill: G2A has not confirmed this order, so there is nothing to deliver.');
+        }
+
+        return match ($reservation->status) {
+            \App\Models\G2AReservation::STATUS_RELEASED => $this->locked('Cannot fulfill: G2A released this order.', 'released'),
+            \App\Models\G2AReservation::STATUS_EXPIRED  => $this->locked('Cannot fulfill: the G2A reservation for this order expired.', 'expired'),
+            \App\Models\G2AReservation::STATUS_CONFIRMED => ['ok' => true, 'reason' => null, 'live_status' => 'confirmed'],
+            default => $this->locked('Cannot fulfill: G2A has not confirmed this order yet.', (string) $reservation->status),
+        };
+    }
+
+    /**
+     * Save the operator's codes against the order and mark it purchased, so G2A's
+     * next inventory poll returns them.
+     *
+     * The order is claimed first. inventory() re-buys held orders from the supplier
+     * on every poll, so without the claim a poll arriving in between could buy the
+     * item a second time.
+     */
+    private function pushG2A(MarketplaceOrder $order, array $codes, string $by, int $expected): array
+    {
+        $before = ['status' => $order->fulfillment_status, 'claimed' => $order->fulfillment_claimed_at];
+
+        $claimed = MarketplaceOrder::reference($order->marketplace, $order->order_id)
+            ->where(fn ($q) => $q->whereNull('fulfillment_status')->orWhereIn('fulfillment_status', ['held', 'unknown']))
+            ->update(['fulfillment_status' => 'claimed', 'fulfillment_claimed_at' => now()]);
+
+        if ($claimed === 0) {
+            return ['ok' => false, 'message' => 'Cannot fulfill: a purchase for this order is already in progress.'];
+        }
+
+        $items = array_map(fn (string $c) => DeliveredItem::fromSupplier($c), $codes);
+
+        try {
+            $this->deliveries->record(
+                marketplace: $order->marketplace,
+                orderReference: $order->order_id,
+                items: $items,
+                supplierKey: 'manual',
+                supplierReference: 'manual:'.$by,
+                productId: null,
+            );
+
+            $stored = \App\Models\OrderDelivery::where('marketplace', $order->marketplace)
+                ->where('order_reference', $order->order_id)->count();
+
+            if ($stored !== $expected) {
+                throw new \RuntimeException("Stored {$stored} code(s) but the order needs {$expected}.");
+            }
+        } catch (Throwable $e) {
+            MarketplaceOrder::reference($order->marketplace, $order->order_id)->update([
+                'fulfillment_status'     => $before['status'],
+                'fulfillment_claimed_at' => $before['claimed'],
+            ]);
+
+            Log::error('[MANUAL FULFILMENT] G2A codes could not be saved.', ['order_id' => $order->order_id, 'error' => $e->getMessage()]);
+
+            return ['ok' => false, 'message' => 'The code could not be saved: '.$e->getMessage().' Nothing was changed.'];
+        }
+
+        MarketplaceOrder::reference($order->marketplace, $order->order_id)->update([
+            'fulfillment_status'    => 'purchased',
+            'fulfillment_supplier'  => 'manual',
+            'fulfillment_reference' => 'manual:'.$by,
+            'fulfillment_error'     => null,
+            'fulfillment_hold_code' => null,
+            'fulfillment_held_at'   => null,
+            'delivered_qty'         => $expected,
+        ]);
+
+        Log::info('[MANUAL FULFILMENT] G2A codes saved by hand.', [
+            'order_id' => $order->order_id,
+            'by'       => $by,
+            'items'    => array_map(fn (DeliveredItem $i) => $i->masked(), $items),
+        ]);
+
+        return ['ok' => true, 'message' => 'Saved. G2A will receive the code the next time it checks this order.'];
     }
 
     /** @return array{ok: bool, reason: string, live_status: ?string} */
