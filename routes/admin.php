@@ -262,6 +262,10 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
                 // where a person decides whether money actually moved.
                 Route::post('{id}/retry', 'retry')->name('g2g.orders.retry');
                 Route::post('{id}/reconcile', 'reconcile')->name('g2g.orders.reconcile');
+
+                // Delivering a held order with a code bought by hand.
+                Route::post('{id}/manual/check', 'manualCheck')->name('g2g.orders.manual.check');
+                Route::post('{id}/manual/push', 'manualPush')->name('g2g.orders.manual.push');
             });
         });
 
