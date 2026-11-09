@@ -95,4 +95,65 @@ class OrderPageSummaryTest extends TestCase
 
         $this->openOrder($order)->assertOk()->assertSee('We could not process this message: boom happened');
     }
+
+    // ------------------------------------------------------------ the money table
+
+    /** A held order whose mapping lists a cost in EUR, sold in the given currency. */
+    private function mappedOrder(string $saleCurrency): MarketplaceOrder
+    {
+        $product = \App\Models\Product::create(['slug' => 'amazon-10', 'name' => 'Amazon 10']);
+
+        \Illuminate\Support\Facades\DB::table('g2g_product_mappings')->insert([
+            'product_id' => $product->id, 'g2g_product_id' => 'P-1', 'g2g_offer_id' => 'O-1',
+            'supplier_cost' => 10.00, 'markup_percentage_stored' => '19', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        MarketplaceOrder::create([
+            'marketplace' => 'g2g', 'order_id' => 'ORD-S1', 'order_status' => 'to_deliver', 'purchased_qty' => 1,
+            'product_id' => 'P-1', 'offer_id' => 'O-1', 'unit_price' => 17.69, 'amount' => 17.69, 'currency' => $saleCurrency,
+        ]);
+
+        return MarketplaceOrder::reference('g2g', 'ORD-S1')->first();
+    }
+
+    public function test_the_ledger_converts_the_cost_into_the_sale_currency(): void
+    {
+        config(['services.pricing.retail_currency' => 'EUR']);
+
+        $this->mock(\App\Services\CurrencyConverter::class, function ($m) {
+            $m->shouldReceive('knows')->andReturn(true);
+            $m->shouldReceive('toUsd')->andReturn(11.0);
+            $m->shouldReceive('fromUsd')->andReturn(8.6);
+        });
+
+        $this->openOrder($this->mappedOrder('GBP'))
+            ->assertOk()
+            ->assertSee('10.00 EUR')
+            ->assertSee('8.60 GBP')            // the cost, in the currency the order was sold in
+            ->assertSee('+9.09 GBP');          // 17.69 - 8.60
+    }
+
+    public function test_the_ledger_does_not_invent_a_loss_when_there_is_no_exchange_rate(): void
+    {
+        config(['services.pricing.retail_currency' => 'EUR']);
+
+        $this->mock(\App\Services\CurrencyConverter::class, fn ($m) => $m->shouldReceive('knows')->andReturn(false));
+
+        $this->openOrder($this->mappedOrder('GBP'))
+            ->assertOk()
+            ->assertSee('Cannot be worked out: the cost is in EUR and the sale in GBP, and there is no exchange rate.')
+            ->assertDontSee('-11.06')
+            ->assertDontSee('Profit Retention Efficiency');
+    }
+
+    public function test_the_ledger_needs_no_conversion_when_the_currencies_match(): void
+    {
+        config(['services.pricing.retail_currency' => 'EUR']);
+
+        $this->openOrder($this->mappedOrder('EUR'))
+            ->assertOk()
+            ->assertSee('10.00 EUR')
+            ->assertSee('+7.69 EUR')
+            ->assertSee('Profit Retention Efficiency');
+    }
 }
