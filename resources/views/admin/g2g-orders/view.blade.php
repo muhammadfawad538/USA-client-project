@@ -24,13 +24,31 @@
         $purchasedQty = (int) ($order->purchased_qty ?? 1);
         $totalSupplierCost = $supplierCostUnit * $purchasedQty;
 
+        $costFromMapping = $supplierCostUnit > 0;
+
         if ($supplierCostUnit == 0.0 && $markupPercent != '0' && $markupPercent != 'Custom') {
             $supplierCostUnit = (float) $order->unit_price / (1 + (float) $markupPercent / 100);
             $totalSupplierCost = $supplierCostUnit * $purchasedQty;
         }
 
-        $netProfit = (float) $order->amount - $totalSupplierCost - (float) ($order->commission_fee ?? 0);
-        $profitMarginRate = $order->amount > 0 ? ($netProfit / $order->amount) * 100 : 0;
+        // The mapping's cost is in our pricing currency, but the sale (amount, fee) is in
+        // the buyer's currency. Subtracting one from the other as if they matched is how
+        // an order showed a cost of 28.75 against a 17.69 GBP sale and a loss that did not
+        // exist. Convert when a rate is known; otherwise say the two cannot be compared.
+        $costCurrency = strtoupper((string) config('services.pricing.retail_currency', 'EUR'));
+        $saleCurrency = strtoupper((string) ($order->currency ?? ''));
+        $costInSaleCurrency = $totalSupplierCost;
+        $ledgerComparable = true;
+
+        if ($costFromMapping && $saleCurrency !== '' && $saleCurrency !== $costCurrency) {
+            $converted = app(\App\Services\Fulfilment\PurchasePreflight::class)->convert($totalSupplierCost, $costCurrency, $saleCurrency);
+            $converted === null ? $ledgerComparable = false : $costInSaleCurrency = $converted;
+        }
+
+        $netProfit = $ledgerComparable
+            ? (float) $order->amount - $costInSaleCurrency - (float) ($order->commission_fee ?? 0)
+            : null;
+        $profitMarginRate = ($netProfit !== null && $order->amount > 0) ? ($netProfit / $order->amount) * 100 : 0;
     @endphp
 
     <div class="ledger-terminal mt-4">
@@ -267,22 +285,38 @@
                     </div>
                     <div class="lt-card-body">
                         <div class="lt-ledger-row">
-                            <span class="lt-ledger-lbl">Inbound Supplier Cost</span>
-                            <span class="lt-ledger-val">{{ number_format($totalSupplierCost, 2) }}</span>
+                            <span class="lt-ledger-lbl">Inbound Supplier Cost
+                                @if ($costFromMapping && $saleCurrency !== '' && $saleCurrency !== $costCurrency)
+                                    <em>(listed in {{ $costCurrency }})</em>
+                                @endif
+                            </span>
+                            <span class="lt-ledger-val">
+                                {{ number_format($totalSupplierCost, 2) }} {{ $costFromMapping ? $costCurrency : $saleCurrency }}
+                                @if ($ledgerComparable && $costInSaleCurrency !== $totalSupplierCost)
+                                    <small class="text-muted d-block">&asymp; {{ number_format($costInSaleCurrency, 2) }} {{ $saleCurrency }}</small>
+                                @endif
+                            </span>
                         </div>
                         <div class="lt-ledger-row">
                             <span class="lt-ledger-lbl">G2G Gateway Fee
                                 <em>({{ $order->commission_fee_rate ?? 0 }}%)</em></span>
                             <span
-                                class="lt-ledger-val text-rose">&minus;{{ number_format($order->commission_fee ?? 0, 2) }}</span>
+                                class="lt-ledger-val text-rose">&minus;{{ number_format($order->commission_fee ?? 0, 2) }} {{ $saleCurrency }}</span>
                         </div>
                         <div class="lt-ledger-row lt-ledger-total">
                             <span class="lt-ledger-lbl">Net Operating Yield</span>
-                            <span class="lt-ledger-val {{ $netProfit >= 0 ? 'text-emerald' : 'text-rose' }}">
-                                {{ $netProfit >= 0 ? '+' : '' }}{{ number_format($netProfit, 2) }}
-                            </span>
+                            @if ($netProfit === null)
+                                <span class="lt-ledger-val text-muted" style="font-size:0.8rem;">
+                                    Cannot be worked out: the cost is in {{ $costCurrency }} and the sale in {{ $saleCurrency }}, and there is no exchange rate.
+                                </span>
+                            @else
+                                <span class="lt-ledger-val {{ $netProfit >= 0 ? 'text-emerald' : 'text-rose' }}">
+                                    {{ $netProfit >= 0 ? '+' : '' }}{{ number_format($netProfit, 2) }} {{ $saleCurrency }}
+                                </span>
+                            @endif
                         </div>
 
+                        @if ($netProfit !== null)
                         <div class="lt-retention mt-3">
                             <div class="d-flex justify-content-between align-items-center mb-2">
                                 <span class="lt-retention-lbl">Profit Retention Efficiency</span>
@@ -295,6 +329,7 @@
                                     style="width: {{ max(0, min(100, abs($profitMarginRate))) }}%;"></div>
                             </div>
                         </div>
+                        @endif
                     </div>
                 </div>
 
