@@ -313,10 +313,37 @@ class G2GWebhookController extends Controller
      * into a sync log entry, the same shape processSupplierOrder() already uses for
      * the purchase step.
      */
+    /**
+     * Where G2G puts the delivery id.
+     *
+     * Live order.api_delivery messages carry no top-level delivery_id; per G2G's docs
+     * it is inside delivery_summary. Reading only the top level meant no order ever
+     * had a delivery id, so no code could be sent to G2G. A top-level value is still
+     * accepted, and delivery_summary may be an object or a list.
+     */
+    private function extractDeliveryId(array $orderData): ?string
+    {
+        if (isset($orderData['delivery_id']) && is_scalar($orderData['delivery_id']) && trim((string) $orderData['delivery_id']) !== '') {
+            return trim((string) $orderData['delivery_id']);
+        }
+
+        $found = null;
+
+        if (is_array($orderData['delivery_summary'] ?? null)) {
+            array_walk_recursive($orderData['delivery_summary'], function ($value, $key) use (&$found) {
+                if ($found === null && $key === 'delivery_id' && is_scalar($value) && trim((string) $value) !== '') {
+                    $found = trim((string) $value);
+                }
+            });
+        }
+
+        return $found;
+    }
+
     protected function processApiDelivery(array $orderData, $startTime): void
     {
         $orderId = $orderData['order_id'] ?? null;
-        $deliveryId = $orderData['delivery_id'] ?? null;
+        $deliveryId = $this->extractDeliveryId($orderData);
 
         if (empty($orderId)) {
             Log::warning('[STEP 5b] order.api_delivery webhook carried no order_id.');

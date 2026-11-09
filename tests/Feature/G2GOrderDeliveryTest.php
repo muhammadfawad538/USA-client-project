@@ -150,6 +150,41 @@ class G2GOrderDeliveryTest extends TestCase
         $this->assertNull($order->g2g_delivery_error);
     }
 
+    /**
+     * Live order.api_delivery messages have no top-level delivery_id; it sits inside
+     * delivery_summary. Reading only the top level meant no order ever had one.
+     */
+    public function test_delivery_id_is_read_from_a_delivery_summary_object(): void
+    {
+        $this->assertDeliveredUsingSummary(['delivery_id' => self::DELIVERY_ID, 'delivery_mode' => 'api']);
+    }
+
+    public function test_delivery_id_is_read_from_a_delivery_summary_list(): void
+    {
+        $this->assertDeliveredUsingSummary([['delivery_id' => self::DELIVERY_ID]]);
+    }
+
+    private function assertDeliveredUsingSummary(array $summary): void
+    {
+        $this->purchasedOrder();
+
+        $this->mock(G2GService::class, function (MockInterface $mock) {
+            $mock->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->withArgs(fn (string $orderId, string $deliveryId) => $deliveryId === self::DELIVERY_ID)
+                ->andReturn(['status' => 'ok']);
+        });
+
+        $this->sendWebhook(['event_type' => 'order.api_delivery', 'payload' => [
+            'order_id' => self::ORDER_ID, 'seller_id' => self::SELLER,
+            'purchased_qty' => 1, 'delivery_summary' => $summary,
+        ]], '1700000000')->assertOk();
+
+        $order = MarketplaceOrder::reference(MarketplaceOrder::MARKETPLACE_G2G, self::ORDER_ID)->first();
+        $this->assertSame(self::DELIVERY_ID, $order->g2g_delivery_id);
+        $this->assertSame('submitted', $order->g2g_delivery_status);
+    }
+
     /** B. duplicate webhook/request does not send twice. */
     public function test_duplicate_api_delivery_webhook_does_not_submit_twice(): void
     {
