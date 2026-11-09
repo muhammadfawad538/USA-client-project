@@ -101,6 +101,160 @@
             </div>
         </div>
 
+        {{-- WHAT TO DO: the answer first, the detail below --}}
+        @php
+            $summaryTone = match ($labelInfo['type'] ?? '') {
+                'purchased', 'imported' => '#16a34a',
+                'cancelled' => '#94a3b8',
+                'held', 'reconciling', 'inconsistent' => '#dc2626',
+                default => '#d97706',
+            };
+        @endphp
+        <div class="row g-4 mt-1">
+            <div class="col-12">
+                <div class="lt-card" style="border-left: 4px solid {{ $summaryTone }};">
+                    <div class="lt-card-body">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
+                            <div>
+                                <span class="lt-eyebrow">What to do</span>
+                                <div style="font-size:1.05rem; font-weight:700; color:#0f172a;">
+                                    {{ $labelInfo['label'] ?? 'Nothing to do' }}
+                                </div>
+                                @if ($holdConfig)
+                                    <div class="text-muted" style="font-size:0.85rem;">{{ $holdConfig['next_step'] }}</div>
+                                @endif
+                                @if ($manual)
+                                    <div class="mt-2" style="font-size:0.85rem; color:#475569;">
+                                        Product: <b>{{ $manual['product_name'] ?? 'not matched - check the order on '.$manual['marketplace'] }}</b>
+                                        &middot; Supplier: <b>{{ $manual['supplier'] ? ucfirst($manual['supplier']) : 'none in stock' }}</b>
+                                        &middot; Expected cost: <b>{{ $manual['cost'] ?? '-' }}</b>
+                                    </div>
+                                @endif
+                            </div>
+                            @if ($manual)
+                                <a href="#manual-delivery" class="btn btn-primary">Push a code to {{ $manual['marketplace'] }} &darr;</a>
+                            @endif
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            {{-- FULFILLMENT DETAILS --}}
+            @if ($holdConfig || $labelInfo)
+            <div class="col-12">
+                <div class="lt-card mb-4">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-shield-exclamation"></i>Fulfillment Details</span>
+                    </div>
+                    <div class="lt-card-body">
+                        @if ($labelInfo)
+                        <div class="mb-3">
+                            <span class="lt-eyebrow">Fulfillment Status</span>
+                            <span class="badge ms-2"
+                                style="font-size: 0.7rem; font-weight: 600;
+                                    background-color: {{ $labelInfo['type'] === 'warning' ? '#fef3c7' : ($labelInfo['type'] === 'cancelled' ? '#fecaca' : ($labelInfo['type'] === 'awaiting_payment' ? '#dbeafe' : '#f1f5f9')) }};
+                                    color: {{ $labelInfo['type'] === 'warning' ? '#b45309' : ($labelInfo['type'] === 'cancelled' ? '#991b1b' : ($labelInfo['type'] === 'awaiting_payment' ? '#1e40af' : '#64748b')) }};
+                                    border: 1px solid {{ $labelInfo['type'] === 'warning' ? '#fde68a' : ($labelInfo['type'] === 'cancelled' ? '#fca5a5' : ($labelInfo['type'] === 'awaiting_payment' ? '#bfdbfe' : '#cbd5e1')) }};">
+                                {{ $labelInfo['label'] }}
+                            </span>
+                        </div>
+                        @endif
+                        @if ($holdConfig)
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <div class="lt-mini-field">
+                                    <span class="lt-eyebrow">Hold Reason</span>
+                                    <span class="lt-mini-val">
+                                        <span class="badge" style="background-color: {{ $holdConfig['color'] === 'red' ? '#fef2f2' : ($holdConfig['color'] === 'amber' ? '#fffbeb' : '#f1f5f9') }}; color: {{ $holdConfig['color'] === 'red' ? '#dc2626' : ($holdConfig['color'] === 'amber' ? '#d97706' : '#64748b') }}; border: 1px solid {{ $holdConfig['color'] === 'red' ? '#fecaca' : ($holdConfig['color'] === 'amber' ? '#fde68a' : '#cbd5e1') }}; font-weight:600;">
+                                            {{ $holdConfig['label'] }}
+                                        </span>
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                @if ($order->fulfillment_held_at)
+                                <div class="lt-mini-field">
+                                    <span class="lt-eyebrow">Held Since</span>
+                                    <span class="lt-mini-val">{{ \App\Helpers\DataTableHelper::formatDateTime($order->fulfillment_held_at) }}</span>
+                                </div>
+                                @endif
+                            </div>
+                        </div>
+                        <div class="mt-3">
+                            <span class="lt-eyebrow">Next Step</span>
+                            <div class="lt-mini-val" style="color:#475569; font-size:0.85rem;">{{ $holdConfig['next_step'] }}</div>
+                        </div>
+                        @if (!empty($order->fulfillment_error))
+                        <div class="mt-3">
+                            <span class="lt-eyebrow">Full Error</span>
+                            <pre class="lt-mini-val" style="white-space: pre-wrap; word-break: break-word; background:#f8fafc; padding:0.75rem; border-radius:4px; font-size:0.75rem; line-height:1.5; margin:0;">{{ $order->fulfillment_error }}</pre>
+                        </div>
+                        @endif
+                        @endif
+                    </div>
+                </div>
+            </div>
+            @endif
+
+            {{-- MANUAL DELIVERY --}}
+            @if ($manual)
+            <div class="col-12" id="manual-delivery">
+                <div class="lt-card mb-4">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-key"></i>Manual Delivery</span>
+                    </div>
+                    <div class="lt-card-body">
+                        <p style="font-size:0.85rem; color:#475569;">
+                            <b>Push a code:</b> use this when you have the code (for example you bought it yourself from the
+                            supplier below). Paste it here and push it to {{ $manual['marketplace'] }}.
+                            @if ($manual['marketplace'] === 'G2A')
+                                G2A collects keys from us itself, so the code is saved against this order and G2A receives it the
+                                next time it checks. Nothing is saved if G2A released the order or its reservation expired.
+                            @else
+                                G2G is asked for the order's live status first; if it was cancelled or timed out, nothing is sent.
+                            @endif
+                        </p>
+                        <p style="font-size:0.8rem; color:#64748b;">
+                            <b>Supplier charged you but there is no code?</b> That is a different case: use the Reconcile button
+                            (warning triangle) on the Orders list. It records what the supplier charged and, for G2G, sends the code.
+                        </p>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-md-4">
+                                <span class="lt-eyebrow">Product</span>
+                                <div class="lt-mini-val">{{ $manual['product_name'] ?? 'Not matched - check the order on G2G' }}</div>
+                            </div>
+                            <div class="col-md-4">
+                                <span class="lt-eyebrow">Intended Supplier</span>
+                                <div class="lt-mini-val">{{ $manual['supplier'] ? ucfirst($manual['supplier']) : 'None in stock' }}
+                                    @if ($manual['supplier_sku'])<small class="text-muted d-block">SKU: {{ $manual['supplier_sku'] }}</small>@endif
+                                </div>
+                            </div>
+                            <div class="col-md-4">
+                                <span class="lt-eyebrow">Expected Cost</span>
+                                <div class="lt-mini-val">{{ $manual['cost'] ?? '-' }}</div>
+                            </div>
+                        </div>
+
+                        @unless ($manual['has_delivery_id'])
+                            <div class="alert alert-warning py-2" style="font-size:0.82rem;">
+                                G2G has not asked for delivery of this order yet, so a code cannot be pushed. Try again once the order shows "To Deliver".
+                            </div>
+                        @endunless
+
+                        <label class="lt-eyebrow" for="manual-codes">Code(s) - one per line, {{ max(1, (int) $order->purchased_qty) }} needed</label>
+                        <textarea id="manual-codes" class="form-control font-monospace mb-2" rows="{{ min(6, max(2, (int) $order->purchased_qty)) }}" autocomplete="off"></textarea>
+
+                        <div id="manual-msg" class="mb-2" style="font-size:0.85rem;"></div>
+
+                        <button type="button" id="manual-check-btn" class="btn btn-outline-secondary btn-sm">Check if {{ $manual['marketplace'] }} still wants it</button>
+                        <button type="button" id="manual-push-btn" class="btn btn-primary btn-sm">Push code to {{ $manual['marketplace'] }}</button>
+                    </div>
+                </div>
+            </div>
+            @endif
+        </div>
+
         <div class="row g-4 mt-1">
             {{-- MAIN STACK (LEFT) --}}
             <div class="col-lg-8">
@@ -245,6 +399,27 @@
                     </div>
                 </div>
 
+                {{-- WHAT HAPPENED TO THIS ORDER --}}
+                <div class="lt-card mb-4">
+                    <div class="lt-card-head">
+                        <span class="lt-card-title"><i class="bi bi-list-check"></i>What happened to this order</span>
+                    </div>
+                    <div class="lt-card-body">
+                        @forelse ($timeline as $step)
+                            <div class="lt-timeline-item">
+                                <span class="lt-timeline-dot {{ $step['tone'] === 'ok' ? 'lt-timeline-dot--active' : '' }}"></span>
+                                <div class="lt-timeline-title {{ $step['tone'] === 'bad' ? 'text-rose' : ($step['tone'] === 'ok' ? 'text-emerald' : '') }}">{{ $step['title'] }}</div>
+                                @if ($step['detail'])
+                                    <div class="text-muted" style="font-size:0.75rem; word-break: break-word;">{{ $step['detail'] }}</div>
+                                @endif
+                                <div class="lt-timeline-time">{{ $step['at']->format('d M Y, h:i A') }}</div>
+                            </div>
+                        @empty
+                            <div class="text-muted" style="font-size:0.85rem;">Nothing has been recorded for this order yet.</div>
+                        @endforelse
+                    </div>
+                </div>
+
                 {{-- INGESTION CHRONOLOGY LOG --}}
                 <div class="lt-card">
                     <div class="lt-card-head">
@@ -279,116 +454,6 @@
 
             </div>
 
-            {{-- FULFILLMENT DETAILS --}}
-            @if ($holdConfig || $labelInfo)
-            <div class="col-lg-8">
-                <div class="lt-card mb-4">
-                    <div class="lt-card-head">
-                        <span class="lt-card-title"><i class="bi bi-shield-exclamation"></i>Fulfillment Details</span>
-                    </div>
-                    <div class="lt-card-body">
-                        @if ($labelInfo)
-                        <div class="mb-3">
-                            <span class="lt-eyebrow">Fulfillment Status</span>
-                            <span class="badge ms-2"
-                                style="font-size: 0.7rem; font-weight: 600;
-                                    background-color: {{ $labelInfo['type'] === 'warning' ? '#fef3c7' : ($labelInfo['type'] === 'cancelled' ? '#fecaca' : ($labelInfo['type'] === 'awaiting_payment' ? '#dbeafe' : '#f1f5f9')) }};
-                                    color: {{ $labelInfo['type'] === 'warning' ? '#b45309' : ($labelInfo['type'] === 'cancelled' ? '#991b1b' : ($labelInfo['type'] === 'awaiting_payment' ? '#1e40af' : '#64748b')) }};
-                                    border: 1px solid {{ $labelInfo['type'] === 'warning' ? '#fde68a' : ($labelInfo['type'] === 'cancelled' ? '#fca5a5' : ($labelInfo['type'] === 'awaiting_payment' ? '#bfdbfe' : '#cbd5e1')) }};">
-                                {{ $labelInfo['label'] }}
-                            </span>
-                        </div>
-                        @endif
-                        @if ($holdConfig)
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <div class="lt-mini-field">
-                                    <span class="lt-eyebrow">Hold Reason</span>
-                                    <span class="lt-mini-val">
-                                        <span class="badge" style="background-color: {{ $holdConfig['color'] === 'red' ? '#fef2f2' : ($holdConfig['color'] === 'amber' ? '#fffbeb' : '#f1f5f9') }}; color: {{ $holdConfig['color'] === 'red' ? '#dc2626' : ($holdConfig['color'] === 'amber' ? '#d97706' : '#64748b') }}; border: 1px solid {{ $holdConfig['color'] === 'red' ? '#fecaca' : ($holdConfig['color'] === 'amber' ? '#fde68a' : '#cbd5e1') }}; font-weight:600;">
-                                            {{ $holdConfig['label'] }}
-                                        </span>
-                                    </span>
-                                </div>
-                            </div>
-                            <div class="col-md-6">
-                                @if ($order->fulfillment_held_at)
-                                <div class="lt-mini-field">
-                                    <span class="lt-eyebrow">Held Since</span>
-                                    <span class="lt-mini-val">{{ \App\Helpers\DataTableHelper::formatDateTime($order->fulfillment_held_at) }}</span>
-                                </div>
-                                @endif
-                            </div>
-                        </div>
-                        <div class="mt-3">
-                            <span class="lt-eyebrow">Next Step</span>
-                            <div class="lt-mini-val" style="color:#475569; font-size:0.85rem;">{{ $holdConfig['next_step'] }}</div>
-                        </div>
-                        @if (!empty($order->fulfillment_error))
-                        <div class="mt-3">
-                            <span class="lt-eyebrow">Full Error</span>
-                            <pre class="lt-mini-val" style="white-space: pre-wrap; word-break: break-word; background:#f8fafc; padding:0.75rem; border-radius:4px; font-size:0.75rem; line-height:1.5; margin:0;">{{ $order->fulfillment_error }}</pre>
-                        </div>
-                        @endif
-                        @endif
-                    </div>
-                </div>
-            </div>
-            @endif
-
-            {{-- MANUAL DELIVERY --}}
-            @if ($manual)
-            <div class="col-lg-8">
-                <div class="lt-card mb-4">
-                    <div class="lt-card-head">
-                        <span class="lt-card-title"><i class="bi bi-key"></i>Manual Delivery</span>
-                    </div>
-                    <div class="lt-card-body">
-                        <p style="font-size:0.85rem; color:#475569;">
-                            If automatic fulfilment failed, buy the item yourself from the supplier below, paste the code here
-                            and push it.
-                            @if ($manual['marketplace'] === 'G2A')
-                                G2A collects keys from us itself, so the code is saved against this order and G2A receives it the
-                                next time it checks. Nothing is saved if G2A released the order or its reservation expired.
-                            @else
-                                G2G is asked for the order's live status first; if it was cancelled or timed out, nothing is sent.
-                            @endif
-                        </p>
-
-                        <div class="row g-3 mb-3">
-                            <div class="col-md-4">
-                                <span class="lt-eyebrow">Product</span>
-                                <div class="lt-mini-val">{{ $manual['product_name'] ?? 'Not matched - check the order on G2G' }}</div>
-                            </div>
-                            <div class="col-md-4">
-                                <span class="lt-eyebrow">Intended Supplier</span>
-                                <div class="lt-mini-val">{{ $manual['supplier'] ? ucfirst($manual['supplier']) : 'None in stock' }}
-                                    @if ($manual['supplier_sku'])<small class="text-muted d-block">SKU: {{ $manual['supplier_sku'] }}</small>@endif
-                                </div>
-                            </div>
-                            <div class="col-md-4">
-                                <span class="lt-eyebrow">Expected Cost</span>
-                                <div class="lt-mini-val">{{ $manual['cost'] ?? '-' }}</div>
-                            </div>
-                        </div>
-
-                        @unless ($manual['has_delivery_id'])
-                            <div class="alert alert-warning py-2" style="font-size:0.82rem;">
-                                G2G has not asked for delivery of this order yet, so a code cannot be pushed. Try again once the order shows "To Deliver".
-                            </div>
-                        @endunless
-
-                        <label class="lt-eyebrow" for="manual-codes">Code(s) - one per line, {{ max(1, (int) $order->purchased_qty) }} needed</label>
-                        <textarea id="manual-codes" class="form-control font-monospace mb-2" rows="{{ min(6, max(2, (int) $order->purchased_qty)) }}" autocomplete="off"></textarea>
-
-                        <div id="manual-msg" class="mb-2" style="font-size:0.85rem;"></div>
-
-                        <button type="button" id="manual-check-btn" class="btn btn-outline-secondary btn-sm">Check order status</button>
-                        <button type="button" id="manual-push-btn" class="btn btn-primary btn-sm">Push Key</button>
-                    </div>
-                </div>
-            </div>
-            @endif
 
         </div>
     </div>
