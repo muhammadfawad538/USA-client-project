@@ -317,10 +317,11 @@ class G2GOrdersController extends Controller
         // Shows which product and supplier this order was meant to be bought from,
         // so the operator knows where to buy the code by hand.
         $manual = null;
-        if ($order->marketplace === MarketplaceOrder::MARKETPLACE_G2G
+        $isG2A  = $order->marketplace === MarketplaceOrder::MARKETPLACE_G2A;
+        if (in_array($order->marketplace, [MarketplaceOrder::MARKETPLACE_G2G, MarketplaceOrder::MARKETPLACE_G2A], true)
             && $order->fulfillment_status !== 'purchased'
             && $order->g2g_delivery_status !== 'submitted') {
-            $product = $this->resolveOrderMapping($order)?->product;
+            $product = $this->resolveOrderProduct($order);
             $offer   = $product?->bestOffer();
 
             $manual = [
@@ -328,11 +329,15 @@ class G2GOrdersController extends Controller
                 'supplier'      => $offer?->supplier_key,
                 'supplier_sku'  => $offer?->supplier_sku,
                 'cost'          => $offer ? number_format((float) $offer->cost_price, 2).' '.strtoupper((string) $offer->currency) : null,
-                'has_delivery_id' => ! empty($order->g2g_delivery_id),
+                // G2A pulls keys from us and has no delivery id to wait for.
+                'has_delivery_id' => $isG2A || ! empty($order->g2g_delivery_id),
+                'marketplace'     => $isG2A ? 'G2A' : 'G2G',
             ];
         }
 
-        return view('admin.g2g-orders.view', compact('order', 'holdConfig', 'labelInfo', 'manual'));
+        $productMapping = $isG2A ? null : $this->resolveOrderMapping($order);
+
+        return view('admin.g2g-orders.view', compact('order', 'holdConfig', 'labelInfo', 'manual', 'productMapping'));
     }
 
     /** Ask G2G whether a code can still be delivered for this order. */
@@ -414,7 +419,31 @@ class G2GOrdersController extends Controller
                 $request->user()?->email,
             );
 
-            return response()->json(['status' => 'success', 'message' => 'Recorded as purchased and closed.']);
+            // Recording the code is not delivering it. For G2G the code still has to
+            // be sent, otherwise the order sits in "Delivering" with the buyer
+            // waiting. Said plainly in the reply either way.
+            $order->refresh();
+
+            if ($order->marketplace !== MarketplaceOrder::MARKETPLACE_G2G) {
+                return response()->json(['status' => 'success', 'message' => 'Recorded as purchased and closed.']);
+            }
+
+            if (empty($order->g2g_delivery_id)) {
+                return response()->json([
+                    'status'  => 'success',
+                    'message' => 'Recorded, but NOT sent to G2G: G2G has not asked for delivery of this order '
+                        .'(no delivery id). Use Push Key on the order page once it can be delivered.',
+                ]);
+            }
+
+            $outcome = app(\App\Services\Fulfilment\G2GDeliverySubmitter::class)->submit($order, $order->g2g_delivery_id);
+
+            return response()->json([
+                'status'  => $outcome->successful() ? 'success' : 'error',
+                'message' => $outcome->successful()
+                    ? 'Recorded, and the code was sent to G2G.'
+                    : 'Recorded, but NOT sent to G2G: '.$outcome->message,
+            ], $outcome->successful() ? 200 : 422);
         }
 
         $recovery->releaseClaim($order, $validated['reason'], $request->user()?->email);

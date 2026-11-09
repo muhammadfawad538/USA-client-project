@@ -13,7 +13,7 @@ class DiagnoseOrderCommandTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_it_explains_why_a_non_eur_relograde_offer_is_not_used(): void
+    public function test_a_non_eur_relograde_offer_is_now_used_and_webhooks_are_listed(): void
     {
         $product = Product::create(['slug' => 'ml-4770', 'name' => 'Mobile Legends 4770 Diamonds']);
 
@@ -32,10 +32,18 @@ class DiagnoseOrderCommandTest extends TestCase
             'purchased_qty' => 1, 'unit_price' => 11.14, 'currency' => 'USD',
         ]);
 
+        \App\Models\WebhookEvent::create([
+            'marketplace' => 'g2g', 'event_id' => 'E1', 'event_type' => 'order.confirmed',
+            'order_id' => 'ORD-D1', 'status' => 'processed', 'payload' => [],
+        ]);
+
         $this->artisan('orders:diagnose', ['order_id' => 'ORD-D1'])
             ->expectsOutputToContain('Mobile Legends 4770 Diamonds')
-            ->expectsOutputToContain('Relograde offer not in EUR')
+            ->expectsOutputToContain('order.confirmed')
             ->assertSuccessful();
+
+        // The USD Relograde offer is routable now that every Relograde purchase is paid in EUR.
+        $this->assertCount(1, app(\App\Services\Suppliers\SupplierRoutingEngine::class)->rankedOffers($product->id));
 
         // Read-only: nothing about the order changed.
         $this->assertNull(MarketplaceOrder::reference('g2g', 'ORD-D1')->first()->fulfillment_status);

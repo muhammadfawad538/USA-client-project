@@ -173,13 +173,18 @@ class OrderFulfilment
         if ($routing->needsReconciliation()) {
             $holdCode = $this->classifyHoldReason($routing->message);
 
-            MarketplaceOrder::reference($marketplace, $orderId)->update([
+            // If the supplier already created the order before going quiet, keep its
+            // transaction id on this order so the operator can find and link it.
+            $supplierTrx = $routing->order?->raw['create_response']['trx'] ?? null;
+
+            MarketplaceOrder::reference($marketplace, $orderId)->update(array_filter([
                 'fulfillment_status'     => 'unknown',
                 'fulfillment_supplier'   => $routing->supplierKey,
+                'fulfillment_reference'  => is_string($supplierTrx) && $supplierTrx !== '' ? $supplierTrx : null,
                 'fulfillment_error'      => $routing->message,
                 'fulfillment_hold_code'  => $holdCode,
                 'fulfillment_held_at'    => now(),
-            ]);
+            ], fn ($v) => $v !== null));
 
             Log::critical('[ROUTING INDETERMINATE] '.$routing->message);
 

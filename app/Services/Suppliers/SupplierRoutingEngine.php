@@ -50,13 +50,10 @@ class SupplierRoutingEngine
     {
         $offers = SupplierProductOffer::routable()
             ->where('product_id', $productId)
-            // The client's own instruction: transferring into Relograde's EUR
-            // wallet costs zero fees, so every Relograde purchase must draw
-            // from it, whatever currency the product itself is quoted in --
-            // Relograde converts automatically on their own side. Scoped to
-            // Relograde only: Keybin already defaults to EUR on its own,
-            // Zendit and Reloadly are USD by design and are unaffected.
-            ->where(fn ($q) => $q->where('supplier_key', '!=', 'relograde')->orWhere('currency', 'EUR'))
+            // Every Relograde purchase is paid from the EUR wallet (the client's
+            // instruction), whatever currency the product is quoted in: Relograde
+            // converts on its own side. So a USD or SEK priced Relograde offer is
+            // routable -- RelogradeConnector::placeOrder always pays in EUR.
             ->orderBy('cost_price_usd')
             ->get();
 
@@ -237,6 +234,13 @@ class SupplierRoutingEngine
     {
         if ($offer->currency === null) {
             return null;   // an offer with no currency is paused long before this
+        }
+
+        // Relograde is always paid from the EUR wallet, so an offer quoted in another
+        // currency cannot be compared with that wallet without a rate. Unknown, so
+        // not a reason to skip; Relograde's own refusal is the backstop.
+        if ($supplierKey === 'relograde' && strtoupper($offer->currency) !== 'EUR') {
+            return null;
         }
 
         $balance = SupplierBalanceRecord::forSupplier($supplierKey)

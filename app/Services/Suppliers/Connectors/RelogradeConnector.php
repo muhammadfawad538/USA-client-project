@@ -289,7 +289,10 @@ class RelogradeConnector extends AbstractSupplierConnector
         $payload = [
             'items'           => [['amount' => $quantity, 'productSlug' => $supplierSku]],
             'reference'       => $idempotencyKey,
-            'paymentCurrency' => $currency,
+            // Always the EUR wallet, whatever the sale or the product is quoted in:
+            // Relograde converts on its own side (client instruction). The sale
+            // currency above is only checked to be known, not used to pay.
+            'paymentCurrency' => 'eur',
         ];
 
         try {
@@ -370,11 +373,29 @@ class RelogradeConnector extends AbstractSupplierConnector
             );
         }
 
+        $deliveries = self::extractDeliveries($resolveBody);
+
+        // The order is paid for. If Resolve's reply carried no codes (or in a shape we
+        // do not read), ask Relograde for the finished order before concluding there
+        // is nothing to deliver -- reporting a quantity mismatch for an order we paid
+        // for is exactly how a purchase ended up with no code. Read-only.
+        if ($deliveries === []) {
+            $fetched = $this->attempt(
+                'getOrder',
+                fn () => $this->readClient()->get('/order/'.$trx)->json(),
+                null
+            );
+
+            if (is_array($fetched)) {
+                $deliveries = self::extractDeliveries($fetched['data'] ?? $fetched);
+            }
+        }
+
         return SupplierOrderResult::success(
             reference: $resolveBody['trx'] ?? $trx,
-            deliveries: self::extractDeliveries($resolveBody),
+            deliveries: $deliveries,
             chargedAmount: isset($resolveBody['totalPrice']) ? (float) $resolveBody['totalPrice'] : (isset($body['totalPrice']) ? (float) $body['totalPrice'] : null),
-            chargedCurrency: strtoupper($currency),
+            chargedCurrency: 'EUR',
             raw: ['request' => $payload, 'create_response' => $body, 'resolve_response' => $resolveBody],
         );
     }
@@ -394,6 +415,30 @@ class RelogradeConnector extends AbstractSupplierConnector
         $deliveries = [];
 
         foreach ($body['items'] ?? [] as $item) {
+            // Relograde's order response lists delivered codes under orderLines
+            // (the same shape the order importers already read), as voucherCode.
+            foreach ($item['orderLines'] ?? [] as $line) {
+                if (! is_array($line)) {
+                    continue;
+                }
+
+                $value = trim((string) ($line['voucherCode'] ?? $line['token'] ?? ''));
+
+                if ($value === '') {
+                    continue;
+                }
+
+                $deliveries[] = DeliveredItem::fromSupplier(
+                    $value,
+                    null,
+                    array_filter([
+                        'serial'     => $line['voucherSerial'] ?? null,
+                        'expires_at' => $line['voucherDateExpired'] ?? null,
+                        'product_id' => $item['productId'] ?? $item['product_id'] ?? null,
+                    ], fn ($v) => $v !== null)
+                );
+            }
+
             foreach ($item['codes'] ?? [] as $code) {
                 if (! is_array($code)) {
                     $value = trim((string) $code);

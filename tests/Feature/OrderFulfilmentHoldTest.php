@@ -224,6 +224,8 @@ class OrderFulfilmentHoldTest extends TestCase
 
     public function test_below_cost_returns_below_cost_code(): void
     {
+        // The check is off by default (client decision); this tests it when enabled.
+        config(['services.fulfilment.refuse_below_cost' => true]);
         $this->listing(['slug' => 'amazon-50-eur', 'name' => 'Amazon 50 EUR', 'face_value' => 50.00, 'cost' => 62.00, 'offer_id' => 'offer-50']);
         $this->supplier();
 
