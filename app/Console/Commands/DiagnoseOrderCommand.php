@@ -61,7 +61,7 @@ class DiagnoseOrderCommand extends Command
         }
 
         // Which webhooks G2G actually sent for this order. A missing order.api_delivery
-        // is why "Push Key" has no delivery id to use.
+        // is why "Push code" has no delivery id to use.
         $this->section('WEBHOOKS RECEIVED');
         $events = WebhookEvent::where('marketplace', $marketplace)->where('order_id', $order->order_id)->orderBy('id')->get();
 

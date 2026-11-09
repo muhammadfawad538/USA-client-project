@@ -305,7 +305,7 @@ class ManualFulfilmentTest extends TestCase
             ->get(route('admin.g2g.orders.view', $order->id))
             ->assertOk()
             ->assertSee('Manual Delivery')
-            ->assertSee('Push Key');
+            ->assertSee('Push code to G2G');
     }
 
     public function test_order_page_hides_manual_delivery_card_once_delivered(): void
@@ -316,7 +316,7 @@ class ManualFulfilmentTest extends TestCase
         $this->actingAs($this->admin())->withoutVite()
             ->get(route('admin.g2g.orders.view', $order->id))
             ->assertOk()
-            ->assertDontSee('Push Key');
+            ->assertDontSee('Push code to');
     }
 
     public function test_push_route_delivers_and_returns_success(): void

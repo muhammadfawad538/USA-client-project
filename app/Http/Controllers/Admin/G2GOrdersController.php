@@ -336,8 +336,69 @@ class G2GOrdersController extends Controller
         }
 
         $productMapping = $isG2A ? null : $this->resolveOrderMapping($order);
+        $timeline       = $this->orderTimeline($order);
 
-        return view('admin.g2g-orders.view', compact('order', 'holdConfig', 'labelInfo', 'manual', 'productMapping'));
+        return view('admin.g2g-orders.view', compact('order', 'holdConfig', 'labelInfo', 'manual', 'productMapping', 'timeline'));
+    }
+
+    /**
+     * What happened to an order, in plain words, oldest first.
+     *
+     * Read-only: built from the marketplace messages and the purchase/delivery log
+     * entries that are already stored for the order. Nothing here is a new record.
+     *
+     * @return array<int, array{at: \Carbon\Carbon, title: string, detail: ?string, tone: string}>
+     */
+    private function orderTimeline(MarketplaceOrder $order): array
+    {
+        $titles = [
+            'order.created'         => 'Order placed',
+            'order.confirmed'       => 'Payment confirmed',
+            'order.api_delivery'    => 'The marketplace asked for the code',
+            'order.delivery_status' => 'Delivery status updated',
+            'order.completed'       => 'Order completed',
+            'order.case_opened'     => 'Buyer opened a case',
+            'order.cancelled'       => 'Order cancelled',
+            'order.refunded'        => 'Order refunded',
+        ];
+
+        $steps = [];
+
+        $events = \App\Models\WebhookEvent::where('marketplace', $order->marketplace)
+            ->where('order_id', $order->order_id)
+            ->orderBy('id')
+            ->get();
+
+        foreach ($events as $event) {
+            $failed = $event->status === \App\Models\WebhookEvent::STATUS_FAILED;
+
+            $steps[] = [
+                'at'     => $event->created_at,
+                'title'  => $titles[$event->event_type] ?? $event->event_type,
+                'detail' => $failed ? 'We could not process this message: '.\Illuminate\Support\Str::limit((string) $event->error, 120) : null,
+                'tone'   => $failed ? 'bad' : (in_array($event->event_type, ['order.cancelled', 'order.refunded', 'order.case_opened'], true) ? 'bad' : 'neutral'),
+            ];
+        }
+
+        $logs = SyncLog::where('entity_id', $order->order_id)
+            ->whereIn('type', ['order_purchase', 'order_delivery'])
+            ->orderBy('id')
+            ->get();
+
+        foreach ($logs as $log) {
+            $ok = $log->status === 'success';
+
+            $steps[] = [
+                'at'     => $log->created_at,
+                'title'  => ($log->type === 'order_purchase' ? 'Supplier purchase' : 'Code sent to the marketplace').($ok ? ': succeeded' : ': did not go through'),
+                'detail' => \Illuminate\Support\Str::limit((string) $log->message, 160) ?: null,
+                'tone'   => $ok ? 'ok' : 'bad',
+            ];
+        }
+
+        usort($steps, fn ($a, $b) => $a['at'] <=> $b['at']);
+
+        return $steps;
     }
 
     /** Ask G2G whether a code can still be delivered for this order. */
@@ -432,7 +493,7 @@ class G2GOrdersController extends Controller
                 return response()->json([
                     'status'  => 'success',
                     'message' => 'Recorded, but NOT sent to G2G: G2G has not asked for delivery of this order '
-                        .'(no delivery id). Use Push Key on the order page once it can be delivered.',
+                        .'(no delivery id). Use "Push code" on the order page once it can be delivered.',
                 ]);
             }
 

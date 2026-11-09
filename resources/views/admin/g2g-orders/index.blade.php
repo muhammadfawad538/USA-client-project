@@ -175,13 +175,18 @@
                             Check the ${supplier || 'supplier'} account before answering.
                             Releasing an order that was in fact charged means paying twice.
                         </p>
+                        <p class="text-muted" style="font-size:0.8rem;">
+                            If they charged you: enter their reference (the transaction id, not the marketplace order id)
+                            and the code. For G2G the code is then sent to the buyer. If you do not have a code,
+                            leave it empty and use Push code on the order page.
+                        </p>
                         <input id="rec-ref" class="swal2-input" placeholder="Supplier order reference">
                         <textarea id="rec-codes" class="swal2-textarea" placeholder="Delivered codes, one per line"></textarea>
                     `,
                     showDenyButton: true,
                     showCancelButton: true,
-                    confirmButtonText: 'Yes, it was charged',
-                    denyButtonText: 'No, release it',
+                    confirmButtonText: 'Yes, charged - record it',
+                    denyButtonText: 'No charge found - release it',
                     confirmButtonColor: '#10b981',
                     denyButtonColor: '#f59e0b',
                 }).then(function(result) {
