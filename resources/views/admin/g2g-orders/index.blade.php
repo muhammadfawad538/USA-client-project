@@ -48,10 +48,10 @@
                         <th>Marketplace</th>
                         <th>Store Name</th>
                         <th>Buyer ID</th>
-                        <th>Status</th>
+                        <th>Marketplace status</th>
                         <th>Qty (Purchased/Delivered)</th>
                         <th>Financials</th>
-                        <th>Fulfilment</th>
+                        <th>What to do</th>
                         <th>Created At</th>
                         <th width="100">Action</th>
                     </tr>
@@ -96,13 +96,17 @@
                         name: 'marketplace'
                     },
                     {
+                        // Rarely needed, so hidden to keep the list readable. Still
+                        // searchable, and shown on the order's own page.
                         data: 'seller_store_name',
-                        name: 'seller_store_name'
+                        name: 'seller_store_name',
+                        visible: false
                     },
                     {
                         data: 'buyer_id',
                         name: 'buyer_id',
-                        className: 'font-monospace'
+                        className: 'font-monospace',
+                        visible: false
                     },
                     {
                         data: 'order_status',

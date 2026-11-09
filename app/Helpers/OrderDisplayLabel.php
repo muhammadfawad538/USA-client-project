@@ -39,7 +39,7 @@ class OrderDisplayLabel
         // Cancelled/refunded rows take precedence for every fulfillment_status
         if ($orderStatus !== null && self::isCancelledOrRefunded($orderStatus)) {
             return [
-                'label' => 'Cancelled or refunded on marketplace - no action',
+                'label' => 'Cancelled or refunded - nothing to do',
                 'type' => 'cancelled',
             ];
         }
@@ -47,63 +47,63 @@ class OrderDisplayLabel
         // Held orders
         if ($fulfillmentStatus === 'held') {
             if ($paymentConfirmedAt !== null) {
-                return ['label' => 'Held', 'type' => 'held'];
+                return ['label' => 'Held - not bought yet. Retry it, or push a code by hand', 'type' => 'held'];
             }
 
             // payment_confirmed_at is null - check order_status
             if ($orderStatus !== null) {
                 if (self::isDeliveringStatus($orderStatus)) {
-                    return ['label' => 'Paid on marketplace, not confirmed here', 'type' => 'warning'];
+                    return ['label' => 'Paid on the marketplace, but payment was never confirmed here - open it to check', 'type' => 'warning'];
                 }
                 if (self::isCompletedStatus($orderStatus)) {
                     return ['label' => 'Marketplace shows completed - check whether it was fulfilled', 'type' => 'warning'];
                 }
                 if (self::isToDeliverStatus($orderStatus)) {
-                    return ['label' => 'Paid on marketplace, not confirmed here', 'type' => 'warning'];
+                    return ['label' => 'Paid on the marketplace, but payment was never confirmed here - open it to check', 'type' => 'warning'];
                 }
                 if (self::isUnpaidStatus($orderStatus)) {
-                    return ['label' => 'Held but marketplace shows unpaid - check data', 'type' => 'inconsistent'];
+                    return ['label' => 'Held, but the marketplace shows it unpaid - check the order', 'type' => 'inconsistent'];
                 }
                 if (self::isAwaitingConfirmationStatus($orderStatus) || $orderStatus === 'order.confirmed') {
-                    return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+                    return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
                 }
                 if ($orderStatus === 'pending') {
-                    return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+                    return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
                 }
             }
 
-            return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+            return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
         }
 
         // Unknown orders
         if ($fulfillmentStatus === 'unknown') {
             if ($paymentConfirmedAt !== null) {
-                return ['label' => 'Needs reconciling', 'type' => 'reconciling'];
+                return ['label' => 'Supplier may have charged - check their account and reconcile', 'type' => 'reconciling'];
             }
 
             // payment_confirmed_at is null - check order_status
             if ($orderStatus !== null) {
                 if (self::isDeliveringStatus($orderStatus)) {
-                    return ['label' => 'Paid on marketplace, not confirmed here', 'type' => 'warning'];
+                    return ['label' => 'Paid on the marketplace, but payment was never confirmed here - open it to check', 'type' => 'warning'];
                 }
                 if (self::isCompletedStatus($orderStatus)) {
                     return ['label' => 'Marketplace shows completed - reconcile supplier charge', 'type' => 'warning'];
                 }
                 if (self::isToDeliverStatus($orderStatus)) {
-                    return ['label' => 'Paid on marketplace, not confirmed here', 'type' => 'warning'];
+                    return ['label' => 'Paid on the marketplace, but payment was never confirmed here - open it to check', 'type' => 'warning'];
                 }
                 if (self::isUnpaidStatus($orderStatus)) {
-                    return ['label' => 'Needs reconciling but marketplace shows unpaid - check data', 'type' => 'inconsistent'];
+                    return ['label' => 'Needs reconciling, but the marketplace shows it unpaid - check the order', 'type' => 'inconsistent'];
                 }
                 if (self::isAwaitingConfirmationStatus($orderStatus) || $orderStatus === 'order.confirmed') {
-                    return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+                    return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
                 }
                 if ($orderStatus === 'pending') {
-                    return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+                    return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
                 }
             }
 
-            return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+            return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
         }
 
         // fulfillment_status is null (not started)
@@ -111,16 +111,16 @@ class OrderDisplayLabel
             if ($orderStatus !== null) {
                 if (self::isCancelledOrRefunded($orderStatus)) {
                     return [
-                        'label' => 'Cancelled or refunded on marketplace - no action',
+                        'label' => 'Cancelled or refunded - nothing to do',
                         'type' => 'cancelled',
                     ];
                 }
                 // awaiting_confirmation should be "Status unclear" regardless of payment_confirmed_at
                 if (self::isAwaitingConfirmationStatus($orderStatus)) {
-                    return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+                    return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
                 }
                 if (self::isDeliveringStatus($orderStatus) || $orderStatus === 'order.confirmed' || self::isToDeliverStatus($orderStatus)) {
-                    return ['label' => 'Paid on marketplace, not confirmed here', 'type' => 'warning'];
+                    return ['label' => 'Paid on the marketplace, but payment was never confirmed here - open it to check', 'type' => 'warning'];
                 }
                 if (self::isCompletedStatus($orderStatus)) {
                     return ['label' => 'Completed (imported)', 'type' => 'imported'];
@@ -128,24 +128,24 @@ class OrderDisplayLabel
                 // payment_confirmed_at is not null
                 if ($paymentConfirmedAt !== null) {
                     if ($orderStatus === 'pending' || self::isUnpaidStatus($orderStatus)) {
-                        return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+                        return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
                     }
-                    return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+                    return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
                 }
                 // payment_confirmed_at is null
                 if (self::isUnpaidStatus($orderStatus)) {
                     return ['label' => 'Awaiting payment', 'type' => 'awaiting_payment'];
                 }
                 if ($orderStatus === 'pending') {
-                    return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+                    return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
                 }
             }
 
-            return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+            return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
         }
 
         // Fallback for any other fulfillment_status
-        return ['label' => 'Status unclear - check on marketplace', 'type' => 'inconsistent'];
+        return ['label' => 'Not sure what state this order is in - open it and check on the marketplace', 'type' => 'inconsistent'];
     }
 
     private static function isCancelledOrRefunded(string $status): bool
