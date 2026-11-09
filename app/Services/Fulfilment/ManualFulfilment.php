@@ -4,6 +4,7 @@ namespace App\Services\Fulfilment;
 
 use App\Jobs\RecordConsumerSaleJob;
 use App\Models\MarketplaceOrder;
+use App\Models\WebhookEvent;
 use App\Services\G2GService;
 use App\Services\Suppliers\Data\DeliveredItem;
 use Illuminate\Support\Facades\Log;
@@ -69,11 +70,19 @@ class ManualFulfilment
             return $this->locked('Cannot fulfill: a delivery for this order is already in progress.');
         }
 
-        if (empty($order->g2g_delivery_id)) {
+        $request    = $this->latestDeliveryRequest($order);
+        $deliveryId = $order->g2g_delivery_id ?: ($request['id'] ?? null);
+
+        if (empty($deliveryId)) {
             return $this->locked(
                 'Cannot fulfill: G2G has not asked for delivery of this order yet (no delivery id). '
                 .'Wait for the order to reach "To Deliver", then try again.'
             );
+        }
+
+        // G2G puts an expiry on every delivery request; after it G2G refuses the codes.
+        if (($request['expired_at'] ?? null) !== null && now()->greaterThan($request['expired_at'])) {
+            return $this->locked('Cannot fulfill: order delivery timed out.', 'expired');
         }
 
         $details = $this->g2g->orderDetails((string) $order->order_id);
@@ -90,7 +99,7 @@ class ManualFulfilment
             in_array($live, self::CANCELLED, true) => $this->locked('Cannot fulfill: order cancelled by buyer.', $live),
             in_array($live, self::TIMED_OUT, true) => $this->locked('Cannot fulfill: order delivery timed out.', $live),
             in_array($live, self::DONE, true)      => $this->locked('Cannot fulfill: G2G already shows this order as completed.', $live),
-            in_array($live, self::DELIVERABLE, true) => ['ok' => true, 'reason' => null, 'live_status' => $live],
+            in_array($live, self::DELIVERABLE, true) => ['ok' => true, 'reason' => null, 'live_status' => $live, 'delivery_id' => (string) $deliveryId],
             default => $this->locked(
                 'Cannot fulfill: G2G reports this order as "'.($live !== '' ? $live : 'unknown').'", not as waiting for delivery.',
                 $live
@@ -124,12 +133,16 @@ class ManualFulfilment
             return $this->pushG2A($order, $codes, $by, $expected);
         }
 
+        $deliveryId = (string) $gate['delivery_id'];
+
         // Atomic, so a double click cannot send the codes twice.
         $claimed = MarketplaceOrder::reference($order->marketplace, $order->order_id)
             ->whereNull('g2g_delivery_submitted_at')
             ->update([
                 'g2g_delivery_status'       => 'submitting',
                 'g2g_delivery_submitted_at' => now(),
+                // Kept on the order, so an id recovered from the stored message sticks.
+                'g2g_delivery_id'           => $deliveryId,
             ]);
 
         if ($claimed === 0) {
@@ -158,7 +171,7 @@ class ManualFulfilment
             ])->all();
 
         try {
-            $this->g2g->deliverOrderCodes($order->order_id, (string) $order->g2g_delivery_id, $payload);
+            $this->g2g->deliverOrderCodes($order->order_id, $deliveryId, $payload);
         } catch (Throwable $e) {
             MarketplaceOrder::reference($order->marketplace, $order->order_id)->update([
                 'g2g_delivery_status'       => 'failed',
@@ -197,6 +210,73 @@ class ManualFulfilment
         }
 
         return ['ok' => true, 'message' => 'Delivered. The code was sent to G2G and the order is marked delivered.'];
+    }
+
+    /**
+     * The delivery id for an order: the saved one, or the one in the latest stored
+     * order.api_delivery message. Orders that arrived before the id was read from
+     * delivery_summary have none saved, but G2G's message is still on file.
+     */
+    public function deliveryIdFor(MarketplaceOrder $order): ?string
+    {
+        if (! empty($order->g2g_delivery_id)) {
+            return (string) $order->g2g_delivery_id;
+        }
+
+        return $this->latestDeliveryRequest($order)['id'] ?? null;
+    }
+
+    /**
+     * The newest delivery request G2G sent for this order.
+     *
+     * @return array{id: string, expired_at: ?\Carbon\Carbon}|null
+     */
+    private function latestDeliveryRequest(MarketplaceOrder $order): ?array
+    {
+        $events = WebhookEvent::where('marketplace', MarketplaceOrder::MARKETPLACE_G2G)
+            ->where('order_id', $order->order_id)
+            ->where('event_type', 'order.api_delivery')
+            ->orderByDesc('id')
+            ->get();
+
+        foreach ($events as $event) {
+            $body    = (array) ($event->payload['payload'] ?? $event->payload ?? []);
+            $summary = $body['delivery_summary'] ?? null;
+
+            // delivery_summary may be one object or a list of them.
+            $candidates = is_array($summary) ? (array_is_list($summary) ? $summary : [$summary]) : [];
+
+            foreach ($candidates as $candidate) {
+                if (is_array($candidate) && ! empty($candidate['delivery_id']) && is_scalar($candidate['delivery_id'])) {
+                    return [
+                        'id'         => trim((string) $candidate['delivery_id']),
+                        'expired_at' => $this->parseTime($candidate['expired_at'] ?? null),
+                    ];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /** G2G times are epoch milliseconds elsewhere in its messages; accept seconds or text too. */
+    private function parseTime(mixed $value): ?\Carbon\Carbon
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        try {
+            if (is_numeric($value)) {
+                $n = (float) $value;
+
+                return \Carbon\Carbon::createFromTimestamp($n > 1e11 ? (int) ($n / 1000) : (int) $n);
+            }
+
+            return \Carbon\Carbon::parse((string) $value);
+        } catch (Throwable) {
+            return null;   // unreadable means no lock from it, not a refusal
+        }
     }
 
     /**
