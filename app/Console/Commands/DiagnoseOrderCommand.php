@@ -68,9 +68,18 @@ class DiagnoseOrderCommand extends Command
         if ($events->isEmpty()) {
             $this->line('None recorded for this order.');
         } else {
-            $this->table(['received', 'event', 'status', 'error'], $events->map(fn ($e) => [
-                (string) $e->created_at, $e->event_type, $e->status, \Illuminate\Support\Str::limit((string) $e->error, 80) ?: '-',
-            ])->all());
+            // Field names only, never values: enough to see whether G2G sent a
+            // delivery_id, without printing any buyer data.
+            $this->table(['received', 'event', 'status', 'delivery_id sent?', 'fields in message', 'error'], $events->map(function ($e) {
+                $body = (array) ($e->payload['payload'] ?? $e->payload ?? []);
+
+                return [
+                    (string) $e->created_at, $e->event_type, $e->status,
+                    ! empty($body['delivery_id']) ? 'YES' : 'no',
+                    implode(', ', array_keys($body)) ?: '-',
+                    \Illuminate\Support\Str::limit((string) $e->error, 80) ?: '-',
+                ];
+            })->all());
         }
 
         if ($this->option('live') && $marketplace === 'g2g') {
