@@ -68,9 +68,18 @@ class DiagnoseOrderCommand extends Command
         if ($events->isEmpty()) {
             $this->line('None recorded for this order.');
         } else {
-            $this->table(['received', 'event', 'status', 'error'], $events->map(fn ($e) => [
-                (string) $e->created_at, $e->event_type, $e->status, \Illuminate\Support\Str::limit((string) $e->error, 80) ?: '-',
-            ])->all());
+            // Field names only, never values: enough to see whether G2G sent a
+            // delivery_id, without printing any buyer data.
+            $this->table(['received', 'event', 'status', 'delivery_id sent?', 'fields in message', 'error'], $events->map(function ($e) {
+                $body = (array) ($e->payload['payload'] ?? $e->payload ?? []);
+
+                return [
+                    (string) $e->created_at, $e->event_type, $e->status,
+                    $this->hasDeliveryId($body) ? 'YES' : 'no',
+                    $this->shape($body) ?: '-',
+                    \Illuminate\Support\Str::limit((string) $e->error, 80) ?: '-',
+                ];
+            })->all());
         }
 
         if ($this->option('live') && $marketplace === 'g2g') {
@@ -157,6 +166,38 @@ class DiagnoseOrderCommand extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /** Field names only, nested ones as name{child, child}. Never prints a value. */
+    private function shape(array $data, int $depth = 0): string
+    {
+        $parts = [];
+
+        foreach ($data as $key => $value) {
+            if (is_array($value) && $depth < 3) {
+                // A list shows the fields of its first entry.
+                $inner = array_is_list($value) ? (is_array($value[0] ?? null) ? $value[0] : []) : $value;
+                $parts[] = $key.($inner === [] ? '[]' : '{'.$this->shape($inner, $depth + 1).'}');
+            } else {
+                $parts[] = (string) $key;
+            }
+        }
+
+        return implode(', ', $parts);
+    }
+
+    /** Whether a delivery_id is anywhere in the message, at any depth. */
+    private function hasDeliveryId(array $data): bool
+    {
+        $found = false;
+
+        array_walk_recursive($data, function ($value, $key) use (&$found) {
+            if ($key === 'delivery_id' && is_scalar($value) && trim((string) $value) !== '') {
+                $found = true;
+            }
+        });
+
+        return $found;
     }
 
     private function section(string $title): void
