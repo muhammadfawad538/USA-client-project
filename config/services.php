@@ -229,7 +229,7 @@ return [
          * between a listing going up and an order arriving, and a loss-making sale is
          * a pricing problem to fix rather than an order to quietly complete.
          */
-        'refuse_below_cost' => env('FULFILMENT_REFUSE_BELOW_COST', true),
+        'refuse_below_cost' => env('FULFILMENT_REFUSE_BELOW_COST', false),
 
         /*
          * How long an order that has been paid but not fulfilled may sit before the

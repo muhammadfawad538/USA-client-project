@@ -6,6 +6,7 @@ use App\Models\G2GProductMapping;
 use App\Models\MarketplaceOrder;
 use App\Models\Product;
 use App\Models\SupplierProductOffer;
+use App\Models\WebhookEvent;
 use App\Services\Fulfilment\PurchasePreflight;
 use App\Services\Marketplaces\MarketplaceCurrency;
 use App\Services\Suppliers\SupplierRoutingEngine;
@@ -15,13 +16,13 @@ use Illuminate\Console\Command;
  * Explains why an order was held, from what is stored. Read-only.
  *
  * Written for the "no supplier has stock" and "sold below cost" holds, which depend
- * on data that is only on the server. It makes no API calls and writes nothing, so it
- * is safe to run against any environment, and its output contains no credentials, so
- * it can be pasted into a ticket.
+ * on data that is only on the server. It writes nothing and, unless --live is given,
+ * makes no API calls, so it is safe to run against any environment. Its output contains
+ * no credentials, so it can be pasted into a ticket.
  */
 class DiagnoseOrderCommand extends Command
 {
-    protected $signature = 'orders:diagnose {order_id : The marketplace order id} {--marketplace=g2g}';
+    protected $signature = 'orders:diagnose {order_id : The marketplace order id} {--marketplace=g2g} {--live : Also ask G2G for the order\'s live details (read-only request)}';
 
     protected $description = 'Read-only: explain why an order was held (mapping, supplier offers, currency, cost)';
 
@@ -59,8 +60,36 @@ class DiagnoseOrderCommand extends Command
                 .'below-cost check assumes '.(MarketplaceCurrency::resolve($order->only(['checkout_currency', 'offer_currency', 'currency'])) ?? '?').'.');
         }
 
+        // Which webhooks G2G actually sent for this order. A missing order.api_delivery
+        // is why "Push Key" has no delivery id to use.
+        $this->section('WEBHOOKS RECEIVED');
+        $events = WebhookEvent::where('marketplace', $marketplace)->where('order_id', $order->order_id)->orderBy('id')->get();
+
+        if ($events->isEmpty()) {
+            $this->line('None recorded for this order.');
+        } else {
+            $this->table(['received', 'event', 'status', 'error'], $events->map(fn ($e) => [
+                (string) $e->created_at, $e->event_type, $e->status, \Illuminate\Support\Str::limit((string) $e->error, 80) ?: '-',
+            ])->all());
+        }
+
+        if ($this->option('live') && $marketplace === 'g2g') {
+            $this->section('G2G LIVE ORDER DETAILS (read-only request)');
+            $details = app(\App\Services\G2GService::class)->orderDetails((string) $order->order_id);
+
+            if ($details === null) {
+                $this->error('G2G did not return the order (unreachable, or not found).');
+            } else {
+                $payload = $details['payload'] ?? $details;
+                foreach (['order_status', 'delivery_id', 'delivery_mode', 'order_payment_status', 'purchased_qty', 'delivered_qty'] as $key) {
+                    $this->line(sprintf('  %-22s %s', $key, is_scalar($payload[$key] ?? null) ? $payload[$key] : '-'));
+                }
+                $this->line('  fields G2G returned: '.implode(', ', array_keys((array) $payload)));
+            }
+        }
+
         $this->section('MAPPING');
-        $byOffer   = $order->offer_id ? G2GProductMapping::where('g2g_offer_id', $order->offer_id)->get() : collect();
+        $byOffer  = $order->offer_id ? G2GProductMapping::where('g2g_offer_id', $order->offer_id)->get() : collect();
         $byProduct = $order->product_id ? G2GProductMapping::where('g2g_product_id', $order->product_id)->get() : collect();
         $this->line('Mappings matching the offer id:   '.$byOffer->count());
         $this->line('Mappings matching the product id: '.$byProduct->count().($byProduct->count() > 1 ? '  (AMBIGUOUS: one G2G item covers several of our listings)' : ''));
@@ -101,7 +130,6 @@ class DiagnoseOrderCommand extends Command
                 $why = [];
                 if (! $o->stock_available) { $why[] = 'marked out of stock'; }
                 if ($o->is_paused) { $why[] = 'paused'; }
-                if ($o->supplier_key === 'relograde' && strtoupper((string) $o->currency) !== 'EUR') { $why[] = 'Relograde offer not in EUR (routing only accepts EUR)'; }
                 if (empty($o->supplier_sku)) { $why[] = 'no supplier SKU'; }
 
                 return [

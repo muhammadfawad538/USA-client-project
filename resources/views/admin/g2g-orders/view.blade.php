@@ -15,7 +15,9 @@
     @php
         $statusConfig = \App\Helpers\Helper::g2gStatusConfig($order->order_status);
 
-        $productMapping = \App\Models\G2GProductMapping::where('g2g_product_id', $order->product_id)->first();
+        // Resolved by the controller by offer id first. A G2G product id covers many
+        // of our products, so looking up by it alone picked the wrong cost.
+        $productMapping = $productMapping ?? null;
         $supplierCostUnit = $productMapping ? (float) $productMapping->supplier_cost : 0.0;
         $markupPercent = $productMapping ? $productMapping->markup_percentage_stored : '0';
 

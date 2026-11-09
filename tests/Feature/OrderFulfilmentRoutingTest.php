@@ -247,23 +247,23 @@ class OrderFulfilmentRoutingTest extends TestCase
     // -------------------------------------------- Relograde EUR wallet only
 
     /**
-     * The client's own instruction: every Relograde purchase must draw from
-     * their EUR wallet (zero transfer fees there), whatever currency the
-     * product is quoted in. A cheaper USD Relograde offer must never win --
-     * it would draw on a wallet the client does not fund.
+     * The client's instruction: every Relograde purchase draws from the EUR wallet,
+     * whatever currency the product is quoted in -- Relograde converts on its own
+     * side. So a USD-quoted Relograde offer is a normal candidate (the connector pays
+     * in EUR; see SupplierArchitectureTest), and the cheapest one wins.
      */
-    public function test_a_usd_relograde_offer_is_never_routed_to(): void
+    public function test_a_usd_relograde_offer_is_routed_to_and_paid_from_the_eur_wallet(): void
     {
         $this->offer('relograde', 30.00, 'USD');
         $this->offer('zendit', 41.00, 'USD');
 
-        $supplier = $this->fakeSupplier('zendit');
-        $this->fakeSupplier('relograde');
+        $this->fakeSupplier('zendit');
+        $supplier = $this->fakeSupplier('relograde');
 
         $this->sendOrder()->assertOk();
 
         $this->assertSame('purchased', $this->order()->fulfillment_status);
-        $this->assertSame('zendit', $this->order()->fulfillment_supplier);
+        $this->assertSame('relograde', $this->order()->fulfillment_supplier);
         $this->assertSame(1, $supplier->orderCalls);
     }
 
@@ -283,16 +283,16 @@ class OrderFulfilmentRoutingTest extends TestCase
         $this->assertSame(1, $supplier->orderCalls);
     }
 
-    /** With only a USD Relograde offer available, the order is held, not bought from the wrong wallet. */
-    public function test_an_order_with_only_a_usd_relograde_offer_is_held(): void
+    /** The client's "no stock" order: only a USD Relograde offer exists, and it is now bought. */
+    public function test_an_order_with_only_a_usd_relograde_offer_is_bought(): void
     {
         $this->offer('relograde', 30.00, 'USD');
-        $this->fakeSupplier('relograde');
+        $supplier = $this->fakeSupplier('relograde');
 
         $this->sendOrder()->assertOk();
 
-        $this->assertSame('held', $this->order()->fulfillment_status);
-        $this->assertStringContainsString('No supplier', $this->order()->fulfillment_error);
+        $this->assertSame('purchased', $this->order()->fulfillment_status);
+        $this->assertSame(1, $supplier->orderCalls);
     }
 
     /** A product nothing supplies is held, not silently dropped. */

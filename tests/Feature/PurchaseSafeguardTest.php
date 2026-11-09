@@ -306,6 +306,8 @@ class PurchaseSafeguardTest extends TestCase
     /** Supplier prices move. A sale that no longer covers its cost waits for a person. */
     public function test_an_order_that_would_lose_money_is_held(): void
     {
+        // The check is off by default (client decision); this tests it when enabled.
+        config(['services.fulfilment.refuse_below_cost' => true]);
         $this->listing(['slug' => 'amazon-50-eur', 'name' => 'Amazon 50 EUR', 'face_value' => 50.00, 'cost' => 62.00, 'offer_id' => 'offer-50']);
         $supplier = $this->supplier();
 

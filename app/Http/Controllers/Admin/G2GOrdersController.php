@@ -335,7 +335,9 @@ class G2GOrdersController extends Controller
             ];
         }
 
-        return view('admin.g2g-orders.view', compact('order', 'holdConfig', 'labelInfo', 'manual'));
+        $productMapping = $isG2A ? null : $this->resolveOrderMapping($order);
+
+        return view('admin.g2g-orders.view', compact('order', 'holdConfig', 'labelInfo', 'manual', 'productMapping'));
     }
 
     /** Ask G2G whether a code can still be delivered for this order. */
@@ -417,7 +419,31 @@ class G2GOrdersController extends Controller
                 $request->user()?->email,
             );
 
-            return response()->json(['status' => 'success', 'message' => 'Recorded as purchased and closed.']);
+            // Recording the code is not delivering it. For G2G the code still has to
+            // be sent, otherwise the order sits in "Delivering" with the buyer
+            // waiting. Said plainly in the reply either way.
+            $order->refresh();
+
+            if ($order->marketplace !== MarketplaceOrder::MARKETPLACE_G2G) {
+                return response()->json(['status' => 'success', 'message' => 'Recorded as purchased and closed.']);
+            }
+
+            if (empty($order->g2g_delivery_id)) {
+                return response()->json([
+                    'status'  => 'success',
+                    'message' => 'Recorded, but NOT sent to G2G: G2G has not asked for delivery of this order '
+                        .'(no delivery id). Use Push Key on the order page once it can be delivered.',
+                ]);
+            }
+
+            $outcome = app(\App\Services\Fulfilment\G2GDeliverySubmitter::class)->submit($order, $order->g2g_delivery_id);
+
+            return response()->json([
+                'status'  => $outcome->successful() ? 'success' : 'error',
+                'message' => $outcome->successful()
+                    ? 'Recorded, and the code was sent to G2G.'
+                    : 'Recorded, but NOT sent to G2G: '.$outcome->message,
+            ], $outcome->successful() ? 200 : 422);
         }
 
         $recovery->releaseClaim($order, $validated['reason'], $request->user()?->email);

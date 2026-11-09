@@ -384,6 +384,24 @@ class G2GWebhookController extends Controller
 
         $outcome = $this->fulfilment->fulfil(self::MARKETPLACE, $orderData);
 
+        // G2G's order.api_delivery can arrive while the purchase is still running;
+        // that request was then answered "not purchased yet" and never repeated, so
+        // the bought code was never sent. Its delivery id is saved on arrival, so
+        // send now that the purchase has finished. Claimed atomically inside
+        // submit(), so it cannot double-send if the webhook comes again.
+        if ($outcome->state === FulfilmentOutcome::PURCHASED && ! empty($orderId)) {
+            try {
+                $fresh = MarketplaceOrder::reference(self::MARKETPLACE, $orderId)->first();
+
+                if ($fresh && ! empty($fresh->g2g_delivery_id) && $fresh->g2g_delivery_status !== 'submitted') {
+                    $submitted = $this->deliverySubmitter->submit($fresh, $fresh->g2g_delivery_id);
+                    $this->logToSync('g2g', 'order_delivery', 'MarketplaceOrder', $orderId, $submitted->successful() ? 'success' : 'failed', $submitted->message, $startTime);
+                }
+            } catch (\Throwable $e) {
+                Log::error('[STEP 5 FAIL] Could not send codes to G2G after purchase: '.$e->getMessage());
+            }
+        }
+
         $status = match ($outcome->state) {
             FulfilmentOutcome::PURCHASED, FulfilmentOutcome::DUPLICATE => 'success',
             default                                                    => 'failed',
