@@ -330,7 +330,7 @@ class G2GOrdersController extends Controller
                 'supplier_sku'  => $offer?->supplier_sku,
                 'cost'          => $offer ? number_format((float) $offer->cost_price, 2).' '.strtoupper((string) $offer->currency) : null,
                 // G2A pulls keys from us and has no delivery id to wait for.
-                'has_delivery_id' => $isG2A || ! empty($order->g2g_delivery_id),
+                'has_delivery_id' => $isG2A || app(ManualFulfilment::class)->deliveryIdFor($order) !== null,
                 'marketplace'     => $isG2A ? 'G2A' : 'G2G',
             ];
         }

@@ -214,6 +214,75 @@ class ManualFulfilmentTest extends TestCase
         $this->assertFalse($service->check($order->refresh())['ok']);
     }
 
+    private function storeDeliveryRequest(array $summary, string $eventId = 'EV-1'): void
+    {
+        \App\Models\WebhookEvent::create([
+            'marketplace' => 'g2g', 'event_id' => $eventId, 'event_type' => 'order.api_delivery', 'order_id' => 'ORD-1',
+            'status' => 'processed',
+            'payload' => ['event_type' => 'order.api_delivery', 'payload' => ['order_id' => 'ORD-1', 'delivery_summary' => $summary]],
+        ]);
+    }
+
+    /** Orders that arrived before the id was read from delivery_summary can still be delivered. */
+    public function test_a_missing_delivery_id_is_recovered_from_the_stored_g2g_message(): void
+    {
+        Queue::fake();
+        $order = $this->order();
+        MarketplaceOrder::reference('g2g', 'ORD-1')->update(['g2g_delivery_id' => null]);
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-STORED', 'delivery_mode' => 'api']);
+
+        $this->mock(G2GService::class, function (MockInterface $m) {
+            $m->shouldReceive('orderDetails')->andReturn(['payload' => ['order_status' => 'to_deliver']]);
+            $m->shouldReceive('deliverOrderCodes')->once()->with('ORD-1', 'DLV-STORED', \Mockery::type('array'))->andReturn([]);
+        });
+
+        $result = app(ManualFulfilment::class)->push(MarketplaceOrder::reference('g2g', 'ORD-1')->first(), ['ABCD-1234'], 'admin');
+
+        $this->assertTrue($result['ok'], $result['message']);
+        $this->assertSame('DLV-STORED', MarketplaceOrder::reference('g2g', 'ORD-1')->first()->g2g_delivery_id);
+    }
+
+    public function test_the_newest_delivery_request_wins(): void
+    {
+        $this->order();
+        MarketplaceOrder::reference('g2g', 'ORD-1')->update(['g2g_delivery_id' => null]);
+        $this->storeDeliveryRequest([['delivery_id' => 'OLD']], 'EV-1');
+        $this->storeDeliveryRequest([['delivery_id' => 'NEW']], 'EV-2');
+
+        $this->assertSame('NEW', app(ManualFulfilment::class)->deliveryIdFor(MarketplaceOrder::reference('g2g', 'ORD-1')->first()));
+    }
+
+    /** G2G stamps each delivery request with an expiry; past it, the lock says so. */
+    public function test_an_expired_delivery_request_is_locked_as_timed_out(): void
+    {
+        $service = $this->service(['payload' => ['order_status' => 'to_deliver']]);
+        $order = $this->order();
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-1', 'expired_at' => now()->subHour()->getTimestampMs()]);
+
+        $result = $service->check($order);
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame('Cannot fulfill: order delivery timed out.', $result['reason']);
+    }
+
+    public function test_a_delivery_request_that_has_not_expired_is_allowed(): void
+    {
+        $service = $this->service(['payload' => ['order_status' => 'to_deliver']]);
+        $order = $this->order();
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-1', 'expired_at' => now()->addHours(5)->getTimestampMs()]);
+
+        $this->assertTrue($service->check($order)['ok']);
+    }
+
+    public function test_an_unreadable_expiry_does_not_lock_the_order(): void
+    {
+        $service = $this->service(['payload' => ['order_status' => 'to_deliver']]);
+        $order = $this->order();
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-1', 'expired_at' => 'not a time']);
+
+        $this->assertTrue($service->check($order)['ok']);
+    }
+
     public function test_cannot_deliver_an_order_twice(): void
     {
         $service = $this->service(['payload' => ['order_status' => 'to_deliver']]);
