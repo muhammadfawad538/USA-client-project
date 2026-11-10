@@ -319,6 +319,139 @@ class ManualFulfilmentTest extends TestCase
             ->assertDontSee('Push code to');
     }
 
+    // -------------------------------------------- replacement codes (case opened)
+
+    /**
+     * The client's own ask: a way to manually push a replacement code for an
+     * order that already received one, when G2G has opened a case and sent a
+     * new delivery request for it.
+     */
+    public function test_a_case_opened_replacement_can_be_pushed_after_delivery(): void
+    {
+        Queue::fake();
+        $this->order(['fulfillment_status' => 'purchased']);
+        MarketplaceOrder::reference('g2g', 'ORD-1')->update(['g2g_delivery_status' => 'submitted']);
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-REPLACEMENT', 'case_id' => 'CASE-1']);
+
+        $this->mock(G2GService::class, function (MockInterface $m) {
+            $m->shouldReceive('orderDetails')->andReturn(['payload' => ['order_status' => 'delivered']]);
+            $m->shouldReceive('deliverOrderCodes')->once()->with('ORD-1', 'DLV-REPLACEMENT', \Mockery::type('array'))->andReturn([]);
+        });
+
+        $result = app(ManualFulfilment::class)->push(MarketplaceOrder::reference('g2g', 'ORD-1')->first(), ['NEW-CODE'], 'admin');
+
+        $this->assertTrue($result['ok'], $result['message']);
+        $this->assertStringContainsString('Replacement code sent', $result['message']);
+        $this->assertSame('DLV-REPLACEMENT', MarketplaceOrder::reference('g2g', 'ORD-1')->first()->g2g_delivery_id);
+    }
+
+    /** The original, already-known-bad code must never be resent alongside the replacement. */
+    public function test_a_replacement_push_sends_only_the_new_code_not_the_original(): void
+    {
+        Queue::fake();
+        $order = $this->order(['fulfillment_status' => 'purchased']);
+        MarketplaceOrder::reference('g2g', 'ORD-1')->update(['g2g_delivery_status' => 'submitted']);
+
+        app(\App\Services\Fulfilment\DeliveryRecorder::class)->record(
+            marketplace: 'g2g',
+            orderReference: 'ORD-1',
+            items: [\App\Services\Suppliers\Data\DeliveredItem::fromSupplier('ORIGINAL-WRONG-CODE')],
+            supplierKey: 'manual',
+            supplierReference: 'manual:admin',
+        );
+
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-REPLACEMENT', 'case_id' => 'CASE-1']);
+
+        $sentCodes = null;
+        $this->mock(G2GService::class, function (MockInterface $m) use (&$sentCodes) {
+            $m->shouldReceive('orderDetails')->andReturn(['payload' => ['order_status' => 'delivered']]);
+            $m->shouldReceive('deliverOrderCodes')
+                ->once()
+                ->with('ORD-1', 'DLV-REPLACEMENT', \Mockery::on(function ($codes) use (&$sentCodes) {
+                    $sentCodes = $codes;
+
+                    return true;
+                }))
+                ->andReturn([]);
+        });
+
+        app(ManualFulfilment::class)->push(MarketplaceOrder::reference('g2g', 'ORD-1')->first(), ['REAL-NEW-CODE'], 'admin');
+
+        $this->assertCount(1, $sentCodes);
+        $this->assertSame('REAL-NEW-CODE', $sentCodes[0]['content']);
+        $this->assertSame(2, OrderDelivery::where('order_reference', 'ORD-1')->count(), 'Both stay on our own record, only the new one is sent');
+    }
+
+    /** A newer delivery request with no case behind it is not a replacement -- stays locked. */
+    public function test_a_newer_delivery_request_with_no_case_id_does_not_unlock_a_delivered_order(): void
+    {
+        $order = $this->order(['fulfillment_status' => 'purchased']);
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-OTHER']);
+
+        $service = $this->service(null);
+
+        $result = $service->push($order, ['X'], 'admin');
+
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('already been delivered', $result['message']);
+    }
+
+    /** The exact id already delivered for, repeated (a webhook retry), is not a replacement. */
+    public function test_the_same_delivery_id_repeated_is_not_treated_as_a_replacement(): void
+    {
+        $order = $this->order(['fulfillment_status' => 'purchased']);
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-1', 'case_id' => 'CASE-1']);
+
+        $service = $this->service(null);
+
+        $result = $service->push($order, ['X'], 'admin');
+
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('already been delivered', $result['message']);
+    }
+
+    public function test_replacement_delivery_id_for_reports_a_pending_case_replacement(): void
+    {
+        $this->order(['fulfillment_status' => 'purchased']);
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-REPLACEMENT', 'case_id' => 'CASE-1']);
+
+        $this->assertSame(
+            'DLV-REPLACEMENT',
+            app(ManualFulfilment::class)->replacementDeliveryIdFor(MarketplaceOrder::reference('g2g', 'ORD-1')->first())
+        );
+    }
+
+    public function test_replacement_delivery_id_for_is_null_without_a_case(): void
+    {
+        $this->order(['fulfillment_status' => 'purchased']);
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-OTHER']);
+
+        $this->assertNull(
+            app(ManualFulfilment::class)->replacementDeliveryIdFor(MarketplaceOrder::reference('g2g', 'ORD-1')->first())
+        );
+    }
+
+    public function test_replacement_delivery_id_for_is_null_when_not_yet_delivered(): void
+    {
+        $order = $this->order();
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-1', 'case_id' => 'CASE-1']);
+
+        $this->assertNull(app(ManualFulfilment::class)->replacementDeliveryIdFor($order));
+    }
+
+    public function test_order_page_shows_replacement_push_for_a_delivered_order_with_an_open_case(): void
+    {
+        $order = $this->order(['fulfillment_status' => 'purchased']);
+        $this->storeDeliveryRequest(['delivery_id' => 'DLV-REPLACEMENT', 'case_id' => 'CASE-1']);
+
+        $this->actingAs($this->admin())->withoutVite()
+            ->get(route('admin.g2g.orders.view', $order->id))
+            ->assertOk()
+            ->assertSee('Manual Delivery')
+            ->assertSee('Push replacement code to G2G')
+            ->assertSee('G2G opened a case');
+    }
+
     public function test_push_route_delivers_and_returns_success(): void
     {
         Queue::fake();

@@ -313,14 +313,19 @@ class G2GOrdersController extends Controller
             $holdConfig = \App\Helpers\DataTableHelper::fulfillmentHoldConfig($order->fulfillment_hold_code, $order->fulfillment_status);
         }
 
-        // Manual delivery card: only for G2G orders that have not been delivered.
-        // Shows which product and supplier this order was meant to be bought from,
-        // so the operator knows where to buy the code by hand.
-        $manual = null;
-        $isG2A  = $order->marketplace === MarketplaceOrder::MARKETPLACE_G2A;
+        // Manual delivery card: for a G2G/G2A order not yet delivered, or a G2G
+        // order already delivered but where G2G has since opened a case and sent
+        // a new, case-linked delivery request -- a replacement (the client's own
+        // ask: "a way to manually push a replacement code ... providing if the
+        // case was opened"). Shows which product and supplier this order was
+        // meant to be bought from, so the operator knows where to buy the code.
+        $manual         = null;
+        $isG2A          = $order->marketplace === MarketplaceOrder::MARKETPLACE_G2A;
+        $replacementId  = $isG2A ? null : app(ManualFulfilment::class)->replacementDeliveryIdFor($order);
+        $notYetDelivered = $order->fulfillment_status !== 'purchased' && $order->g2g_delivery_status !== 'submitted';
+
         if (in_array($order->marketplace, [MarketplaceOrder::MARKETPLACE_G2G, MarketplaceOrder::MARKETPLACE_G2A], true)
-            && $order->fulfillment_status !== 'purchased'
-            && $order->g2g_delivery_status !== 'submitted') {
+            && ($notYetDelivered || $replacementId !== null)) {
             $product = $this->resolveOrderProduct($order);
             $offer   = $product?->bestOffer();
 
@@ -330,8 +335,9 @@ class G2GOrdersController extends Controller
                 'supplier_sku'  => $offer?->supplier_sku,
                 'cost'          => $offer ? number_format((float) $offer->cost_price, 2).' '.strtoupper((string) $offer->currency) : null,
                 // G2A pulls keys from us and has no delivery id to wait for.
-                'has_delivery_id' => $isG2A || app(ManualFulfilment::class)->deliveryIdFor($order) !== null,
+                'has_delivery_id' => $isG2A || $replacementId !== null || app(ManualFulfilment::class)->deliveryIdFor($order) !== null,
                 'marketplace'     => $isG2A ? 'G2A' : 'G2G',
+                'is_replacement'  => $replacementId !== null,
             ];
         }
 
