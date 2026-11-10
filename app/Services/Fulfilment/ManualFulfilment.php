@@ -202,7 +202,7 @@ class ManualFulfilment
             ->slice(-$expected)
             ->values()
             ->map(fn ($d) => [
-                'content'      => $d->delivery_value,
+                'content'      => $d->deliveredText(),
                 'content_type' => 'text/plain',
                 'reference_id' => G2GDeliverySubmitter::referenceFor($d),
             ])->all();

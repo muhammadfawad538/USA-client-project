@@ -80,6 +80,24 @@ class OrderDelivery extends Model
         return $this->toDeliveredItem()->masked();
     }
 
+    /**
+     * The delivered value exactly as it must reach the buyer: the code or link,
+     * with its PIN appended when the supplier returned one alongside it.
+     *
+     * Zendit, Reloadly and Relograde's own extractDeliveries() each say in their
+     * own docblock that a PIN-voucher is useless without both halves, and each
+     * records the PIN in delivery_meta -- but nothing before this read it back
+     * out again, so it was captured and then silently never delivered. This is
+     * the one place every sender (G2GDeliverySubmitter, ManualFulfilment,
+     * G2AReservationService's inventory response) now reads from.
+     */
+    public function deliveredText(): string
+    {
+        $pin = trim((string) ($this->delivery_meta['pin'] ?? ''));
+
+        return $pin === '' ? (string) $this->delivery_value : $this->delivery_value."\nPIN: ".$pin;
+    }
+
     /** How this delivery should be described to a person. */
     public function typeLabel(): string
     {
