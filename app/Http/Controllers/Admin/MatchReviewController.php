@@ -7,6 +7,7 @@ use App\Jobs\SyncProductToG2AJob;
 use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceMatchReview;
 use App\Models\MarketplaceOrder;
+use App\Models\G2AProduct;
 use App\Models\G2GProduct;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
@@ -157,6 +158,36 @@ class MatchReviewController extends Controller
             ->orderBy('product_name')
             ->limit(50)
             ->get(['product_id', 'product_name']);
+
+        return response()->json(['data' => $candidates]);
+    }
+
+    /**
+     * Candidates for a G2A mapping, searched from G2A's own cached catalogue
+     * (ProcessG2AProductsSync -- "finish the catalogue sync" per the lead's own
+     * 10 Nov priority list) the same way candidates() above searches G2G's.
+     *
+     * Before this, Match Review had no way to search G2A's catalogue at all: the
+     * picker only ever queried G2G, and the screen told an operator mapping a
+     * G2A product to skip it and use a manual price instead -- so a G2A mapping
+     * could only ever be a blind guess at a search term, never a confirmed pick
+     * against a real G2A product. Local only, same reasoning as candidates():
+     * the sync is what should keep this data current, not a live call per
+     * keystroke.
+     *
+     * Returned under the same {product_id, product_name} shape candidates()
+     * uses (G2AProduct's own column is `name`, aliased here) so the existing
+     * picker's rendering code needs no change, only which route it calls.
+     */
+    public function g2aCandidates(Request $request): JsonResponse
+    {
+        $term = trim((string) $request->query('q', ''));
+
+        $candidates = G2AProduct::query()
+            ->when($term !== '', fn ($q) => $q->where('name', 'like', '%'.$term.'%'))
+            ->orderBy('name')
+            ->limit(50)
+            ->get(['product_id', 'name as product_name']);
 
         return response()->json(['data' => $candidates]);
     }

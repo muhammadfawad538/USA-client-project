@@ -202,10 +202,9 @@
                 <div class="modal-body">
                     <input type="hidden" id="mapProductId">
 
-                    <label class="form-label fw-semibold" style="font-size:0.82rem;">Search G2G products</label>
-                    <div class="form-text mb-1" style="font-size:0.72rem;">
-                        This picker only searches G2G's own catalogue. For a G2A-only save, skip it and use the manual
-                        price override below instead -- nothing here is required to set a price.
+                    <label class="form-label fw-semibold" style="font-size:0.82rem;" id="candidateSearchLabel">Search G2G products</label>
+                    <div class="form-text mb-1" style="font-size:0.72rem;" id="candidateSearchHint">
+                        Searches G2G's own cached catalogue. If nothing comes up, it may not be synced locally yet.
                     </div>
                     <input type="text" class="form-control mb-3" id="candidateSearch"
                         placeholder="Type a brand name, e.g. Amazon">
@@ -319,6 +318,7 @@
         (function () {
             const routes = {
                 candidates: @json(route('admin.match.reviews.candidates')),
+                g2aCandidates: @json(route('admin.match.reviews.g2a-candidates')),
                 store: @json(route('admin.match.reviews.override.store')),
                 destroy: @json(route('admin.match.reviews.override.destroy')),
             };
@@ -346,10 +346,11 @@
                 }).then(r => r.json());
             }
 
-            function renderCandidates(items) {
+            function renderCandidates(items, marketplace) {
                 if (!items.length) {
+                    const market = (marketplace || 'g2g').toUpperCase();
                     listEl.innerHTML =
-                        '<div class="p-3 text-muted" style="font-size:0.82rem;">No G2G products found. The catalog is populated by the G2G product sync.</div>';
+                        `<div class="p-3 text-muted" style="font-size:0.82rem;">No ${market} products found. The catalog is populated by the ${market} product sync.</div>`;
                     return;
                 }
                 listEl.innerHTML = items.map(c => `
@@ -359,12 +360,30 @@
                     </label>`).join('');
             }
 
+            // G2A's own cached catalogue, searched the same way as G2G's -- the
+            // lead's own 10 Nov ask: "the product search in match reviews so Zak
+            // can map against the full G2A catalogue". Before this, a G2A row's
+            // picker searched G2G's catalogue (or nothing meaningful), and the
+            // screen told the operator to skip it.
+            function candidateRouteFor(marketplace) {
+                return marketplace === 'g2a' ? routes.g2aCandidates : routes.candidates;
+            }
+
+            function updateCandidateLabels(marketplace) {
+                const market = (marketplace || 'g2g').toUpperCase();
+                document.getElementById('candidateSearchLabel').textContent = `Search ${market} products`;
+                document.getElementById('candidateSearchHint').textContent =
+                    `Searches ${market}'s own cached catalogue. If nothing comes up, it may not be synced locally yet.`;
+            }
+
             function loadCandidates(term) {
-                fetch(`${routes.candidates}?q=${encodeURIComponent(term || '')}`, {
+                const marketplace = document.getElementById('mapModal').dataset.marketplace || 'g2g';
+
+                fetch(`${candidateRouteFor(marketplace)}?q=${encodeURIComponent(term || '')}`, {
                         headers: { 'Accept': 'application/json' }
                     })
                     .then(r => r.json())
-                    .then(res => renderCandidates(res.data || []));
+                    .then(res => renderCandidates(res.data || [], marketplace));
             }
 
             listEl.addEventListener('change', e => {
@@ -409,6 +428,7 @@
                     document.getElementById('mapModal').dataset.marketplace = btn.dataset.marketplace || 'g2g';
                     document.getElementById('mapModalMarketplaceLabel').textContent =
                         (btn.dataset.marketplace || 'g2g').toUpperCase();
+                    updateCandidateLabels(btn.dataset.marketplace || 'g2g');
                     document.getElementById('mapNote').value = '';
                     ['lockCategory','lockRegion','lockPlatform','lockValue','lockCurrency','manualPrice','manualPriceCurrency']
                         .forEach(id => { document.getElementById(id).value = ''; });

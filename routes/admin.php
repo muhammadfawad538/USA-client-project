@@ -331,6 +331,7 @@ Route::middleware(['auth', 'admin', 'check2fa', 'readonly', 'datatable', 'tradin
             Route::controller(MatchReviewController::class)->group(function () {
                 Route::get('/', 'index')->name('match.reviews.index');
                 Route::get('candidates', 'candidates')->name('match.reviews.candidates');
+                Route::get('g2a-candidates', 'g2aCandidates')->name('match.reviews.g2a-candidates');
                 Route::post('override', 'store')->name('match.reviews.override.store');
                 Route::post('override/remove', 'destroy')->name('match.reviews.override.destroy');
             });

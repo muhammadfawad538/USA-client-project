@@ -2,8 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SyncProductToG2AJob;
 use App\Jobs\SyncProductToG2GJob;
 use App\Models\MarketplaceMatchReview;
+use App\Models\G2AProduct;
 use App\Models\G2GProduct;
 use App\Models\MarketplaceProductOverride;
 use App\Models\Product;
@@ -107,6 +109,68 @@ class MatchReviewControllerTest extends TestCase
             ->getJson($this->url('/candidates?q=NoSuchBrand'))
             ->assertOk()
             ->assertJsonCount(0, 'data');
+    }
+
+    /**
+     * The lead's own 10 Nov ask: "the product search in match reviews so Zak
+     * can map against the full G2A catalogue". Before this, there was no way
+     * to search G2A's catalogue from Match Review at all.
+     */
+    public function test_g2a_candidates_endpoint_filters_by_search_term(): void
+    {
+        G2AProduct::create(['product_id' => 'g2a-amazon-uk', 'name' => 'Amazon Gift Card UK']);
+        G2AProduct::create(['product_id' => 'g2a-steam-us', 'name' => 'Steam Wallet US']);
+
+        $this->actingAs($this->admin)
+            ->getJson($this->url('/g2a-candidates?q=Amazon'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.product_id', 'g2a-amazon-uk')
+            ->assertJsonPath('data.0.product_name', 'Amazon Gift Card UK');
+
+        $this->actingAs($this->admin)
+            ->getJson($this->url('/g2a-candidates?q=NoSuchBrand'))
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
+    /** A G2A candidate's catalogue is never searched by the G2G endpoint, and the reverse. */
+    public function test_g2a_and_g2g_candidate_searches_do_not_see_each_others_catalogue(): void
+    {
+        G2AProduct::create(['product_id' => 'g2a-amazon-uk', 'name' => 'Amazon Gift Card UK']);
+
+        $this->actingAs($this->admin)
+            ->getJson($this->url('/candidates?q=Amazon'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.product_id', 'g2g-amazon-uk');
+    }
+
+    /** Picking a real G2A candidate pins an exact id, the same as a G2G pin does. */
+    public function test_a_g2a_candidate_can_be_picked_and_saved_as_a_pinned_mapping(): void
+    {
+        G2AProduct::create(['product_id' => 'g2a-amazon-uk', 'name' => 'Amazon Gift Card UK']);
+
+        Queue::fake();
+
+        $this->actingAs($this->admin)
+            ->postJson($this->url('/override'), [
+                'marketplace'      => 'g2a',
+                'product_id'       => $this->product->id,
+                'g2g_product_id'   => 'g2a-amazon-uk',
+                'g2g_product_name' => 'Amazon Gift Card UK',
+            ])
+            ->assertOk()
+            ->assertJsonPath('status', true);
+
+        $override = MarketplaceProductOverride::where('marketplace', 'g2a')
+            ->where('product_id', $this->product->id)
+            ->sole();
+
+        $this->assertSame('g2a-amazon-uk', $override->g2g_product_id);
+        $this->assertSame(MarketplaceProductOverride::METHOD_PRODUCT_ID, $override->match_method);
+
+        Queue::assertPushed(SyncProductToG2AJob::class);
     }
 
     public function test_saving_an_override_records_it_and_resolves_the_review(): void
