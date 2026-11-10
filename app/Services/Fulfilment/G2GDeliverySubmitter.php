@@ -92,7 +92,7 @@ class G2GDeliverySubmitter
         }
 
         $codes = $deliveries->map(fn (OrderDelivery $delivery) => [
-            'content'      => $delivery->delivery_value,
+            'content'      => $delivery->deliveredText(),
             'content_type' => 'text/plain',
             // G2G shows this as the "Upload reference". The supplier's serial when it
             // gave one, so the buyer and seller can match the card; else our own id.

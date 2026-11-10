@@ -324,7 +324,7 @@ class G2AReservationService
             ->get()
             ->map(fn (OrderDelivery $delivery) => array_filter([
                 'id'    => (string) $delivery->id,
-                'value' => $delivery->delivery_value,
+                'value' => $delivery->deliveredText(),
                 'kind'  => $delivery->delivery_type,
             ]))
             ->all();
