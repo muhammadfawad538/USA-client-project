@@ -204,7 +204,7 @@ class ManualFulfilment
             ->map(fn ($d) => [
                 'content'      => $d->delivery_value,
                 'content_type' => 'text/plain',
-                'reference_id' => (string) $d->id,
+                'reference_id' => G2GDeliverySubmitter::referenceFor($d),
             ])->all();
 
         try {

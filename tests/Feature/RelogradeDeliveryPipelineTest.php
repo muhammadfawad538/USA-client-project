@@ -45,6 +45,57 @@ class RelogradeDeliveryPipelineTest extends TestCase
         $this->assertSame('ABCD-EFGH', $items[0]->value);
     }
 
+    public function test_a_reward_link_token_is_never_taken_for_a_code(): void
+    {
+        $items = RelogradeConnector::extractDeliveries([
+            'items' => [['orderLines' => [['token' => '10562947lu6Mn6XcHCj0yghj5IHIBnkSggJq9y', 'voucherSerial' => 'NAAWMTYTUKXKX7FD']]]],
+        ]);
+
+        $this->assertSame([], $items);
+    }
+
+    public function test_the_serial_is_kept_beside_the_code(): void
+    {
+        $items = RelogradeConnector::extractDeliveries([
+            'items' => [['orderLines' => [['voucherCode' => '3086462610823909695', 'voucherSerial' => 'NAAWMTYTUKXKX7FD', 'token' => 'linktoken']]]],
+        ]);
+
+        $this->assertSame('3086462610823909695', $items[0]->value);
+        $this->assertSame('NAAWMTYTUKXKX7FD', $items[0]->meta['serial']);
+    }
+
+    public function test_when_resolve_has_only_a_link_token_the_real_code_is_fetched(): void
+    {
+        config(['services.live_guard.supplier_orders' => true]);
+
+        Http::fake(function ($request) {
+            if (str_contains($request->url(), '/order/resolve/')) {
+                return Http::response(['trx' => 'RELO-3', 'items' => [['orderLines' => [['token' => 'linktoken']]]]], 200);
+            }
+
+            if ($request->method() === 'GET' && str_ends_with($request->url(), '/order/RELO-3')) {
+                return Http::response(['trx' => 'RELO-3', 'items' => [['orderLines' => [['voucherCode' => 'REAL-CODE', 'voucherSerial' => 'SER-1', 'token' => 'linktoken']]]]], 200);
+            }
+
+            return Http::response(['trx' => 'RELO-3'], 200);
+        });
+
+        $result = (new RelogradeConnector())->placeOrder('slug', 1, 'G2G-TOKEN-1', ['currency' => 'eur']);
+
+        $this->assertSame(['REAL-CODE'], $result->deliveredValues());
+    }
+
+    public function test_the_upload_reference_is_the_serial_when_there_is_one(): void
+    {
+        $withSerial = new \App\Models\OrderDelivery(['delivery_meta' => ['serial' => 'NAAWMTYTUKXKX7FD']]);
+        $withSerial->id = 7;
+        $without = new \App\Models\OrderDelivery(['delivery_meta' => null]);
+        $without->id = 8;
+
+        $this->assertSame('NAAWMTYTUKXKX7FD', \App\Services\Fulfilment\G2GDeliverySubmitter::referenceFor($withSerial));
+        $this->assertSame('8', \App\Services\Fulfilment\G2GDeliverySubmitter::referenceFor($without));
+    }
+
     public function test_every_purchase_is_paid_from_the_eur_wallet_whatever_the_sale_currency(): void
     {
         config(['services.live_guard.supplier_orders' => true]);

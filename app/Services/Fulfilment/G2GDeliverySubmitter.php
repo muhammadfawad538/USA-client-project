@@ -94,7 +94,9 @@ class G2GDeliverySubmitter
         $codes = $deliveries->map(fn (OrderDelivery $delivery) => [
             'content'      => $delivery->delivery_value,
             'content_type' => 'text/plain',
-            'reference_id' => (string) $delivery->id,
+            // G2G shows this as the "Upload reference". The supplier's serial when it
+            // gave one, so the buyer and seller can match the card; else our own id.
+            'reference_id' => self::referenceFor($delivery),
         ])->all();
 
         $claimed = MarketplaceOrder::reference($order->marketplace, $order->order_id)
@@ -150,5 +152,13 @@ class G2GDeliverySubmitter
         }
 
         return DeliverySubmissionOutcome::submitted(sprintf('Submitted %d code(s) to G2G.', count($codes)));
+    }
+
+    /** The supplier's serial when recorded, otherwise the delivery's own id. */
+    public static function referenceFor(OrderDelivery $delivery): string
+    {
+        $serial = trim((string) (($delivery->delivery_meta ?? [])['serial'] ?? ''));
+
+        return $serial !== '' ? $serial : (string) $delivery->id;
     }
 }

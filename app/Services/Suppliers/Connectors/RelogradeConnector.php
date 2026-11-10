@@ -422,7 +422,11 @@ class RelogradeConnector extends AbstractSupplierConnector
                     continue;
                 }
 
-                $value = trim((string) ($line['voucherCode'] ?? $line['token'] ?? ''));
+                // Only the voucher code. A line's `token` is the end of the buyer's
+                // reward link, not a code: sending it gave a buyer a string that
+                // redeems nothing. With no voucherCode yet, the caller's read-only
+                // GET /order/{trx} fetches it, and failing that the order is held.
+                $value = trim((string) ($line['voucherCode'] ?? ''));
 
                 if ($value === '') {
                     continue;
