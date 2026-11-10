@@ -4,8 +4,11 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\MarketplaceListing;
+use App\Jobs\DeleteG2GOfferJob;
 use App\Jobs\SyncProductToG2AJob;
 use App\Jobs\SyncProductToG2GJob;
+use App\Models\G2GOffer;
+use App\Models\G2GProductMapping;
 use App\Models\Product;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -315,6 +318,15 @@ class MarketplaceListingsController extends Controller
         $product = Product::find($validated['product_id']);
         $market  = strtoupper($validated['marketplace']);
 
+        // Disabling means "take this off the marketplace" -- the client's own
+        // "desync" expectation (9 Nov report). Before this, disabling only
+        // cleared our own is_enabled flag and left a live G2G offer exactly as
+        // it was, so a later re-sync tried to create a new one with the same
+        // attributes and G2G refused it as a duplicate ("already exist", 409).
+        $removedFromG2G = (! $validated['enabled'] && $validated['marketplace'] === MarketplaceListing::MARKETPLACE_G2G)
+            ? $this->removeG2GOffersIfListed([$validated['product_id']])
+            : 0;
+
         // G2A has no admin "sync" button the way G2G's product list does (see
         // ProductsController::syncSingleProduct/syncBulkProducts), and its own
         // scheduled drift refresh (listings:refresh --marketplace=g2a) could be
@@ -334,9 +346,10 @@ class MarketplaceListingsController extends Controller
             'status'  => true,
             'enabled' => $listing->is_enabled,
             'message' => match (true) {
-                $dispatchedImmediately => sprintf('"%s" has been queued for %s sync.', $product->name, $market),
-                $validated['enabled']  => sprintf('"%s" will be listed on %s at the next sync.', $product->name, $market),
-                default                => sprintf('"%s" will no longer be pushed to %s.', $product->name, $market),
+                $dispatchedImmediately  => sprintf('"%s" has been queued for %s sync.', $product->name, $market),
+                $removedFromG2G > 0     => sprintf('"%s" will no longer be pushed to %s, and its live listing is being removed.', $product->name, $market),
+                $validated['enabled']   => sprintf('"%s" will be listed on %s at the next sync.', $product->name, $market),
+                default                 => sprintf('"%s" will no longer be pushed to %s.', $product->name, $market),
             },
         ]);
     }
@@ -389,6 +402,12 @@ class MarketplaceListingsController extends Controller
             );
         }
 
+        // Same reasoning as the single toggle() above: a bulk disable must
+        // actually take the listing off G2G, not just stop pushing to it.
+        $removedFromG2G = (! $enabling && $marketplace === MarketplaceListing::MARKETPLACE_G2G && ! empty($changing))
+            ? $this->removeG2GOffersIfListed($changing)
+            : 0;
+
         Log::info('[LISTINGS] Bulk '.($enabling ? 'enable' : 'disable').' on '.$marketplace, [
             'requested' => count($ids),
             'changed'   => count($changing),
@@ -399,8 +418,46 @@ class MarketplaceListingsController extends Controller
             'status'    => true,
             'changed'   => count($changing),
             'unchanged' => count($alreadySet),
-            'message'   => $this->bulkMessage($marketplace, $enabling, count($changing), count($alreadySet)),
+            'message'   => $this->bulkMessage($marketplace, $enabling, count($changing), count($alreadySet), $removedFromG2G),
         ]);
+    }
+
+    /**
+     * Queue removal from G2G for any of these products that are actually still
+     * live there (have a recorded g2g_offer_id on their mapping).
+     *
+     * Reuses DeleteG2GOfferJob exactly as the explicit per-offer Delete button
+     * on the G2G offers screen already does -- same G2G call, same local
+     * cleanup (the local G2GOffer row and the mapping row). A product with no
+     * g2g_offer_id on record was never actually listed, so there is nothing to
+     * remove and it is silently skipped.
+     *
+     * @param  array<int, int>  $productIds
+     * @return int how many removals were actually queued
+     */
+    private function removeG2GOffersIfListed(array $productIds): int
+    {
+        $mappings = G2GProductMapping::whereIn('product_id', $productIds)
+            ->whereNotNull('g2g_offer_id')
+            ->get(['product_id', 'g2g_offer_id']);
+
+        if ($mappings->isEmpty()) {
+            return 0;
+        }
+
+        // Looked up once for the whole batch rather than once per mapping --
+        // matters here: a bulk disable can touch up to BULK_LIMIT products.
+        $localOfferIds = G2GOffer::whereIn('offer_id', $mappings->pluck('g2g_offer_id'))
+            ->pluck('id', 'offer_id');
+
+        foreach ($mappings as $mapping) {
+            // 0 when there is no local G2GOffer row for it -- DeleteG2GOfferJob
+            // already tolerates that (G2GOffer::find(0) is simply null), and the
+            // G2G-side deletion itself only needs the g2g_offer_id string.
+            DeleteG2GOfferJob::dispatch($localOfferIds[$mapping->g2g_offer_id] ?? 0, $mapping->g2g_offer_id);
+        }
+
+        return $mappings->count();
     }
 
     /**
@@ -409,7 +466,7 @@ class MarketplaceListingsController extends Controller
      * The fee only applies to creating an offer, so it is mentioned when switching
      * on and not when switching off.
      */
-    private function bulkMessage(string $marketplace, bool $enabling, int $changed, int $unchanged): string
+    private function bulkMessage(string $marketplace, bool $enabling, int $changed, int $unchanged, int $removedFromG2G = 0): string
     {
         $market = strtoupper($marketplace);
 
@@ -430,6 +487,10 @@ class MarketplaceListingsController extends Controller
 
         if ($enabling && $marketplace === 'g2a') {
             $message .= ' G2A charges a fee per offer created, so this run has a cost attached.';
+        }
+
+        if ($removedFromG2G > 0) {
+            $message .= sprintf(' %d of those had a live G2G listing, which is now being removed.', $removedFromG2G);
         }
 
         return $message;
