@@ -1905,7 +1905,16 @@ class SyncProductToG2GJob implements ShouldQueue
             ->where('product_id', $product->id)
             ->first();
 
-        if ($override) {
+        // Only a *pinned* override (a real g2g_product_id) is a match to honour
+        // here. MatchReviewController also saves an override with no product id
+        // at all -- a search-term-only match ("on the marketplaces that match on
+        // text, by giving a search term instead") or a price-only one -- and this
+        // used to treat that the same as a pin, falling through to the line below
+        // with $override->g2g_product_id null. lookupG2GProductId() then wrote
+        // that straight into g2g_products.product_id (NOT NULL), crashing the
+        // sync with SQLSTATE[23000]. G2A's own resolver (pinnedG2AProductId())
+        // already gates on exactly this.
+        if ($override && ! empty($override->g2g_product_id)) {
             Log::info("[MATCH] Manual override for '{$product->name}' -> {$override->g2g_product_id}");
             $this->clearReview($product);
 
