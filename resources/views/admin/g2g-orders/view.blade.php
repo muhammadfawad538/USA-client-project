@@ -142,6 +142,11 @@
                                     <div class="text-muted" style="font-size:0.85rem;">{{ $holdConfig['next_step'] }}</div>
                                 @endif
                                 @if ($manual)
+                                    @if ($manual['is_replacement'] ?? false)
+                                        <div class="mt-2" style="font-size:0.85rem; color:#dc2626;">
+                                            G2G opened a case on this order and is asking for a replacement code.
+                                        </div>
+                                    @endif
                                     <div class="mt-2" style="font-size:0.85rem; color:#475569;">
                                         Product: <b>{{ $manual['product_name'] ?? 'not matched - check the order on '.$manual['marketplace'] }}</b>
                                         &middot; Supplier: <b>{{ $manual['supplier'] ? ucfirst($manual['supplier']) : 'none in stock' }}</b>
@@ -150,7 +155,9 @@
                                 @endif
                             </div>
                             @if ($manual)
-                                <a href="#manual-delivery" class="btn btn-primary">Push a code to {{ $manual['marketplace'] }} &darr;</a>
+                                <a href="#manual-delivery" class="btn btn-primary">
+                                    {{ ($manual['is_replacement'] ?? false) ? 'Push replacement code to' : 'Push a code to' }} {{ $manual['marketplace'] }} &darr;
+                                </a>
                             @endif
                         </div>
                     </div>
@@ -222,12 +229,21 @@
                         <span class="lt-card-title"><i class="bi bi-key"></i>Manual Delivery</span>
                     </div>
                     <div class="lt-card-body">
+                        @if ($manual['is_replacement'] ?? false)
+                            <div class="alert alert-danger py-2 mb-3" style="font-size:0.82rem;">
+                                This order was already delivered, but G2G opened a case and sent a new delivery request for
+                                it &mdash; most likely the original code was wrong. Paste the correct code below; only this new
+                                code is sent, the original one is not resent.
+                            </div>
+                        @endif
                         <p style="font-size:0.85rem; color:#475569;">
-                            <b>Push a code:</b> use this when you have the code (for example you bought it yourself from the
+                            <b>Push {{ ($manual['is_replacement'] ?? false) ? 'a replacement code' : 'a code' }}:</b> use this when you have the code (for example you bought it yourself from the
                             supplier below). Paste it here and push it to {{ $manual['marketplace'] }}.
                             @if ($manual['marketplace'] === 'G2A')
                                 G2A collects keys from us itself, so the code is saved against this order and G2A receives it the
                                 next time it checks. Nothing is saved if G2A released the order or its reservation expired.
+                            @elseif ($manual['is_replacement'] ?? false)
+                                G2G is asked for the order's live status first; if the buyer cancelled it, nothing is sent.
                             @else
                                 G2G is asked for the order's live status first; if it was cancelled or timed out, nothing is sent.
                             @endif
@@ -266,7 +282,7 @@
                         <div id="manual-msg" class="mb-2" style="font-size:0.85rem;"></div>
 
                         <button type="button" id="manual-check-btn" class="btn btn-outline-secondary btn-sm">Check if {{ $manual['marketplace'] }} still wants it</button>
-                        <button type="button" id="manual-push-btn" class="btn btn-primary btn-sm">Push code to {{ $manual['marketplace'] }}</button>
+                        <button type="button" id="manual-push-btn" class="btn btn-primary btn-sm">{{ ($manual['is_replacement'] ?? false) ? 'Push replacement code to' : 'Push code to' }} {{ $manual['marketplace'] }}</button>
                     </div>
                 </div>
             </div>

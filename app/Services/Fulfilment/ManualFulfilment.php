@@ -62,16 +62,30 @@ class ManualFulfilment
             return $this->locked('Manual delivery is only available for G2G and G2A orders at the moment.');
         }
 
-        if ($order->fulfillment_status === 'purchased' || $order->g2g_delivery_status === 'submitted') {
-            return $this->locked('Cannot fulfill: this order has already been delivered.');
-        }
-
         if ($order->g2g_delivery_status === 'submitting') {
             return $this->locked('Cannot fulfill: a delivery for this order is already in progress.');
         }
 
-        $request    = $this->latestDeliveryRequest($order);
-        $deliveryId = $order->g2g_delivery_id ?: ($request['id'] ?? null);
+        $request          = $this->latestDeliveryRequest($order);
+        $alreadyDelivered = $order->fulfillment_status === 'purchased' || $order->g2g_delivery_status === 'submitted';
+
+        // A replacement: G2G opened a new, case-linked delivery request for this
+        // order after it was already delivered -- its own newest message carries
+        // a delivery id different from the one codes were already sent for. Only
+        // this exact shape reopens an already-delivered order (the client's own
+        // ask: "a way to manually push a replacement code ... providing if the
+        // case was opened"); one with no newer case-linked request on file stays
+        // locked exactly as before.
+        $isReplacement = $alreadyDelivered
+            && ! empty($request['id'] ?? null)
+            && ! empty($request['case_id'] ?? null)
+            && $request['id'] !== (string) $order->g2g_delivery_id;
+
+        if ($alreadyDelivered && ! $isReplacement) {
+            return $this->locked('Cannot fulfill: this order has already been delivered.');
+        }
+
+        $deliveryId = $isReplacement ? $request['id'] : ($order->g2g_delivery_id ?: ($request['id'] ?? null));
 
         if (empty($deliveryId)) {
             return $this->locked(
@@ -80,7 +94,10 @@ class ManualFulfilment
             );
         }
 
-        // G2G puts an expiry on every delivery request; after it G2G refuses the codes.
+        // G2G puts an expiry on every delivery request; after it G2G refuses the
+        // codes. $request is always the newest message on file, so for a
+        // replacement this is already the replacement's own expiry, not the
+        // original delivery's.
         if (($request['expired_at'] ?? null) !== null && now()->greaterThan($request['expired_at'])) {
             return $this->locked('Cannot fulfill: order delivery timed out.', 'expired');
         }
@@ -94,6 +111,16 @@ class ManualFulfilment
         $live = strtolower(trim((string) (
             $details['payload']['order_status'] ?? $details['order_status'] ?? $details['status'] ?? ''
         )));
+
+        // TIMED_OUT and DONE exist to protect the *first* delivery; a case-driven
+        // replacement G2G itself asked for is expected to still show as
+        // completed/delivered from the original one, so neither applies here.
+        // Cancelled still blocks it -- there is no buyer left to receive it.
+        if ($isReplacement) {
+            return in_array($live, self::CANCELLED, true)
+                ? $this->locked('Cannot fulfill: order cancelled by buyer.', $live)
+                : ['ok' => true, 'reason' => null, 'live_status' => $live, 'delivery_id' => (string) $deliveryId, 'replacement' => true];
+        }
 
         return match (true) {
             in_array($live, self::CANCELLED, true) => $this->locked('Cannot fulfill: order cancelled by buyer.', $live),
@@ -133,11 +160,15 @@ class ManualFulfilment
             return $this->pushG2A($order, $codes, $by, $expected);
         }
 
-        $deliveryId = (string) $gate['delivery_id'];
+        $deliveryId    = (string) $gate['delivery_id'];
+        $isReplacement = ! empty($gate['replacement']);
 
-        // Atomic, so a double click cannot send the codes twice.
+        // Atomic, so a double click cannot send the codes twice. A replacement is
+        // claimable even though a delivery was already submitted, as long as this
+        // is a genuinely new delivery id -- the exact id already submitted for
+        // still blocks a second claim, same as before.
         $claimed = MarketplaceOrder::reference($order->marketplace, $order->order_id)
-            ->whereNull('g2g_delivery_submitted_at')
+            ->where(fn ($q) => $q->whereNull('g2g_delivery_submitted_at')->orWhere('g2g_delivery_id', '!=', $deliveryId))
             ->update([
                 'g2g_delivery_status'       => 'submitting',
                 'g2g_delivery_submitted_at' => now(),
@@ -164,6 +195,12 @@ class ManualFulfilment
             ->where('order_reference', $order->order_id)
             ->orderBy('id')
             ->get()
+            // Only the codes just entered for this push. record() never clears
+            // prior rows, so for a replacement every delivery ever recorded for
+            // the order would otherwise be in this list -- resending the
+            // original, already-known-bad code alongside the new one.
+            ->slice(-$expected)
+            ->values()
             ->map(fn ($d) => [
                 'content'      => $d->delivery_value,
                 'content_type' => 'text/plain',
@@ -209,7 +246,9 @@ class ManualFulfilment
             Log::error('[MANUAL FULFILMENT] Consumer sale job dispatch failed (delivery unaffected).', ['order_id' => $order->order_id]);
         }
 
-        return ['ok' => true, 'message' => 'Delivered. The code was sent to G2G and the order is marked delivered.'];
+        return ['ok' => true, 'message' => $isReplacement
+            ? 'Replacement code sent to G2G. The order is marked delivered again.'
+            : 'Delivered. The code was sent to G2G and the order is marked delivered.'];
     }
 
     /**
@@ -229,7 +268,7 @@ class ManualFulfilment
     /**
      * The newest delivery request G2G sent for this order.
      *
-     * @return array{id: string, expired_at: ?\Carbon\Carbon}|null
+     * @return array{id: string, expired_at: ?\Carbon\Carbon, case_id: ?string}|null
      */
     private function latestDeliveryRequest(MarketplaceOrder $order): ?array
     {
@@ -248,15 +287,44 @@ class ManualFulfilment
 
             foreach ($candidates as $candidate) {
                 if (is_array($candidate) && ! empty($candidate['delivery_id']) && is_scalar($candidate['delivery_id'])) {
+                    $caseId = $candidate['case_id'] ?? null;
+
                     return [
                         'id'         => trim((string) $candidate['delivery_id']),
                         'expired_at' => $this->parseTime($candidate['expired_at'] ?? null),
+                        'case_id'    => is_scalar($caseId) && trim((string) $caseId) !== '' ? trim((string) $caseId) : null,
                     ];
                 }
             }
         }
 
         return null;
+    }
+
+    /**
+     * A pending replacement for an order already delivered: a newer, case-linked
+     * delivery request on file whose id differs from the one already submitted.
+     * Null for the great majority of delivered orders, where nothing further is
+     * needed -- and for any order not yet delivered at all, which the ordinary
+     * push flow (deliveryIdFor()) already covers.
+     */
+    public function replacementDeliveryIdFor(MarketplaceOrder $order): ?string
+    {
+        if ($order->marketplace !== MarketplaceOrder::MARKETPLACE_G2G) {
+            return null;
+        }
+
+        if ($order->fulfillment_status !== 'purchased' && $order->g2g_delivery_status !== 'submitted') {
+            return null;
+        }
+
+        $request = $this->latestDeliveryRequest($order);
+
+        if (empty($request['id'] ?? null) || empty($request['case_id'] ?? null)) {
+            return null;
+        }
+
+        return $request['id'] !== (string) $order->g2g_delivery_id ? $request['id'] : null;
     }
 
     /** G2G times are epoch milliseconds elsewhere in its messages; accept seconds or text too. */
